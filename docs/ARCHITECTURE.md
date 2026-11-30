@@ -252,7 +252,8 @@ The core logic lives in `src/shared/walletEngine.js` (~1700 lines).
 ```js
 const state = {
   unlocked: false,
-  profiles: [],           // HD-derived key pairs
+  profiles: [],           // HD-derived public profiles
+  signers: new Map(),     // ProfileSigner per profile, this unlock only
   currentIndex: 0,        // Active account index
   network: null,          // w3sper Network instance
   bookkeeper: null,       // w3sper Bookkeeper
@@ -269,7 +270,7 @@ const state = {
 | Function | Purpose |
 |----------|---------|
 | `unlockWithMnemonic()` | Derive keys, initialize engine |
-| `lock()` | Clear sensitive state |
+| `lock()` | Clear sensitive state, dispose the signers |
 | `getPublicBalance()` | Query public account balance |
 | `getShieldedBalance()` | Query Phoenix balance |
 | `sendTransaction()` | Build and submit transactions |
@@ -286,12 +287,19 @@ import { Network, Bookkeeper, ProfileGenerator } from "@dusk/w3sper";
 state.network = new Network(new URL(nodeUrl));
 await state.network.connect();
 
-// Balance queries
+// Public balance queries
 state.bookkeeper = new Bookkeeper(treasury);
 const balance = await state.bookkeeper.balance(profile.account);
 
-// Transaction building
-const tx = state.bookkeeper.as(profile).transfer(amount).to(recipient);
+// What needs the profile's keys (transactions, shielded balances, the
+// ownership scan, typed data) takes its signer: issued once per unlock from
+// the profile generator, disposed on lock or another wallet (signerOf).
+const signer = await signerOf(profile);
+const shielded = await state.bookkeeper.balance(signer);
+const tx = state.bookkeeper.as(signer).transfer(amount).to(recipient);
+// Checked by the node (preverify), then handed over: each step only while
+// the same unlock lasts, W3sper's wait for the node's rules as it hands the
+// transaction over included (sayRefusalsPlainly, guardTransactionRules).
 const result = await state.network.execute(tx);
 ```
 
