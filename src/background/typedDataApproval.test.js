@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bls12_381 } from "@noble/curves/bls12-381";
 import { hashTypedDataHex } from "@dusk/typed-data";
 import { verifyTypedDataSignature } from "@dusk/typed-data/bls";
-import { deriveBlsSecretKeyFromSeed, signProfileTypedDataDigest } from "../shared/blsDigest.js";
+import { signProfileTypedDataDigest } from "../shared/blsDigest.js";
+import { fakeSigner } from "../shared/fixtures/blsKeys.js";
 import { hexToBytes } from "../shared/bytes.js";
 import { approveOrigin, revokeOrigin } from "../shared/permissions.js";
 import { setSettings } from "../shared/settings.js";
@@ -46,11 +46,7 @@ const { hashTypedDataHex: hash } = await vi.importActual("@dusk/typed-data");
 const nodeUrl = "https://testnet.nodes.dusk.network";
 const origins = ["https://first.example", "https://second.example"];
 const seed = new Uint8Array(64); // Public test seed only; no vault or funded wallet.
-const profiles = [0, 1].map(index => ({
-  seed,
-  account: { valueOf: () => bls12_381.G2.ProjectivePoint.BASE.multiply(deriveBlsSecretKeyFromSeed(seed, index)).toRawBytes(true) },
-  [Symbol.toPrimitive]: () => index,
-}));
+const signers = [0, 1].map(index => fakeSigner(seed, index));
 let requests;
 
 function params(contents = "first request") {
@@ -97,7 +93,7 @@ beforeEach(async () => {
   mocks.windowsCreate.mockImplementation(async () => ({ id: mocks.windowsCreate.mock.calls.length }));
   mocks.engineCall.mockImplementation(async (method, { digestHex, profileIndex }) => {
     expect(method).toBe("dusk_signTypedData");
-    const signed = await signProfileTypedDataDigest(profiles[profileIndex], hexToBytes(digestHex));
+    const signed = await signProfileTypedDataDigest(signers[profileIndex], hexToBytes(digestHex));
     return { account: `acct${profileIndex}`, publicKeyHex: signed.publicKeyHex, signature: signed.signatureHex };
   });
   await setSettings({ nodeUrl });

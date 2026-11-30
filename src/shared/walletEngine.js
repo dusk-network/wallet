@@ -603,6 +603,13 @@ const state = {
   profiles: [],
   currentIndex: 0,
   profileGenerator: null,
+  // The unlocked wallet's signers, by its profile: each W3sper's
+  // ProfileSigner, issued on first use and holding that profile's own keys,
+  // never the seed (signerOf). All disposed, and a new Map, on lock or
+  // another wallet: the Map is the session they belong to.
+  signers: new Map(),
+  // The profiles being derived now, one after another (ensureProfileIndex).
+  deriving: null,
   network: null,
   networkConnectPromise: null,
   networkFailure: null,
@@ -808,6 +815,63 @@ function invalidateShieldedSync() {
   state.shielded.starting = false;
 }
 
+// The unlocked wallet's signer for one of its profiles, which builds, scans,
+// reads shielded balances and signs for it: W3sper's ProfileSigner, issued
+// once per unlock from the profile generator and kept, so the seed is read at
+// issuance and never during an operation. One whose issuance ends after a
+// lock or another wallet is disposed as it comes, and refused: its keys are
+// the session's that ended. So is a profile taken before then, by a request
+// that waited (an approval, the node's chain): it's the profile at its index
+// no more, and the signer kept for that index now is another session's.
+function signerOf(profile) {
+  const signers = state.signers;
+  const generator = state.profileGenerator;
+  const index = Number(profile);
+  const current = () => state.signers === signers && state.profiles[index] === profile;
+  if (!state.unlocked || !generator || !current()) return Promise.reject(new Error("Wallet locked"));
+  let kept = signers.get(profile);
+  if (!kept) {
+    kept = { signer: null, issued: generator.signer(profile) };
+    signers.set(profile, kept);
+    kept.issued.then(
+      (signer) => {
+        kept.signer = signer;
+      },
+      // One that failed is asked for again next time.
+      () => {
+        if (signers.get(profile) === kept) signers.delete(profile);
+      }
+    );
+  }
+  return kept.issued.then((signer) => {
+    if (current()) return signer;
+    if (state.signers !== signers) signer.dispose();
+    throw new Error("Wallet locked");
+  });
+}
+
+// What W3sper says of a signer used once disposed: a request it was signing
+// for as the wallet locked, or another wallet unlocked, says the wallet's own
+// words for that instead (sayLockedForDisposed).
+const SIGNER_DISPOSED_TEXT = "ProfileSigner has been disposed";
+
+function sayLockedForDisposed(error) {
+  if (error?.message === SIGNER_DISPOSED_TEXT) throw new Error("Wallet locked");
+  throw error;
+}
+
+// End the session's signers: one issued is disposed at once, so what's under
+// way with it is refused from here (W3sper aborts it); one still being issued
+// is disposed as it comes.
+function disposeSigners() {
+  const signers = state.signers;
+  state.signers = new Map();
+  for (const { signer, issued } of signers.values()) {
+    if (signer) signer.dispose();
+    else issued.then((late) => late.dispose(), () => {});
+  }
+}
+
 function clearWalletState() {
   state.unlocked = false;
   state.mnemonic = null;
@@ -819,8 +883,10 @@ function clearWalletState() {
   }
   state.seed = null;
   state.contacts = null;
+  disposeSigners();
   state.profiles = [];
   state.profileGenerator = null;
+  state.deriving = null;
   state.currentIndex = 0;
 
   // Cancel/clear shielded state.
@@ -1233,10 +1299,6 @@ function getLoadedProfiles() {
   return state.profiles;
 }
 
-function getLoadedProfileSnapshot() {
-  return getLoadedProfiles().slice();
-}
-
 async function ensureProfileIndex(idx) {
   if (!state.unlocked) throw new Error("Wallet locked");
   const i = resolveProfileIndex(idx);
@@ -1245,14 +1307,28 @@ async function ensureProfileIndex(idx) {
   }
   const profiles = getLoadedProfiles();
   if (profiles[i]) return profiles[i];
-  if (!state.profileGenerator) throw new Error("No profile generator (wallet not unlocked?)");
+  const generator = state.profileGenerator;
+  if (!generator) throw new Error("No profile generator (wallet not unlocked?)");
 
-  // Derive missing profiles sequentially.
-  await ensureProtocolDriverLoaded();
-  while (profiles.length <= i) {
-    profiles.push(await state.profileGenerator.next());
+  // Derive missing profiles one after another, in order, for this wallet
+  // only: one derived as it locked, or as another wallet unlocked, is that
+  // session's, and is dropped.
+  const derive = async () => {
+    await ensureProtocolDriverLoaded();
+    while (profiles.length <= i) {
+      const profile = await generator.next();
+      if (state.profiles !== profiles) throw new Error("Wallet locked");
+      profiles.push(profile);
+    }
+    return profiles[i];
+  };
+  const run = (state.deriving ?? Promise.resolve()).catch(() => {}).then(derive);
+  state.deriving = run;
+  try {
+    return await run;
+  } finally {
+    if (state.deriving === run) state.deriving = null;
   }
-  return profiles[i];
 }
 
 export async function selectAccountIndex({ index } = {}) {
@@ -3048,7 +3124,9 @@ export async function startShieldedSync({ force = false } = {}) {
         const from = Bookmark.from(startBookmark);
         // ponytail: profile-local scans keep cache/anchor ownership aligned;
         // batch profiles only with matching per-profile cursor commits.
-        const notesStream = await syncer.notes([profile], { from, signal });
+        // Scanned with the profile's signer: a lock or another wallet disposes
+        // it, and W3sper stops the scan and its workers there.
+        const notesStream = await syncer.notes([await signerOf(profile)], { from, signal });
 
         const processChunk = async (value) => {
           const owned = value?.[0];
@@ -3221,10 +3299,10 @@ async function keepNoteHeights(tap, total, epochPromise) {
   }
 }
 
-// One note's value, from the profile's keys.
-async function noteValue(profile, { nullifier, leaf }) {
+// One note's value, from the profile's keys: its signer's.
+async function noteValue(signer, { nullifier, leaf }) {
   const keeper = new Bookkeeper({ address: async () => new Map([[nullifier, leaf]]) });
-  const balance = await keeper.balance(profile.address);
+  const balance = await keeper.balance(signer);
   return BigInt(balance?.value ?? 0n);
 }
 
@@ -3280,6 +3358,7 @@ export async function getShieldedHistory() {
   const chain = shieldedChainGeneration;
   // The keys the notes' values are read with: this profile's, whatever is selected later.
   const profile = getCurrentProfile();
+  let signer = null;
   const network = activityNetworkKey(nodeUrl);
   const key = `${network}::${walletId}::${profileIndex}`;
   if (shieldedHistoryRun?.key === key && shieldedHistoryRun.generation === generation) return shieldedHistoryRun.promise;
@@ -3308,7 +3387,7 @@ export async function getShieldedHistory() {
         ...[...unspent].map(([nullifier, leaf]) => ({ nullifier, leaf, spent: false })),
         ...[...spent].map(([nullifier, leaf]) => ({ nullifier, leaf, spent: true })),
       ],
-      valueOf: (note) => noteValue(profile, note),
+      valueOf: async (note) => noteValue(await (signer ??= signerOf(profile)), note),
       tree: {
         size: async () => readTransferContractBookmark(await ensureNetwork()),
         leaves: async (from) =>
@@ -3346,11 +3425,13 @@ export async function getShieldedBalance() {
   const profile = getCurrentProfile();
   return await withTimeout(
     (async () => {
+      // A shielded balance is read with the profile's keys: its signer's.
+      const signer = await signerOf(profile);
       // We return both:
       // - value: total (includes locally pending nullifiers)
       // - spendable: available (excludes locally pending nullifiers)
-      const total = await state.bookkeeperAll.balance(profile.address);
-      const available = await state.bookkeeper.balance(profile.address);
+      const total = await state.bookkeeperAll.balance(signer);
+      const available = await state.bookkeeper.balance(signer);
 
       const value = total?.value ?? total;
       const spendable = available?.value ?? available;
@@ -3399,17 +3480,34 @@ function isShieldedPayment(params) {
   return payment === "address" || payment === "shielded" || privacy === "shielded";
 }
 
-async function stakeOwnerOptions(params, stakeProfile) {
+// Who owns the stake, as W3sper takes it: the signer of the owner chosen
+// (`ownerProfileIndex`); else, for a stake there already, the signer of the
+// profile here that owns it on chain, where that's another than the staking
+// one. None otherwise: a new stake is the staking profile's own, and one whose
+// owner isn't found here W3sper looks up itself. Only that profile's keys are
+// taken, never every profile's. Its public account alone gives W3sper no key:
+// the owner signs with a signer of its own.
+async function stakeOwnerOptions(params, stakeProfile, { hasStake = true } = {}) {
   const options = {
-    ownerProfiles: getLoadedProfileSnapshot(),
     payment: isShieldedPayment(params) ? "address" : "account",
   };
 
   if (params?.ownerProfileIndex !== undefined && params?.ownerProfileIndex !== null && params?.ownerProfileIndex !== "") {
     const ownerIdx = normalizeProfileIndex(params.ownerProfileIndex, +stakeProfile || 0);
-    options.ownerProfile = await ensureProfileIndex(ownerIdx);
+    options.ownerSigner = await signerOf(await ensureProfileIndex(ownerIdx));
+    return options;
   }
+  if (!hasStake) return options;
 
+  let keys = null;
+  try {
+    keys = await state.bookkeeper.stakeKeys(stakeProfile.account);
+  } catch {
+    // Not read: W3sper asks the node itself, as it builds.
+  }
+  const ownerIdx = localOwnerProfileIndex(accountOwnerString(keys?.owner));
+  const owner = ownerIdx === null ? null : getLoadedProfiles()[ownerIdx];
+  if (owner && owner !== stakeProfile) options.ownerSigner = await signerOf(owner);
   return options;
 }
 
@@ -3469,7 +3567,7 @@ export async function transfer(params) {
 
   const network = await ensureNetwork();
   const idx = resolveProfileIndex(profileIndex);
-  const profile = await ensureProfileIndex(idx);
+  const signer = await signerOf(await ensureProfileIndex(idx));
 
   if (isShieldedTransfer) {
     return await withPhoenixSpendMutex(idx, async () => {
@@ -3501,7 +3599,7 @@ export async function transfer(params) {
         // Otherwise ignore and attempt to build the tx with current cache.
       }
 
-      let tx = state.bookkeeper.as(profile).transfer(amount).to(to);
+      let tx = state.bookkeeper.as(signer).transfer(amount).to(to);
 
       if (typeof memo === "string" && memo.length > 0) {
         tx = tx.memo(memo);
@@ -3528,7 +3626,7 @@ export async function transfer(params) {
     });
   }
 
-  let tx = state.bookkeeper.as(profile).transfer(amount).to(to);
+  let tx = state.bookkeeper.as(signer).transfer(amount).to(to);
 
   if (typeof memo === "string" && memo.length > 0) {
     tx = tx.memo(memo);
@@ -3590,6 +3688,7 @@ async function sendTransactionUnlocked(params) {
   const network = await ensureNetwork();
   const idx = resolveProfileIndex(params?.profileIndex);
   const profile = await ensureProfileIndex(idx);
+  const signer = await signerOf(profile);
 
   if (kind === TX_KIND.TRANSFER) {
     // A recipient the network's file blocks gets nothing, whichever screen
@@ -3611,7 +3710,7 @@ async function sendTransactionUnlocked(params) {
     const amount = toU64(params.amount, { name: "amount" });
     if (amount <= 0n) throw new Error("amount must be > 0");
 
-    let tx = state.bookkeeper.as(profile).shield(amount);
+    let tx = state.bookkeeper.as(signer).shield(amount);
     const gas = normalizeGas(params.gas);
     if (gas) tx = tx.gas(gas);
 
@@ -3636,7 +3735,7 @@ async function sendTransactionUnlocked(params) {
       // check, tx build/execute, and reservation write serialized per profile.
       await ensureShieldedSpendReady(idx);
 
-      let tx = state.bookkeeper.as(profile).unshield(amount);
+      let tx = state.bookkeeper.as(signer).unshield(amount);
       const gas = normalizeGas(params.gas);
       if (gas) tx = tx.gas(gas);
 
@@ -3669,10 +3768,10 @@ async function sendTransactionUnlocked(params) {
       hasStake = false;
     }
 
-    const ownerOptions = await stakeOwnerOptions(params, profile);
+    const ownerOptions = await stakeOwnerOptions(params, profile, { hasStake });
     const txFactory = () => hasStake
-      ? state.bookkeeper.as(profile).topup(amount, ownerOptions)
-      : state.bookkeeper.as(profile).stake(amount, ownerOptions);
+      ? state.bookkeeper.as(signer).topup(amount, ownerOptions)
+      : state.bookkeeper.as(signer).stake(amount, ownerOptions);
     const gas = normalizeGas(params.gas);
     return await executeStakeTransaction(idx, params, async () => {
       let tx = txFactory();
@@ -3699,8 +3798,8 @@ async function sendTransactionUnlocked(params) {
     const gas = normalizeGas(params.gas);
     return await executeStakeTransaction(idx, params, async () => {
       let tx = wantsFull
-        ? state.bookkeeper.as(profile).unstake(undefined, ownerOptions)
-        : state.bookkeeper.as(profile).unstake(amount, ownerOptions);
+        ? state.bookkeeper.as(signer).unstake(undefined, ownerOptions)
+        : state.bookkeeper.as(signer).unstake(amount, ownerOptions);
       if (gas) tx = tx.gas(gas);
       return tx;
     });
@@ -3730,7 +3829,7 @@ async function sendTransactionUnlocked(params) {
     const ownerOptions = await stakeOwnerOptions(params, profile);
     const gas = normalizeGas(params.gas);
     return await executeStakeTransaction(idx, params, async () => {
-      let tx = state.bookkeeper.as(profile).withdraw(amount, ownerOptions);
+      let tx = state.bookkeeper.as(signer).withdraw(amount, ownerOptions);
       if (gas) tx = tx.gas(gas);
       return tx;
     });
@@ -3809,7 +3908,7 @@ async function sendTransactionUnlocked(params) {
 
     if (isShielded) {
       return await withPhoenixSpendMutex(idx, async () => {
-        let tx = state.bookkeeper.as(profile).transfer(amount).to(to).payload(payload);
+        let tx = state.bookkeeper.as(signer).transfer(amount).to(to).payload(payload);
 
         if (deposit > 0n) {
           tx = tx.deposit(deposit);
@@ -3835,7 +3934,7 @@ async function sendTransactionUnlocked(params) {
         return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
       });
     }
-    let tx = state.bookkeeper.as(profile).transfer(amount).to(to).payload(payload);
+    let tx = state.bookkeeper.as(signer).transfer(amount).to(to).payload(payload);
 
     if (deposit > 0n) {
       tx = tx.deposit(deposit);
@@ -3947,12 +4046,19 @@ async function signMemoAsMoonlight(profile, memoText) {
       stakeInfo: async () => ({}),
     });
 
-  let tx = bk.as(profile).transfer(0n).memo(memoText).to(profile.account.toString());
-  if (typeof tx?.chain === "function") tx = tx.chain(0);
-  if (typeof tx?.nonce === "function") tx = tx.nonce(-1n); // build() adds +1 => 0
-  tx = tx.gas({ limit: 1n, price: 1n });
-
-  const built = await tx.build();
+  // Signed by the profile's signer, as before by its profile: the same key,
+  // so the same bytes as ever (walletEngine.chain.test.js holds them).
+  const signer = await signerOf(profile);
+  let built;
+  try {
+    let tx = bk.as(signer).transfer(0n).memo(memoText).to(profile.account.toString());
+    if (typeof tx?.chain === "function") tx = tx.chain(0);
+    if (typeof tx?.nonce === "function") tx = tx.nonce(-1n); // build() adds +1 => 0
+    tx = tx.gas({ limit: 1n, price: 1n });
+    built = await tx.build();
+  } catch (error) {
+    sayLockedForDisposed(error);
+  }
   const txBytes = built?.buffer;
   const sigBytes = extractMoonlightSignature(txBytes);
 
@@ -4118,7 +4224,7 @@ export async function signTypedData(params) {
   await assertApprovalContext(params, profileIndex);
   await assertNodeChain({ required: false });
 
-  const signed = await signProfileTypedDataDigest(profile, digestBytes);
+  const signed = await signProfileTypedDataDigest(await signerOf(profile), digestBytes).catch(sayLockedForDisposed);
 
   return Object.freeze({
     account: profile.account.toString(),

@@ -3,15 +3,12 @@ import { findPackageJSON } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { bls12_381 } from "@noble/curves/bls12-381";
 import { hashTypedDataHex } from "@dusk/typed-data";
 import { verifyTypedDataSignature, verifyBlsDigest } from "@dusk/typed-data/bls";
 
 import { hexToBytes } from "./bytes.js";
-import {
-  deriveBlsSecretKeyFromSeed,
-  signProfileTypedDataDigest,
-} from "./blsDigest.js";
+import { signProfileTypedDataDigest } from "./blsDigest.js";
+import { fakeSigner } from "./fixtures/blsKeys.js";
 
 // Consumer checks use packaged frozen expectations, not a second encoder.
 // Core validation/policy tests and the full corpus live in @dusk/typed-data.
@@ -23,11 +20,6 @@ function loadFixture(name) {
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-function derivedFundsPkBytes(seed, profileIndex) {
-  const skScalar = deriveBlsSecretKeyFromSeed(seed, profileIndex);
-  return bls12_381.G2.ProjectivePoint.BASE.multiply(skScalar).toRawBytes(true);
-}
 
 describe("shared typed-data package integration", () => {
   it.each(["sign_in_basic.json", "nested_struct.json", "bytes32_field.json"])(
@@ -45,9 +37,7 @@ describe("shared typed-data package integration", () => {
 
     const digest = hexToBytes(digestHex);
     const seed = mnemonicToSeedSync(MNEMONIC);
-    const fundsPkBytes = derivedFundsPkBytes(seed, 0);
-    const profile = { seed, account: { valueOf: () => fundsPkBytes }, [Symbol.toPrimitive]: () => 0 };
-    const { signatureHex, publicKeyHex } = await signProfileTypedDataDigest(profile, digest);
+    const { signatureHex, publicKeyHex } = await signProfileTypedDataDigest(fakeSigner(seed, 0), digest);
     const policy = { chainId: fixture.input.domain.chainId, origin: fixture.input.origin };
 
     expect(verifyTypedDataSignature(fixture.input, signatureHex, publicKeyHex, policy)).toEqual({

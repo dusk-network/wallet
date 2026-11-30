@@ -12,7 +12,8 @@ import { networks } from "@dusk-network/networks";
 // Mocks
 // ---------------------------------------------------------------------------
 
-vi.mock("@dusk/w3sper", () => {
+vi.mock("@dusk/w3sper", async () => {
+  const { deriveBlsSecretKeyFromSeed, signBlsMessageBytes } = await import("./fixtures/blsKeys.js");
   // Minimal mock of w3sper primitives used by walletEngine.
   //
   // The real library uses a Key object that:
@@ -77,8 +78,60 @@ vi.mock("@dusk/w3sper", () => {
     }
   }
 
+  // As W3sper's: a profile's keys, issued by its generator, refused once
+  // disposed. Every one issued is kept in __W3SPER_SIGNERS__, for tests to
+  // see which were disposed.
+  class ProfileSigner {
+    #profile;
+    #key;
+    #disposed = false;
+
+    constructor(profile, seed) {
+      this.#profile = profile;
+      this.#key = deriveBlsSecretKeyFromSeed(seed, Number(profile));
+      globalThis.__W3SPER_SIGNERS__?.push(this);
+    }
+
+    get profile() {
+      return this.#profile;
+    }
+
+    get account() {
+      return this.#profile.account;
+    }
+
+    get address() {
+      return this.#profile.address;
+    }
+
+    get disposed() {
+      return this.#disposed;
+    }
+
+    assertLive() {
+      if (this.#disposed) throw new Error("ProfileSigner has been disposed");
+      return this;
+    }
+
+    async signBlsMessage(message) {
+      this.assertLive();
+      return signBlsMessageBytes(new Uint8Array(message), this.#key);
+    }
+
+    dispose() {
+      this.#disposed = true;
+    }
+
+    [Symbol.toPrimitive](hint) {
+      return this.#profile[Symbol.toPrimitive](hint);
+    }
+  }
+
+  const isSigner = (value) => value instanceof ProfileSigner;
+
   class ProfileGenerator {
     #profiles = [];
+    #own = new WeakSet();
     #seeder;
 
     constructor(seeder) {
@@ -88,9 +141,21 @@ vi.mock("@dusk/w3sper", () => {
 
     async #nth(n) {
       await globalThis.__W3SPER_PROFILE_GATE__?.(n);
-      if (!globalThis.__W3SPER_SEEDED_ACCOUNTS__) return new Profile(n);
-      const seed = await this.#seeder();
-      return new Profile(n, `-${Array.from(seed.slice(0, 3), (b) => b.toString(16).padStart(2, "0")).join("")}-`);
+      let profile;
+      if (!globalThis.__W3SPER_SEEDED_ACCOUNTS__) profile = new Profile(n);
+      else {
+        const seed = await this.#seeder();
+        profile = new Profile(n, `-${Array.from(seed.slice(0, 3), (b) => b.toString(16).padStart(2, "0")).join("")}-`);
+      }
+      this.#own.add(profile);
+      return profile;
+    }
+
+    async signer(profile) {
+      profile = await profile;
+      if (!this.#own.has(profile)) throw new Error("Profile was not generated from this source");
+      await globalThis.__W3SPER_SIGNER_GATE__?.(Number(profile));
+      return new ProfileSigner(profile, new Uint8Array(await this.#seeder()));
     }
 
     next() {
@@ -136,8 +201,8 @@ vi.mock("@dusk/w3sper", () => {
   class TxBuilder {
     profile;
     amount;
-    ownerProfile = null;
-    ownerProfilesValue = [];
+    ownerSigner = null;
+    ownerSignersValue = [];
     paymentValue = "account";
     toValue = "";
     memoValue = "";
@@ -151,8 +216,9 @@ vi.mock("@dusk/w3sper", () => {
     constructor(profile, amount, options = {}) {
       this.profile = profile;
       this.amount = amount;
-      this.ownerProfile = options.ownerProfile ?? null;
-      this.ownerProfilesValue = Array.isArray(options.ownerProfiles) ? options.ownerProfiles : [];
+      if ("ownerProfile" in options || "ownerProfiles" in options) throw new TypeError("Stake owners require ownerSigner / ownerSigners");
+      this.ownerSigner = options.ownerSigner ?? null;
+      this.ownerSignersValue = Array.isArray(options.ownerSigners) ? options.ownerSigners : [];
       this.paymentValue = options.payment ?? "account";
     }
 
@@ -196,13 +262,13 @@ vi.mock("@dusk/w3sper", () => {
       return this;
     }
 
-    owner(profile) {
-      this.ownerProfile = profile;
+    owner(signer) {
+      this.ownerSigner = signer;
       return this;
     }
 
-    ownerProfiles(profiles) {
-      this.ownerProfilesValue = Array.from(profiles ?? []);
+    ownerSigners(signers) {
+      this.ownerSignersValue = Array.from(signers ?? []);
       return this;
     }
 
@@ -217,6 +283,10 @@ vi.mock("@dusk/w3sper", () => {
     }
 
     async build() {
+      // Held while __W3SPER_BUILD_GATE__ says, as W3sper's asks the node.
+      await globalThis.__W3SPER_BUILD_GATE__?.(this);
+      // Built with the keys its signers hold: refused once one is disposed.
+      for (const signer of [this.profile, this.ownerSigner, ...this.ownerSignersValue]) if (isSigner(signer)) signer.assertLive();
       return { buffer: buildSignedMoonlightBuffer() };
     }
   }
@@ -229,6 +299,9 @@ vi.mock("@dusk/w3sper", () => {
       return Promise.resolve(1n);
     }
     balance(identifier) {
+      // A shielded balance is read with a profile's signer, never its address alone.
+      if (String(identifier).startsWith("addr")) throw new TypeError("A ProfileSigner is required for address balance");
+      if (isSigner(identifier)) identifier.assertLive();
       if (typeof globalThis.__W3SPER_BALANCE__ === "function") {
         return globalThis.__W3SPER_BALANCE__(identifier, this.treasury);
       }
@@ -250,10 +323,16 @@ vi.mock("@dusk/w3sper", () => {
       return new Map([[new Uint8Array([0xee]), new Uint8Array([0x01])]]);
     }
     as(profile) {
+      if (!isSigner(profile)) throw new TypeError("A ProfileSigner is required to build this transaction");
       return {
         transfer: (amount) => new TxBuilder(profile, amount),
         unshield: (amount) => new TxBuilder(profile, amount, { payment: "address" }),
-        stake: (amount, options) => new TxBuilder(profile, amount, options),
+        stake: (amount, options = {}) => {
+          if (options.ownerSigners?.length && !options.ownerSigner) {
+            throw new Error("ownerSigners cannot select the owner for a new stake; use ownerSigner");
+          }
+          return new TxBuilder(profile, amount, options);
+        },
         topup: (amount, options) => new TxBuilder(profile, amount, { ...options, topup: true }),
         unstake: (amount, options) => new TxBuilder(profile, amount, options),
         withdraw: (amount, options) => new TxBuilder(profile, amount, options),
@@ -328,7 +407,14 @@ vi.mock("@dusk/w3sper", () => {
   class AddressSyncer extends EventTarget {
     constructor(network) { super(); this.network = network; }
     async spent() { return []; }
-    async notes() { return new ReadableStream({ start(controller) { controller.close(); } }); }
+    async notes(signers) {
+      globalThis.__W3SPER_SCANNED__?.push(signers);
+      for (const signer of signers ?? []) {
+        if (!isSigner(signer)) throw new TypeError("A ProfileSigner is required to sync Phoenix notes");
+        signer.assertLive();
+      }
+      return new ReadableStream({ start(controller) { controller.close(); } });
+    }
     get root() {
       return Promise.resolve(new Uint8Array([0]));
     }
@@ -413,6 +499,7 @@ vi.mock("@dusk/w3sper", () => {
     Contract,
     Network,
     ProfileGenerator,
+    ProfileSigner,
     AddressSyncer,
     AccountSyncer,
     STAKE: "stake",
@@ -457,6 +544,7 @@ describe("walletEngine", () => {
     globalThis.__W3SPER_LAST_SEEDER__ = null;
     globalThis.__W3SPER_PROFILE_GATE__ = null;
     globalThis.__W3SPER_DRIVER_DELAYS__ = null;
+    globalThis.__W3SPER_BUILD_GATE__ = null;
 
     // walletEngine loads a WASM protocol driver via fetch() on first use.
     vi.stubGlobal(
@@ -488,6 +576,7 @@ describe("walletEngine", () => {
     delete globalThis.__W3SPER_LAST_SEEDER__;
     delete globalThis.__W3SPER_PROFILE_GATE__;
     delete globalThis.__W3SPER_DRIVER_DELAYS__;
+    delete globalThis.__W3SPER_BUILD_GATE__;
     delete globalThis.__NOTES_READ__;
   });
 
@@ -878,6 +967,245 @@ describe("walletEngine", () => {
     expect(engine.isUnlocked()).toBe(false);
     expect(engine.getAccounts()).toEqual([]);
     expect((await globalThis.__W3SPER_LAST_SEEDER__()).every((byte) => byte === 0)).toBe(true);
+  });
+
+  // W3sper's ProfileSigner holds a profile's keys: the wallet issues one per
+  // profile per unlock, and ends them with the unlock.
+  describe("the profiles' signers", () => {
+    const wallets = [
+      { id: "w1", n: 1, mnemonic: MNEMONIC },
+      { id: "w2", n: 2, mnemonic: OTHER_MNEMONIC },
+    ];
+    const DIGEST = `0x${"11".repeat(32)}`;
+    let signers;
+
+    // Holds the issuance of profile `index`'s signer till released.
+    function holdSigner(index) {
+      let release;
+      let entered;
+      const started = new Promise((resolve) => { entered = resolve; });
+      globalThis.__W3SPER_SIGNER_GATE__ = async (n) => {
+        if (n !== index) return;
+        entered();
+        await new Promise((resolve) => { release = resolve; });
+      };
+      return { started, release: () => release() };
+    }
+
+    const send = (profileIndex = 0) =>
+      engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct1", amount: "1", profileIndex });
+
+    beforeEach(() => {
+      signers = [];
+      globalThis.__W3SPER_SIGNERS__ = signers;
+      globalThis.__W3SPER_SEEDED_ACCOUNTS__ = true;
+    });
+    afterEach(() => {
+      delete globalThis.__W3SPER_SIGNERS__;
+      delete globalThis.__W3SPER_SIGNER_GATE__;
+      delete globalThis.__W3SPER_SEEDED_ACCOUNTS__;
+    });
+
+    it("are issued on first use, one per profile per unlock, and build, sign and read shielded balances", async () => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 2, selectedAccountIndex: 0 });
+      await engine.unlockWithMnemonic(MNEMONIC);
+      expect(signers).toEqual([]);
+
+      await send(0);
+      await send(0);
+      await engine.signTypedData({ digestHex: DIGEST, profileIndex: 0 });
+      await engine.signMessage({ origin: "https://example.com", chainId: "dusk:2", message: "0x01", profileIndex: 0 });
+      expect(signers).toHaveLength(1);
+      expect(globalThis.__W3SPER_LAST_EXEC_TX__.profile).toBe(signers[0]);
+
+      const read = [];
+      globalThis.__W3SPER_BALANCE__ = async (identifier) => {
+        read.push(identifier);
+        return { value: 0n, spendable: 0n };
+      };
+      await engine.getShieldedBalance();
+      expect(read).toEqual([signers[0], signers[0]]);
+
+      await send(1);
+      expect(signers.map(Number)).toEqual([0, 1]);
+      expect(signers.some((signer) => signer.disposed)).toBe(false);
+    });
+
+    it("scan the profile's notes, and a lock disposes the signer the scan has", async () => {
+      await prepareReviewCache(11n);
+      const { AddressSyncer, ProfileSigner } = await import("@dusk/w3sper");
+      const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockResolvedValueOnce(new ReadableStream({
+        start(controller) {
+          controller.enqueue([[new Map()], { bookmark: 10n, blockHeight: 100n }]);
+          controller.close();
+        },
+      }));
+      try {
+        await engine.startShieldedSync();
+        await vi.waitFor(() => expect(engine.getShieldedStatus().state).toBe("done"));
+        const [[scanned]] = notes.mock.calls;
+        expect(scanned).toHaveLength(1);
+        expect(scanned[0]).toBeInstanceOf(ProfileSigner);
+        expect(Number(scanned[0])).toBe(0);
+        engine.lock();
+        expect(scanned[0].disposed).toBe(true);
+      } finally { notes.mockRestore(); }
+    });
+
+    it("are all disposed on lock, and the next unlock issues its own", async () => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 2, selectedAccountIndex: 0 });
+      await engine.unlockWithMnemonic(MNEMONIC);
+      await send(0);
+      await send(1);
+      engine.lock();
+      expect(signers.map((signer) => signer.disposed)).toEqual([true, true]);
+
+      await engine.unlockWithMnemonic(MNEMONIC);
+      await send(0);
+      expect(signers).toHaveLength(3);
+      expect(signers[2].disposed).toBe(false);
+      expect(globalThis.__W3SPER_LAST_EXEC_TX__.profile).toBe(signers[2]);
+    });
+
+    it.each([
+      ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" })],
+      ["the same wallet unlocked again", (engine) => engine.unlockWallets({ wallets, walletKey: "w1" })],
+    ])("are disposed on %s, whose signers are its own", async (_, replace) => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+      await engine.unlockWallets({ wallets, walletKey: "w1" });
+      await send(0);
+      const [first] = signers;
+
+      await replace(engine);
+      expect(first.disposed).toBe(true);
+      await send(0);
+      expect(signers).toHaveLength(2);
+      expect(signers[1].disposed).toBe(false);
+      expect(globalThis.__W3SPER_LAST_EXEC_TX__.profile).toBe(signers[1]);
+      expect(signers[1].account.toString()).toBe(engine.getAccounts()[0]);
+    });
+
+    it.each([
+      ["a lock", (engine) => engine.lock()],
+      ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" })],
+    ])("dispose one whose issuance ends after %s, and nothing is built or signed with it", async (_, replace) => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+      await engine.unlockWallets({ wallets, walletKey: "w1" });
+      const held = holdSigner(0);
+      const sending = send(0);
+      const signing = engine.signTypedData({ digestHex: DIGEST, profileIndex: 0 });
+      await held.started;
+
+      const replaced = replace(engine);
+      globalThis.__W3SPER_SIGNER_GATE__ = null;
+      await replaced;
+      held.release();
+
+      await expect(sending).rejects.toThrow("Wallet locked");
+      await expect(signing).rejects.toThrow("Wallet locked");
+      expect(globalThis.__W3SPER_LAST_EXEC_TX__).toBeNull();
+      expect(signers).toHaveLength(1);
+      expect(signers[0].disposed).toBe(true);
+    });
+
+    it("drop a profile derived as another wallet unlocks: it's the wallet before's", async () => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+      await engine.unlockWallets({ wallets, walletKey: "w1" });
+      let release;
+      let entered;
+      const started = new Promise((resolve) => { entered = resolve; });
+      globalThis.__W3SPER_PROFILE_GATE__ = async (index) => {
+        if (index !== 1) return;
+        entered();
+        await new Promise((resolve) => { release = resolve; });
+      };
+      const signing = engine.signTypedData({ digestHex: DIGEST, profileIndex: 1 });
+      await started;
+
+      await engine.switchWallet({ walletKey: "w2" });
+      const accounts = engine.getAccounts();
+      release();
+
+      await expect(signing).rejects.toThrow("Wallet locked");
+      expect(engine.getAccounts()).toEqual(accounts);
+      expect(accounts).toHaveLength(1);
+      expect(signers).toEqual([]);
+    });
+
+    it.each([
+      ["typed data", (engine) => engine.signTypedData({ digestHex: DIGEST, profileIndex: 0 })],
+      ["a message", (engine) => engine.signMessage({ origin: "https://example.com", chainId: "dusk:1", message: "0x01", profileIndex: 0 })],
+      ["a sign-in", (engine) => engine.signAuth({ origin: "https://example.com", chainId: "dusk:1", nonce: "n-1", profileIndex: 0 })],
+    ])("say the wallet locked, not W3sper's words, for %s whose signer a lock disposed under way", async (_, ask) => {
+      engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+      await engine.unlockWallets({ wallets, walletKey: "w1" });
+      await ask(engine);
+      const [signer] = signers;
+      // Held as it signs: in the transaction signed for a message or sign-in, or in the typed data's own signature.
+      let release;
+      let entered;
+      const signing = new Promise((resolve) => { entered = resolve; });
+      const hold = async () => {
+        entered();
+        await new Promise((resolve) => { release = resolve; });
+      };
+      globalThis.__W3SPER_BUILD_GATE__ = hold;
+      const sign = signer.signBlsMessage.bind(signer);
+      vi.spyOn(signer, "signBlsMessage").mockImplementation(async (message) => {
+        await hold();
+        return sign(message);
+      });
+
+      const asked = ask(engine);
+      await signing;
+      engine.lock();
+      release();
+
+      const error = await asked.catch((e) => e);
+      expect(error.message).toBe("Wallet locked");
+      expect(signer.disposed).toBe(true);
+    });
+
+    describe.each([
+      ["typed data", (engine) => engine.signTypedData({ digestHex: DIGEST, profileIndex: 0 })],
+      ["a message", (engine) => engine.signMessage({ origin: "https://example.com", chainId: "dusk:1", message: "0x01", profileIndex: 0 })],
+      ["a sign-in", (engine) => engine.signAuth({ origin: "https://example.com", chainId: "dusk:1", nonce: "n-1", profileIndex: 0 })],
+    ])("and %s asked for before", (_, ask) => {
+      it.each([
+        ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" })],
+        ["the same wallet unlocked again", (engine) => engine.unlockWallets({ wallets, walletKey: "w1" })],
+      ])("is refused after %s, never signed by the signer kept for its index since", async (_, replace) => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        // Held as the node is asked its chain, after the profile was taken.
+        const answer = globalThis.fetch;
+        let held = false;
+        let release;
+        let entered;
+        const asking = new Promise((resolve) => { entered = resolve; });
+        vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+          if (!held && String(url).endsWith("/on/node/info")) {
+            held = true;
+            entered();
+            await new Promise((resolve) => { release = resolve; });
+          }
+          return answer(url, init);
+        }));
+        const asked = ask(engine);
+        await asking;
+
+        await replace(engine);
+        await ask(engine);
+        expect(signers).toHaveLength(1);
+        const [kept] = signers;
+        const used = [vi.spyOn(kept, "assertLive"), vi.spyOn(kept, "signBlsMessage")];
+        release();
+
+        await expect(asked).rejects.toThrow("Wallet locked");
+        for (const spy of used) expect(spy).not.toHaveBeenCalled();
+        expect(kept.disposed).toBe(false);
+      });
+    });
   });
 
   describe("more than one recovery phrase", () => {
@@ -2159,30 +2487,81 @@ describe("walletEngine", () => {
     });
   });
 
-  it("passes explicit and candidate owner profiles to owner-aware staking builders", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+  describe("owner-aware staking", () => {
+    const STAKED = { amount: { value: 10n, locked: 0n, eligibility: 0n, total: 10n }, reward: 5n, faults: 0, hardFaults: 0 };
+    let signers;
 
-    globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => ({
-      amount: { value: 10n, locked: 0n, eligibility: 0n, total: 10n },
-      reward: 0n,
-      faults: 0,
-      hardFaults: 0,
-    }));
-
-    const result = await engine.sendTransaction({
-      kind: "stake",
-      amount: "1",
-      ownerProfileIndex: 1,
-      gas: { limit: "1", price: "1" },
+    beforeEach(async () => {
+      signers = [];
+      globalThis.__W3SPER_SIGNERS__ = signers;
+      engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
+      await engine.unlockWithMnemonic(MNEMONIC);
+    });
+    afterEach(() => {
+      delete globalThis.__W3SPER_SIGNERS__;
     });
 
-    expect(result).toEqual({ hash: "0xmockhash", nonce: 42 });
-    const tx = globalThis.__W3SPER_LAST_EXEC_TX__;
-    expect(tx.profile?.account?.toString?.()).toBe("acct0");
-    expect(tx.ownerProfile?.account?.toString?.()).toBe("acct1");
-    expect(tx.ownerProfilesValue.map((p) => p.account.toString())).toEqual(["acct0", "acct1"]);
-    expect(tx.paymentValue).toBe("account");
+    const send = (params) => engine.sendTransaction({ gas: { limit: "1", price: "1" }, ...params });
+    const builtWith = () => {
+      const tx = globalThis.__W3SPER_LAST_EXEC_TX__;
+      return { tx, owner: tx.ownerSigner && Number(tx.ownerSigner), candidates: tx.ownerSignersValue.map(Number) };
+    };
+
+    it("passes the chosen owner's signer, and no other, as the builder's owner", async () => {
+      globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => STAKED);
+
+      await expect(send({ kind: "stake", amount: "1", ownerProfileIndex: 1 })).resolves.toEqual({ hash: "0xmockhash", nonce: 42 });
+      const { tx, owner, candidates } = builtWith();
+      expect(Number(tx.profile)).toBe(0);
+      expect(owner).toBe(1);
+      expect(candidates).toEqual([]);
+      // The very signer the wallet issued for that profile.
+      expect(tx.ownerSigner).toBe(signers.find((signer) => Number(signer) === 1));
+      expect(tx.paymentValue).toBe("account");
+      expect(signers.map(Number).sort()).toEqual([0, 1]);
+    });
+
+    it("makes a new stake with none chosen the staking profile's own, taking no other profile's keys", async () => {
+      globalThis.__W3SPER_STAKE_KEYS__ = vi.fn(async () => null);
+
+      await send({ kind: "stake", amount: "1" });
+      const { tx, owner, candidates } = builtWith();
+      expect(tx.amount).toBe(1n);
+      expect(owner).toBeNull();
+      expect(candidates).toEqual([]);
+      expect(signers.map(Number)).toEqual([0]);
+      expect(globalThis.__W3SPER_STAKE_KEYS__).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a top-up", { kind: "stake", amount: "1" }],
+      ["an unstake", { kind: "unstake" }],
+      ["a reward's withdrawal", { kind: "withdraw_reward" }],
+    ])("passes, for %s of a stake another profile here owns, that profile's signer alone", async (_, params) => {
+      globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => STAKED);
+      globalThis.__W3SPER_STAKE_KEYS__ = vi.fn(async (account) => (String(account) === "acct0" ? { account: "acct0", owner: { Account: "acct1" } } : null));
+
+      await send(params);
+      const { owner, candidates } = builtWith();
+      expect(owner).toBe(1);
+      expect(candidates).toEqual([]);
+      expect(signers.map(Number).sort()).toEqual([0, 1]);
+    });
+
+    it.each([
+      ["owns it", async () => ({ account: "acct0", owner: { Account: "acct0" } })],
+      ["isn't here", async () => ({ account: "acct0", owner: { Account: "acct9" } })],
+      ["can't be read", async () => { throw new Error("Stake owner request timed out"); }],
+    ])("leaves the owner of a stake to W3sper where the staking profile %s", async (_, keys) => {
+      globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => STAKED);
+      globalThis.__W3SPER_STAKE_KEYS__ = vi.fn(keys);
+
+      await send({ kind: "unstake" });
+      const { owner, candidates } = builtWith();
+      expect(owner).toBeNull();
+      expect(candidates).toEqual([]);
+      expect(signers.map(Number)).toEqual([0]);
+    });
   });
 
   it("persists returned nullifiers for shielded staking when explicitly requested", async () => {
