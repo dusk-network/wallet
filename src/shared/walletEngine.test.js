@@ -287,7 +287,8 @@ vi.mock("@dusk/w3sper", async () => {
       await globalThis.__W3SPER_BUILD_GATE__?.(this);
       // Built with the keys its signers hold: refused once one is disposed.
       for (const signer of [this.profile, this.ownerSigner, ...this.ownerSignersValue]) if (isSigner(signer)) signer.assertLive();
-      return { buffer: buildSignedMoonlightBuffer() };
+      const hash = globalThis.__W3SPER_BUILT_HASH__;
+      return { buffer: buildSignedMoonlightBuffer(), ...(hash ? { hash } : {}) };
     }
   }
 
@@ -351,11 +352,45 @@ vi.mock("@dusk/w3sper", async () => {
       this.contracts = { transferContract: { call: { num_notes: async () => 0n } } };
       this.query = async (query) => ({ block: { header: { hash: `block-${query.match(/height: (\d+)/)[1]}` } } });
 
+      // W3sper's node, as its transactions hold it: its transaction rules,
+      // held or refused while __W3SPER_TX_RULES__ says.
+      const node = (this.node = {
+        transactionRules: async () => {
+          await globalThis.__W3SPER_TX_RULES__?.();
+          return { rules: new Uint8Array(0) };
+        },
+      });
+
       // Wallet code expects a tx watcher surface for waitTxExecuted.
       this.transactions = {
         withId: (hash) => ({
           once: { executed: async () => ({ hash, success: true }) },
         }),
+        // The node's check and hand-over, as a test's __W3SPER_EXECUTE_IMPL__
+        // may ask them: each kept in __W3SPER_TX_STEPS__, the check held while
+        // __W3SPER_PREVERIFY__ says.
+        preverify: async (tx) => {
+          globalThis.__W3SPER_TX_STEPS__?.push(["preverify", tx]);
+          await globalThis.__W3SPER_PREVERIFY__?.(tx);
+          return tx;
+        },
+        // Prepared as W3sper's is where __W3SPER_TX_RULES__ is set: the
+        // node's rules first, and a failure there a preparation error, with
+        // nothing broadcast. The node's answer held while __W3SPER_PROPAGATE__ says.
+        propagate: async (tx) => {
+          if (globalThis.__W3SPER_TX_RULES__) {
+            try {
+              await node.transactionRules();
+            } catch (cause) {
+              const error = new Error(cause?.message ?? String(cause), { cause });
+              error.name = "TransactionPreparationError";
+              throw error;
+            }
+          }
+          globalThis.__W3SPER_TX_STEPS__?.push(["propagate", tx]);
+          await globalThis.__W3SPER_PROPAGATE__?.(tx);
+          return tx;
+        },
       };
       this.dataDrivers = {
         register: vi.fn(),
@@ -1106,6 +1141,226 @@ describe("walletEngine", () => {
       expect(globalThis.__W3SPER_LAST_EXEC_TX__).toBeNull();
       expect(signers).toHaveLength(1);
       expect(signers[0].disposed).toBe(true);
+    });
+
+    describe("and a transaction they signed", () => {
+      let steps;
+
+      // W3sper's execute as it is now: built, then handed over, with no check of the node's first;
+      // or as it was, with that check (`checks`).
+      async function executeAs(checks) {
+        const network = await engine.ensureNetwork();
+        globalThis.__W3SPER_EXECUTE_IMPL__ = async (tx) => {
+          const built = await tx.build();
+          if (checks) await network.transactions.preverify(built.buffer);
+          await network.transactions.propagate(built.buffer);
+          return { ...built, hash: "0xsent", nonce: 1n };
+        };
+      }
+
+      beforeEach(() => {
+        steps = [];
+        globalThis.__W3SPER_TX_STEPS__ = steps;
+      });
+      afterEach(() => {
+        delete globalThis.__W3SPER_TX_STEPS__;
+        delete globalThis.__W3SPER_PREVERIFY__;
+        delete globalThis.__W3SPER_TX_RULES__;
+        delete globalThis.__W3SPER_PROPAGATE__;
+        delete globalThis.__W3SPER_BUILT_HASH__;
+      });
+
+      const REPLACED = [
+        ["a lock", (engine) => engine.lock()],
+        ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" })],
+        ["the same wallet unlocked again", (engine) => engine.unlockWallets({ wallets, walletKey: "w1" })],
+      ];
+      const ENDED = "The wallet was locked or switched before this went out, so nothing was sent.";
+
+      // A hold: `held` once it's reached, then waits till `release`.
+      function hold() {
+        let release;
+        let entered;
+        const held = new Promise((resolve) => { entered = resolve; });
+        const wait = () => {
+          entered();
+          return new Promise((resolve) => { release = resolve; });
+        };
+        return { held, wait, release: () => release() };
+      }
+
+      describe.each(REPLACED)("after %s", (_, replace) => {
+        it.each([
+          ["once it was built", (network, gate) => {
+            globalThis.__W3SPER_EXECUTE_IMPL__ = async (tx) => {
+              const built = await tx.build();
+              await gate.wait();
+              await network.transactions.propagate(built.buffer);
+              return { ...built, nonce: 1n };
+            };
+          }, []],
+          ["as the node checked it", (_network, gate) => {
+            globalThis.__W3SPER_PREVERIFY__ = gate.wait;
+          }, ["preverify"]],
+        ])("a payment from Send isn't checked by the node, nor told of as handed over, past what it reached %s", async (_where, holdAt, reached) => {
+          engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+          await engine.unlockWallets({ wallets, walletKey: "w1" });
+          const network = await engine.ensureNetwork();
+          await executeAs(false);
+          const gate = hold();
+          holdAt(network, gate);
+          globalThis.__W3SPER_BUILT_HASH__ = "0xbuilt";
+          const told = vi.fn(async () => {});
+          engine.setHandOverHook(told);
+
+          const sending = engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct1", amount: "1", profileIndex: 0, sendId: "send-1" });
+          await gate.held;
+          globalThis.__W3SPER_PREVERIFY__ = null;
+          await replace(engine);
+          gate.release();
+
+          const error = await sending.catch((e) => e);
+          expect(error.message).toBe(ENDED);
+          expect(error.data).toMatchObject({ sent: false });
+          expect(steps.map(([step]) => step)).toEqual(reached);
+          expect(told).not.toHaveBeenCalled();
+        });
+
+        it("isn't broadcast where it came as W3sper asked the node's rules to hand it over, and nothing went", async () => {
+          engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+          await engine.unlockWallets({ wallets, walletKey: "w1" });
+          await executeAs(false);
+          const gate = hold();
+          globalThis.__W3SPER_TX_RULES__ = gate.wait;
+
+          const sending = send(0);
+          await gate.held;
+          globalThis.__W3SPER_TX_RULES__ = async () => {};
+          await replace(engine);
+          gate.release();
+
+          const error = await sending.catch((e) => e);
+          expect(error.message).toBe(ENDED);
+          expect(error.data).toMatchObject({ sent: false });
+          expect(steps.map(([step]) => step)).toEqual(["preverify"]);
+        });
+
+      });
+
+      it.each([
+        ["a lock", (engine) => engine.lock(), (engine) => engine.unlockWallets({ wallets, walletKey: "w1" }), null],
+        ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" }), (engine) => engine.switchWallet({ walletKey: "w1" }), "1"],
+        ["the same wallet unlocked again", (engine) => engine.unlockWallets({ wallets, walletKey: "w1" }), async () => {}, "1"],
+      ])("keeps the nonce of a send whose answer came after %s only where no lock cleared what sends keep", async (_, replace, back, kept) => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        await executeAs(false);
+        const gate = hold();
+        globalThis.__W3SPER_PROPAGATE__ = gate.wait;
+
+        const sending = send(0);
+        await gate.held;
+        globalThis.__W3SPER_PROPAGATE__ = null;
+        await replace(engine);
+        gate.release();
+
+        await expect(sending).resolves.toMatchObject({ hash: "0xsent" });
+        await back(engine);
+        expect(engine.lastOwnNonce({ profileIndex: 0 }).nonce).toBe(kept);
+      });
+
+      it("says nothing went where W3sper's preparation fails, before it broadcasts", async () => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        await executeAs(false);
+        globalThis.__W3SPER_TX_RULES__ = async () => {
+          throw new Error("Node transaction rules are unavailable");
+        };
+
+        const error = await send(0).catch((e) => e);
+        expect(error.message).toBe("Node transaction rules are unavailable");
+        expect(error.data).toMatchObject({ sent: false });
+        expect(steps.map(([step]) => step)).toEqual(["preverify"]);
+      });
+
+      it.each(REPLACED)("isn't made at all after %s while it waited to take its profile and signer", async (_, replace) => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        const network = await engine.ensureNetwork();
+        network.connected = false;
+        const gate = hold();
+        vi.spyOn(network, "connect").mockImplementation(async () => {
+          await gate.wait();
+          network.connected = true;
+          return true;
+        });
+
+        const sending = send(0);
+        await gate.held;
+        await replace(engine);
+        gate.release();
+
+        await expect(sending).rejects.toThrow(/Wallet locked|locked or switched/);
+        expect(globalThis.__W3SPER_LAST_EXEC_TX__).toBeNull();
+        expect(steps).toEqual([]);
+      });
+
+      it("isn't made from the queue after the same wallet is unlocked again behind another send", async () => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        await executeAs(false);
+        const gate = hold();
+        globalThis.__W3SPER_PREVERIFY__ = gate.wait;
+
+        const first = send(0);
+        const second = send(0);
+        await gate.held;
+        globalThis.__W3SPER_PREVERIFY__ = null;
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        gate.release();
+
+        await expect(first).rejects.toThrow(ENDED);
+        await expect(second).rejects.toThrow("Wallet or network changed while transaction was queued");
+        expect(steps.map(([step]) => step)).toEqual(["preverify"]);
+      });
+
+      it.each([false, true])("is checked by the node once, then handed over (W3sper checking it itself: %s)", async (checks) => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        await executeAs(checks);
+
+        await expect(send(0)).resolves.toMatchObject({ hash: "0xsent" });
+        expect(steps.map(([step]) => step)).toEqual(["preverify", "propagate"]);
+        expect(steps[0][1]).toBe(steps[1][1]);
+      });
+
+      it.each([
+        ["a lock", (engine) => engine.lock()],
+        ["a switch to another wallet", (engine) => engine.switchWallet({ walletKey: "w2" })],
+        ["the same wallet unlocked again", (engine) => engine.unlockWallets({ wallets, walletKey: "w1" })],
+      ])("isn't handed over after %s as the node checked it, and nothing went", async (_, replace) => {
+        engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
+        await engine.unlockWallets({ wallets, walletKey: "w1" });
+        await executeAs(false);
+        let release;
+        let entered;
+        const checking = new Promise((resolve) => { entered = resolve; });
+        globalThis.__W3SPER_PREVERIFY__ = () => {
+          entered();
+          return new Promise((resolve) => { release = resolve; });
+        };
+
+        const sending = send(0);
+        await checking;
+        globalThis.__W3SPER_PREVERIFY__ = null;
+        await replace(engine);
+        release();
+
+        const error = await sending.catch((e) => e);
+        expect(error.message).toBe("The wallet was locked or switched before this went out, so nothing was sent.");
+        expect(error.data).toMatchObject({ sent: false });
+        expect(steps.map(([step]) => step)).toEqual(["preverify"]);
+      });
     });
 
     it("drop a profile derived as another wallet unlocks: it's the wallet before's", async () => {

@@ -646,6 +646,9 @@ const state = {
 };
 
 let unlockGeneration = 0;
+// How many times the wallet locked, which clears what sends keep (lock): a
+// send that settles after a lock keeps nothing of itself.
+let locks = 0;
 
 function getWalletId() {
   // Empty when locked.
@@ -684,7 +687,10 @@ async function settleUncertainNonce(key, account) {
 }
 
 async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "") {
-  const key = `${getNetworkKey()}|${getWalletId()}|${Number(profileIndex) || 0}`;
+  const walletId = getWalletId();
+  const nodeUrl = String(engineConfig.nodeUrl ?? "");
+  const locksBefore = locks;
+  const key = `${getNetworkKey()}|${walletId}|${Number(profileIndex) || 0}`;
   const profile = await ensureProfileIndex(profileIndex);
   await settleUncertainNonce(key, profile.account.toString());
   const balance = await state.treasury.account(profile.account);
@@ -700,17 +706,19 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
     // Handed over with no clear answer, it may be in the node's mempool: the
     // next transaction comes after it, never with its nonce. One nothing else
     // looks after is looked up on the node before then (settleUncertainNonce).
-    if (error?.data?.sent === "unknown") {
+    // Kept for the wallet and node it was made on, and not at all where the
+    // wallet locked since: the lock cleared all that.
+    if (error?.data?.sent === "unknown" && locks === locksBefore) {
       moonlightNonces.set(key, nonce > (moonlightNonces.get(key) ?? 0n) ? nonce : moonlightNonces.get(key));
       if (!sendId && error.data.hash) {
-        uncertainNonces.set(key, { nonce, hash: String(error.data.hash), nodeUrl: String(engineConfig.nodeUrl ?? "") });
-        keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0 });
+        uncertainNonces.set(key, { nonce, hash: String(error.data.hash), nodeUrl });
+        keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0, walletId, nodeUrl });
       }
     }
     throw error;
   }
   // ponytail: session-local nonce memory; add a durable submission journal for restart recovery.
-  moonlightNonces.set(key, BigInt(result?.nonce ?? nonce));
+  if (locks === locksBefore) moonlightNonces.set(key, BigInt(result?.nonce ?? nonce));
   return result;
 }
 
@@ -720,11 +728,24 @@ function walletSession() {
   return { generation: unlockGeneration, walletId: getWalletId(), netKey: getNetworkKey() };
 }
 
+// Whether the wallet `session` was taken under is still the one unlocked: no
+// lock, no unlock again, no other wallet since.
+function inSession(session) {
+  return Boolean(session) && state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId;
+}
+
+// A send is made in the wallet it was asked of (`session`), or not at all:
+// its profile and signer are taken by index from the wallet unlocked as it
+// gets to them, which a lock or another wallet may have changed by then.
+function assertAskedIn(session) {
+  if (!inSession(session)) throw markSent(new Error(SESSION_ENDED_TEXT), { sent: false });
+}
+
 async function persistPendingNullifiersForTx(result, profileIndex, session) {
   if (!Array.isArray(result?.nullifiers) || !result.nullifiers.length) return 0;
   if (!session?.walletId) return 0;
   // No lock, reset or other wallet since the send began.
-  const current = () => state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId;
+  const current = () => inSession(session);
   if (!current()) return 0;
   return await putPendingNullifiers(
     session.netKey,
@@ -911,6 +932,7 @@ function clearWalletState() {
 
 export function lock() {
   unlockGeneration += 1;
+  locks += 1;
   forgetSharedReads();
   clearWalletState();
   moonlightNonces.clear();
@@ -1441,7 +1463,7 @@ export async function ensureNetwork() {
   await ensureProtocolDriverLoaded();
 
   // Lazily create the Network instance.
-  state.network = state.network ?? ownCoreOnly(sayRefusalsPlainly(pinNodeInfo(new Network(url))));
+  state.network = state.network ?? ownCoreOnly(sayRefusalsPlainly(pinNodeInfo(guardTransactionRules(new Network(url)))));
   registerNetworkDataDrivers(state.network);
 
   // Patch network methods that need to hit different services (prover/archiver)
@@ -1587,25 +1609,50 @@ function pinNodeInfo(network) {
 // A transaction the node turned down: its reply, JSON or whatever it chose to
 // write, goes no further than here (nodeRefusal.js). No reply at all isn't a
 // refusal: it may still have reached the node, and stays the error it is.
+//
+// Every transaction is checked by the node (preverify) before it's handed
+// over, as it always was: W3sper's execute no longer asks, so the hand-over
+// does where nothing asked yet. And it reaches the node only while the wallet
+// it was made in is still the one unlocked (sessionOfBytes): checked before
+// the node's check, before the hand-over hook, and last right before
+// propagation, as each takes time a lock or another wallet may come in. What
+// W3sper waits for in propagation itself is guarded where it asks the node
+// (guardTransactionRules), and what fails there sent nothing.
 function sayRefusalsPlainly(network) {
   const txs = network?.transactions;
   for (const step of ["preverify", "propagate"]) {
     const call = txs?.[step];
     if (typeof call !== "function") continue;
     const asked = (...args) =>
-      call.apply(txs, args).catch((error) => {
-        if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
-        // Before propagation nothing has gone out. After it, only the node's own refusal of the
-        // transaction, in Rusk's words, says nothing went out (sayWhetherItWent); any other
-        // answer, a gateway's JSON among them, may have let it through.
-        if (step !== "propagate") throw new Error(nodeRefusalText(error?.message ?? error));
-        const said = new Error(propagationError(error?.message ?? error));
-        throw isRefusal(error?.message ?? error) ? markSent(said, { sent: false }) : said;
-      });
+      call.apply(txs, args).then(
+        (answer) => {
+          if (step === "preverify" && args[0] && typeof args[0] === "object") preverified.add(args[0]);
+          return answer;
+        },
+        (error) => {
+          // W3sper's preparation, before it broadcasts anything: nothing went
+          // out, and one stopped as the wallet locked or switched says so.
+          if (step === "propagate" && error?.name === "TransactionPreparationError") {
+            throw markSent(error.cause?.data?.sent === false ? error.cause : error, { sent: false });
+          }
+          if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
+          // Before propagation nothing has gone out. After it, only the node's own refusal of the
+          // transaction, in Rusk's words, says nothing went out (sayWhetherItWent); any other
+          // answer, a gateway's JSON among them, may have let it through.
+          if (step !== "propagate") throw new Error(nodeRefusalText(error?.message ?? error));
+          const said = new Error(propagationError(error?.message ?? error));
+          throw isRefusal(error?.message ?? error) ? markSent(said, { sent: false }) : said;
+        }
+      );
     txs[step] = (...args) => {
-      if (step !== "propagate" || !args[0] || typeof args[0] !== "object") return asked(...args);
-      const bytes = args[0];
+      const bytes = args[0] && typeof args[0] === "object" ? args[0] : null;
+      // Locked, or another wallet unlocked, since it was made: refused here,
+      // before the node has it, to check or to hand on.
+      if (bytes && !madeInThisSession(bytes)) return Promise.reject(sessionEnded());
+      if (step !== "propagate" || !bytes) return asked(...args);
       const handTo = () => {
+        // And again as it's handed over, after the node's check and the hook.
+        if (!madeInThisSession(bytes)) return Promise.reject(sessionEnded());
         // A send called off is refused here, before it reaches the node; one
         // not called off can't be from here on.
         if (!handOver(bytes)) return Promise.reject(markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true }));
@@ -1613,20 +1660,65 @@ function sayRefusalsPlainly(network) {
         handedOver.add(bytes);
         return asked(...args);
       };
-      // A payment from Send is kept with its transaction's ID and nonce
-      // first: never handed over without them.
-      if (!toldOfBytes.has(bytes)) return handTo();
-      // Being handed over from then till the node answers (sendUnderWay).
-      const sendId = gateOfBytes.get(bytes);
-      if (sendId) handingOver.add(sendId);
-      return tellHandOver(sendId, hashOfBytes.get(bytes) ?? "", nonceOfBytes.get(bytes))
-        .then(handTo)
-        .finally(() => {
-          if (sendId) handingOver.delete(sendId);
-        });
+      const handOverChecked = () => {
+        // Nor told of as handed over once it won't be: not after the node's
+        // check, where the wallet locked or switched as the node checked it.
+        if (!madeInThisSession(bytes)) return Promise.reject(sessionEnded());
+        // A payment from Send is kept with its transaction's ID and nonce
+        // first: never handed over without them.
+        if (!toldOfBytes.has(bytes)) return handTo();
+        // Being handed over from then till the node answers (sendUnderWay).
+        const sendId = gateOfBytes.get(bytes);
+        if (sendId) handingOver.add(sendId);
+        return tellHandOver(sendId, hashOfBytes.get(bytes) ?? "", nonceOfBytes.get(bytes))
+          .then(handTo)
+          .finally(() => {
+            if (sendId) handingOver.delete(sendId);
+          });
+      };
+      if (preverified.has(bytes) || typeof txs.preverify !== "function") return handOverChecked();
+      return txs.preverify(bytes).then(handOverChecked);
     };
   }
   return sayWhetherItWent(network);
+}
+
+// The transactions the node checked (preverify), by their bytes.
+const preverified = new WeakSet();
+
+// The wallet session each transaction was made in, by its bytes
+// (walletSession): handed over only while it's still the one unlocked.
+const sessionOfBytes = new WeakMap();
+const SESSION_ENDED_TEXT = "The wallet was locked or switched before this went out, so nothing was sent.";
+
+// Every transaction handed to the node was made in a session (`execute`,
+// `rebroadcastTx`, `resendSend`): one with none isn't the wallet's to send.
+function madeInThisSession(bytes) {
+  return inSession(sessionOfBytes.get(bytes));
+}
+
+const sessionEnded = () => markSent(new Error(SESSION_ENDED_TEXT), { sent: false });
+
+// W3sper hands a transaction over only after asking the node for its rules: a
+// wait inside its propagation, past the wallet's last check before it
+// (sayRefusalsPlainly). So rules asked for while the wallet is locked don't
+// come, nor rules that come back after it locked, unlocked again or switched
+// since they were asked: W3sper's preparation stops there, before it
+// broadcasts anything (TransactionPreparationError). On W3sper's own node,
+// which its transactions hold, not only on the one builders read (pinNodeInfo).
+function guardTransactionRules(network) {
+  const node = network?.node;
+  const rules = node?.transactionRules;
+  if (typeof rules !== "function") return network;
+  node.transactionRules = function (...args) {
+    if (!state.unlocked) return Promise.reject(sessionEnded());
+    const session = walletSession();
+    return rules.apply(this, args).then((answer) => {
+      if (!inSession(session)) throw sessionEnded();
+      return answer;
+    });
+  };
+  return network;
 }
 
 // The transactions handed to the node to propagate, by their bytes.
@@ -1773,8 +1865,14 @@ function sayWhetherItWent(network) {
   const execute = network?.execute;
   if (typeof execute !== "function") return network;
   network.execute = async function (tx) {
+    // The wallet it's made in: it goes to the node only while that's still
+    // the one unlocked (madeInThisSession).
+    const session = walletSession();
+    const nodeUrl = String(engineConfig.nodeUrl ?? "");
+    const locksBefore = locks;
     // What the builder builds, as w3sper's execute builds it: the transaction handed over.
     let built = typeof tx?.build === "function" ? null : tx;
+    if (built?.buffer && typeof built.buffer === "object") sessionOfBytes.set(built.buffer, session);
     const build = built ? null : tx.build;
     const ownBuild = Boolean(build) && Object.prototype.hasOwnProperty.call(tx, "build");
     // The payment from Send it is, if one: its bytes are handed over through its gate.
@@ -1784,6 +1882,7 @@ function sayWhetherItWent(network) {
     if (build) {
       tx.build = async function (...args) {
         built = await build.apply(this, args);
+        if (built?.buffer && typeof built.buffer === "object") sessionOfBytes.set(built.buffer, session);
         if (sendId && built?.buffer && typeof built.buffer === "object") {
           gateOfBytes.set(built.buffer, sendId);
           hashOfBytes.set(built.buffer, String(built.hash ?? ""));
@@ -1798,7 +1897,9 @@ function sayWhetherItWent(network) {
     } catch (error) {
       // Handed over, and not turned down in so many words: it may have gone.
       const went = built?.buffer && handedOver.has(built.buffer) && error?.data?.sent !== false;
-      if (went && nonceKey && built.nonce !== undefined && built.nonce !== null) keepUnclear(sendId, built, nonceKey);
+      if (went && nonceKey && built.nonce !== undefined && built.nonce !== null && locks === locksBefore) {
+        keepUnclear(sendId, built, nonceKey, session.walletId, nodeUrl);
+      }
       const said = markSent(error, went ? { sent: "unknown", hash: String(built.hash ?? "") || undefined } : { sent: false });
       // The transaction as it was handed over, for whoever keeps it to send again (keepHandedOver).
       if (went) {
@@ -1820,12 +1921,12 @@ function sayWhetherItWent(network) {
 // A public transaction handed over without a clear answer that nothing else
 // follows, kept as it was signed (handedOverTx), with its nonce and account
 // told in its error's data, for its record.
-function keepHandedOver(error, { nonce, account, profileIndex }) {
+function keepHandedOver(error, { nonce, account, profileIndex, walletId, nodeUrl }) {
   const built = error?.handedOverTx;
   const hash = String(built?.hash ?? error?.data?.hash ?? "");
   if (!hash || !built?.buffer) return;
   handedOverTxs.delete(hash);
-  handedOverTxs.set(hash, { hex: bytesToHex(built.buffer), nonce: nonce.toString(), account, profileIndex, walletId: getWalletId(), nodeUrl: String(engineConfig.nodeUrl ?? "") });
+  handedOverTxs.set(hash, { hex: bytesToHex(built.buffer), nonce: nonce.toString(), account, profileIndex, walletId, nodeUrl });
   while (handedOverTxs.size > HANDED_OVER_KEPT) handedOverTxs.delete(handedOverTxs.keys().next().value);
   markSent(error, { nonce: nonce.toString(), account });
 }
@@ -1868,9 +1969,11 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   // locked, another wallet opened, or another network chosen as the node was
   // asked, nothing goes (Astra's: locked as the node answered, it still went).
   const wallet = getWalletId();
+  const session = walletSession();
   const on = String(engineConfig.nodeUrl ?? "");
+  const locksBefore = locks;
   const stillHere = () => {
-    if (!state.unlocked || getWalletId() !== wallet || String(engineConfig.nodeUrl ?? "") !== on) throw refused();
+    if (!inSession(session) || String(engineConfig.nodeUrl ?? "") !== on) throw refused();
   };
   // Where the node has it, or may: its nonce taken, as a send's is, the next
   // one made after it (Astra's: after a lock and an unlock the wallet knew no
@@ -1893,6 +1996,8 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   if (where === "used") throw markSent(new Error("The network can't say yet whether it went. Try again in a moment."), { sent: false });
   if (where !== "absent") throw markSent(new Error("The network didn't answer. Nothing was sent."), { sent: false, unreachable: true });
   const bytes = hexToBytes(String(hex ?? ""));
+  // Handed over only while this unlock lasts, after the node's check too.
+  sessionOfBytes.set(bytes, session);
   const network = await ensureNetwork();
   stillHere();
   try {
@@ -1907,21 +2012,26 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
     if (error?.data?.sent === false) throw markSent(error, { sent: false });
     // Handed over with no clear answer, it may be in the node's mempool: its
     // nonce taken, and looked up on the node before the next transaction of
-    // the profile is made, as a send's is (settleUncertainNonce).
-    taken();
-    uncertainNonces.set(key, { nonce: its, hash: id, nodeUrl: on });
+    // the profile is made, as a send's is (settleUncertainNonce). Not where
+    // the wallet locked since, which cleared all that.
+    if (locks === locksBefore) {
+      taken();
+      uncertainNonces.set(key, { nonce: its, hash: id, nodeUrl: on });
+    }
     throw markSent(error, { sent: "unknown", hash: id });
   }
   // The node has it now: its nonce is taken, whatever was uncertain of it.
-  taken();
-  if (uncertainNonces.get(key)?.hash === id) uncertainNonces.delete(key);
-  handedOverTxs.delete(id);
+  if (locks === locksBefore) {
+    taken();
+    if (uncertainNonces.get(key)?.hash === id) uncertainNonces.delete(key);
+    handedOverTxs.delete(id);
+  }
   return { hash: id, nonce: String(nonce) };
 }
 
-function keepUnclear(sendId, built, nonceKey) {
+function keepUnclear(sendId, built, nonceKey, walletId, nodeUrl) {
   unclearSends.delete(sendId);
-  unclearSends.set(sendId, { buffer: built.buffer, hash: String(built.hash ?? ""), nonce: BigInt(built.nonce), nonceKey, walletId: getWalletId(), nodeUrl: String(engineConfig.nodeUrl ?? "") });
+  unclearSends.set(sendId, { buffer: built.buffer, hash: String(built.hash ?? ""), nonce: BigInt(built.nonce), nonceKey, walletId, nodeUrl });
   while (unclearSends.size > UNCLEAR_SENDS_KEPT) unclearSends.delete(unclearSends.keys().next().value);
 }
 
@@ -1947,6 +2057,9 @@ export async function resendSend({ sendId } = {}) {
   if (kept.nodeUrl && kept.nodeUrl !== String(engineConfig.nodeUrl ?? "")) {
     throw markSent(new Error("This payment waits for the network it was made for."), { sent: false, unreachable: true });
   }
+  // Handed over only while this unlock lasts, after the node's check too.
+  sessionOfBytes.set(kept.buffer, walletSession());
+  const locksBefore = locks;
   const network = await ensureNetwork();
   try {
     await network.transactions.preverify(kept.buffer);
@@ -1958,9 +2071,12 @@ export async function resendSend({ sendId } = {}) {
   } catch (error) {
     throw markSent(error, error?.data?.sent === false ? { sent: false } : { sent: "unknown", hash: kept.hash });
   }
-  unclearSends.delete(id);
-  const previous = moonlightNonces.get(kept.nonceKey);
-  if (previous == null || previous < kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce);
+  // Its nonce taken, where the wallet didn't lock since, which cleared all that.
+  if (locks === locksBefore) {
+    unclearSends.delete(id);
+    const previous = moonlightNonces.get(kept.nonceKey);
+    if (previous == null || previous < kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce);
+  }
   return { hash: kept.hash, nonce: kept.nonce };
 }
 
@@ -3535,7 +3651,7 @@ async function executeStakeTransaction(idx, params, makeTx) {
  *
  * @param {{privacy:"public"|"shielded", to:string, amount:string|bigint, memo?:string, gas?:{limit?:string|bigint, price?:string|bigint}}} params
  */
-export async function transfer(params) {
+export async function transfer(params, askedIn = walletSession()) {
   if (!state.unlocked) throw new Error("Wallet locked");
   const { to, memo } = params;
 
@@ -3568,6 +3684,7 @@ export async function transfer(params) {
   const network = await ensureNetwork();
   const idx = resolveProfileIndex(profileIndex);
   const signer = await signerOf(await ensureProfileIndex(idx));
+  assertAskedIn(askedIn);
 
   if (isShieldedTransfer) {
     return await withPhoenixSpendMutex(idx, async () => {
@@ -3675,7 +3792,7 @@ function toContractIdBytes(contractId) {
   throw new Error("Invalid contractId (expected 32-byte hex string or number[32])");
 }
 
-async function sendTransactionUnlocked(params) {
+async function sendTransactionUnlocked(params, askedIn = walletSession()) {
   if (!state.unlocked) throw new Error("Wallet locked");
   if (!params || typeof params !== "object") {
     throw new Error("Invalid params: object required");
@@ -3689,6 +3806,7 @@ async function sendTransactionUnlocked(params) {
   const idx = resolveProfileIndex(params?.profileIndex);
   const profile = await ensureProfileIndex(idx);
   const signer = await signerOf(profile);
+  assertAskedIn(askedIn);
 
   if (kind === TX_KIND.TRANSFER) {
     // A recipient the network's file blocks gets nothing, whichever screen
@@ -3696,7 +3814,7 @@ async function sendTransactionUnlocked(params) {
     const blocked = blockedRecipient(String(params.to ?? ""), nodeChainId());
     if (blocked) throw new Error(blocked);
     // Reuse existing transfer logic for now.
-    return await transfer(params);
+    return await transfer(params, askedIn);
   }
 
   if (kind === TX_KIND.SHIELD) {
@@ -3965,19 +4083,24 @@ async function sendTransactionUnlocked(params) {
  */
 export function sendTransaction(params) {
   const profileIndex = resolveProfileIndex(params?.profileIndex);
-  const walletId = getWalletId();
-  const networkKey = getNetworkKey();
+  // The wallet it's asked of: made in that one, or not at all, also where it
+  // waits behind another first (no lock, no unlock again, no other wallet).
+  const askedIn = walletSession();
   return withProfileLock(transactionLocks, profileIndex, () => {
-    if (getWalletId() !== walletId || getNetworkKey() !== networkKey) {
+    if (unlockGeneration !== askedIn.generation || getWalletId() !== askedIn.walletId || getNetworkKey() !== askedIn.netKey) {
       throw new Error("Wallet or network changed while transaction was queued");
     }
     return sendTransactionUnlocked(
-      params && typeof params === "object" ? { ...params, profileIndex } : params
+      params && typeof params === "object" ? { ...params, profileIndex } : params,
+      askedIn
     ).finally(forgetSharedReads);
   }).catch((error) => {
     // Only the hand-over sends (sayWhetherItWent), and what follows it reads
     // nothing of the node: a network out of reach otherwise sent nothing.
     if (error?.data?.sent === undefined && unreachable(error)) throw markSent(error, { sent: false });
+    // W3sper's word for a signer a lock or another wallet disposed as it
+    // built: nothing was signed, so nothing went.
+    if (error?.message === SIGNER_DISPOSED_TEXT && error?.data?.sent !== "unknown") throw sessionEnded();
     throw error;
   });
 }
