@@ -1446,9 +1446,13 @@ button:disabled {
 
 .site-bar-main {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
+}
+
+.site-bar-main .conn-dot {
+  margin-top: 3px;
 }
 
 .site-bar-copy {

@@ -145,4 +145,71 @@ describe("clickGuard", () => {
     expect(dom.document._listeners.length).toBe(docCount);
     expect(vvListeners.length).toBe(vvCount);
   });
+
+  it("rejects press-and-hold clicks (mousedown or Space) started inside the cooldown and released after", () => {
+    const onClick = vi.fn(() => "approved");
+    const handler = guarded(onClick);
+
+    screenShown();
+    vi.setSystemTime(Date.now() + 20);
+    dom.document.dispatchEvent(fakeEvent("mousedown"));
+
+    // Released well past CLICK_GUARD_MS: still rejected because press began during cooldown.
+    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 200);
+    const heldMouse = fakeEvent("click", { isTrusted: true });
+    expect(handler(heldMouse)).toBeUndefined();
+    expect(heldMouse.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Same for Space press-and-hold starting during cooldown.
+    screenShown();
+    vi.setSystemTime(Date.now() + 10);
+    dom.document.dispatchEvent(fakeEvent("keydown", { key: " ", repeat: false }));
+    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 200);
+    const heldSpace = fakeEvent("click", { isTrusted: true });
+    expect(handler(heldSpace)).toBeUndefined();
+    expect(heldSpace.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Fresh press after cooldown succeeds.
+    dom.document.dispatchEvent(fakeEvent("mousedown"));
+    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects press-and-hold started before a focus/resize re-arm and held-Enter auto-repeat", () => {
+    const onClick = vi.fn(() => "approved");
+    const handler = guarded(onClick);
+
+    screenShown();
+    pastClickGuard();
+
+    // Pointer press begins before resize re-arms the guard, then releases after cooldown.
+    dom.document.dispatchEvent(fakeEvent("pointerdown"));
+    vi.setSystemTime(Date.now() + 30);
+    dom.window.dispatchEvent(fakeEvent("resize"));
+    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 100);
+    const acrossRearm = fakeEvent("click", { isTrusted: true });
+    expect(handler(acrossRearm)).toBeUndefined();
+    expect(acrossRearm.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Held Enter auto-repeat crossing the cooldown boundary must never approve.
+    screenShown();
+    vi.setSystemTime(Date.now() + 10);
+    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: false }));
+    expect(handler(fakeEvent("click", { isTrusted: true }))).toBeUndefined();
+    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 10);
+    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: true }));
+    const repeatClick = fakeEvent("click", { isTrusted: true });
+    expect(handler(repeatClick)).toBeUndefined();
+    expect(repeatClick.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Releasing Enter and pressing freshly after cooldown succeeds.
+    dom.document.dispatchEvent(fakeEvent("keyup", { key: "Enter" }));
+    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: false }));
+    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
 });

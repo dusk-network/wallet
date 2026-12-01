@@ -12,6 +12,13 @@ export const CLICK_GUARD_MS = 500;
 // not a redraw of the same one; an approval window marks each screen it shows.
 const shownAt = new WeakMap();
 
+// When the current pointer or activation-key press began, by document. A click
+// whose press started inside the cooldown (mouse/Space press-and-hold) or from
+// a held key auto-repeat must not approve on release after CLICK_GUARD_MS.
+const lastPress = new WeakMap();
+
+const isActivationKey = (key) => key === "Enter" || key === " ";
+
 function mark(doc) {
   if (doc) shownAt.set(doc, Date.now());
 }
@@ -21,6 +28,33 @@ function watchOnce(doc) {
   const rearm = () => mark(doc);
   doc.addEventListener?.("visibilitychange", () => {
     if (!doc.hidden && doc.visibilityState !== "hidden") rearm();
+  });
+  const recordPointerPress = () => lastPress.set(doc, { at: Date.now(), repeat: false });
+  doc.addEventListener?.("pointerdown", recordPointerPress, true);
+  doc.addEventListener?.("mousedown", recordPointerPress, true);
+  doc.addEventListener?.(
+    "keydown",
+    (event) => {
+      if (!isActivationKey(event?.key)) return;
+      lastPress.set(
+        doc,
+        event.repeat
+          ? { at: Number.NEGATIVE_INFINITY, repeat: true }
+          : { at: Date.now(), repeat: false }
+      );
+    },
+    true
+  );
+  // Clear a completed non-repeat press after target/bubble click handlers have
+  // checked it, and clear a held-Enter repeat once the key is released.
+  doc.addEventListener?.("click", () => {
+    const press = lastPress.get(doc);
+    if (press && !press.repeat) lastPress.delete(doc);
+  });
+  doc.addEventListener?.("keyup", (event) => {
+    if (event?.key !== "Enter") return;
+    const press = lastPress.get(doc);
+    if (press?.repeat) lastPress.delete(doc);
   });
   const win = doc.defaultView ?? globalThis.window;
   if (typeof win?.addEventListener === "function") {
@@ -41,12 +75,19 @@ export function screenShown() {
 
 /**
  * `onClick` for a confirm button: ignores any click within CLICK_GUARD_MS of
- * its screen appearing, regaining focus, returning to visibility, or resizing.
+ * its screen appearing, regaining focus, returning to visibility, or resizing,
+ * as well as clicks whose press started inside the cooldown or via key repeat.
  * @param {(event: Event) => unknown} onClick
  */
 export function guarded(onClick) {
   return function guardedClick(event) {
-    if (Date.now() - (shownAt.get(globalThis.document) ?? Number.NEGATIVE_INFINITY) < CLICK_GUARD_MS) {
+    const doc = globalThis.document;
+    const start = shownAt.get(doc) ?? Number.NEGATIVE_INFINITY;
+    const press = lastPress.get(doc);
+    if (
+      Date.now() - start < CLICK_GUARD_MS ||
+      (press && (press.repeat || press.at - start < CLICK_GUARD_MS))
+    ) {
       event?.preventDefault?.();
       return undefined;
     }

@@ -65,3 +65,20 @@ export function setChildren(host, children = []) {
     host.appendChild(child);
   }
 }
+
+/**
+ * Split a site host into text nodes with `<wbr>` after dots and before an
+ * explicit `:port` suffix so long domains wrap cleanly at label boundaries
+ * before falling back to mid-word breaks. `textContent` stays verbatim.
+ * @param {string} host
+ * @returns {Array<string | HTMLElement>}
+ */
+export function hostBreakNodes(host) {
+  const parts = String(host ?? "").split(/(?<=\.)|(?=:\d+$)/);
+  const nodes = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) nodes.push(h("wbr"));
+    nodes.push(parts[i]);
+  }
+  return nodes;
+}

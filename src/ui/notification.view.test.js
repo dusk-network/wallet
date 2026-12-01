@@ -2287,6 +2287,8 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
     const hostEl = app.querySelector(".ap-site__host");
     expect(hostEl).not.toBeNull();
     expect(hostEl.textContent).toBe(spoofHost);
+    // Inserts <wbr> at label boundaries so attacker.example isn't split mid-word when wrapping.
+    expect(hostEl.querySelectorAll("wbr").length).toBeGreaterThanOrEqual(4);
 
     const css = await readFile(path.resolve("public/notification.css"), "utf8");
     const hostRule = css.match(/\.ap-site__host\s*\{([^}]*)\}/)?.[1] ?? "";
@@ -2302,5 +2304,7 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
       expect(rule, selector).not.toMatch(/text-overflow:\s*ellipsis/);
       expect(rule, selector).not.toMatch(/white-space:\s*nowrap/);
     }
+    const siteBarMain = uiCss.match(/\.site-bar-main\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(siteBarMain).toMatch(/align-items:\s*flex-start/);
   });
 });
