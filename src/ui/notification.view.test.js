@@ -2247,3 +2247,60 @@ describe("an approved send on a phone", () => {
     await vi.waitFor(() => expect(dom.window.close).toHaveBeenCalled());
   });
 });
+
+describe("approval click-guard re-arming and full-origin display (#236)", () => {
+  it("re-arms Approve after window focus, resize, and returning to visibility", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    await render("send_tx", transfer(BOB));
+
+    pastClickGuard();
+    dom.window.dispatchEvent(fakeEvent("focus"));
+    approve().click();
+    await settle();
+    expect(decision("approve")).toBeUndefined();
+
+    pastClickGuard();
+    dom.window.dispatchEvent(fakeEvent("resize"));
+    approve().click();
+    await settle();
+    expect(decision("approve")).toBeUndefined();
+
+    pastClickGuard();
+    dom.document.hidden = false;
+    dom.document.visibilityState = "visible";
+    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    approve().click();
+    await settle();
+    expect(decision("approve")).toBeUndefined();
+
+    // Once the guard window elapses without interruption, Approve goes through.
+    pastClickGuard();
+    approve().click();
+    await vi.waitFor(() => expect(decision("approve")).toBeTruthy());
+  });
+
+  it("never truncates long lookalike site hostnames in the approval chip", async () => {
+    const spoofHost = "bridge.dusk.network.very-long-lookalike-prefix.attacker.example";
+    await render("connect", { requestedProfiles: true }, { origin: `https://${spoofHost}` });
+
+    const hostEl = app.querySelector(".ap-site__host");
+    expect(hostEl).not.toBeNull();
+    expect(hostEl.textContent).toBe(spoofHost);
+
+    const css = await readFile(path.resolve("public/notification.css"), "utf8");
+    const hostRule = css.match(/\.ap-site__host\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(hostRule).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(hostRule).not.toMatch(/text-overflow:\s*ellipsis/);
+    expect(hostRule).not.toMatch(/white-space:\s*nowrap/);
+
+    const uiCss = await readFile(path.resolve("public/ui.css"), "utf8");
+    for (const selector of [".site-bar-origin", ".settings-site__host"]) {
+      const escaped = selector.replace(".", "\\.");
+      const rule = uiCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+      expect(rule, selector).toMatch(/overflow-wrap:\s*anywhere/);
+      expect(rule, selector).not.toMatch(/text-overflow:\s*ellipsis/);
+      expect(rule, selector).not.toMatch(/white-space:\s*nowrap/);
+    }
+  });
+});
