@@ -563,7 +563,7 @@ export const KEEP_OPEN_TEXT = "You can close the wallet; this goes on while its 
  * @returns {HTMLElement | null}
  */
 function noticeOffer({ state, actions }) {
-  if (!isPhone()) return null;
+  if (!isPhone() || (!isTauriRuntime() && !isExtensionRuntime())) return null;
   // Where notices stand, read again for each send: Android answers after the
   // tap, and its settings can change it. Notices being off is said on one
   // send's Sent, kept as its hash comes.
@@ -585,7 +585,7 @@ function noticeOffer({ state, actions }) {
     });
     return ask;
   };
-  const firefox = !isTauriRuntime();
+  const firefox = isExtensionRuntime() && !isTauriRuntime();
   // In Firefox, that the send goes on with the wallet closed is said here,
   // with the notice: once notices come, in one line that says both.
   const closing = () => (firefox ? [h("p", { class: "sent-note", text: KEEP_OPEN_TEXT })] : []);
@@ -844,7 +844,7 @@ export function sentView(ov, { state, actions, sozu } = {}) {
   // (noticeOffer). In the app on a phone, one waiting for the network goes
   // out only while the app's open, which it says.
   const waitsHere = phase === "sending" && (sent.waits || offline()) && !sent.handedOver;
-  const note = final || held || (isPhone() && !isTauriRuntime())
+  const note = final || held || (isPhone() && isExtensionRuntime() && !isTauriRuntime())
     ? null
     : h("p", {
         class: "sent-note",
