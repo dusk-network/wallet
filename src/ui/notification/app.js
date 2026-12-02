@@ -48,6 +48,7 @@ import {
   sectionTitle,
   shortMono,
   siteChip,
+  sitePunycodeWarning,
   siteDetails,
   warning,
 } from "./parts.js";
@@ -101,7 +102,7 @@ function actionsHost() {
 // click that opened the window, or unlocked it, can't land on Approve.
 function show(body, actions = []) {
   screenShown();
-  setChildren(app, body.filter(Boolean));
+  setChildren(app, body.flat().filter(Boolean));
   const bar = actionsHost();
   const kept = actions.filter(Boolean);
   setChildren(bar, kept);
@@ -737,7 +738,7 @@ export async function renderNotification() {
     return plainTo(to.address, to.on, { evm: to.network !== "contract", prefix: to.prefix });
   };
 
-  const site = siteChip(origin);
+  const site = [siteChip(origin), sitePunycodeWarning(origin)];
 
   // Sozu's stDUSK on this network, by the name and symbol the wallet gives it
   // on Home and Staking, rather than the token's own capitals; null for any

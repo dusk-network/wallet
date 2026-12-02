@@ -74,7 +74,9 @@ export function setChildren(host, children = []) {
  * @returns {Array<string | HTMLElement>}
  */
 export function hostBreakNodes(host) {
-  const parts = String(host ?? "").split(/(?<=\.)|(?=:\d+$)/);
+  const parts = String(host ?? "")
+    .split(/(?<=\.)|(?=:\d+$)/)
+    .filter(Boolean);
   const nodes = [];
   for (let i = 0; i < parts.length; i++) {
     if (i > 0) nodes.push(h("wbr"));

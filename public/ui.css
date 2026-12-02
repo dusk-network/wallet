@@ -1479,6 +1479,16 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.site-host__muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.site-host__owner {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .site-bar-action {
   flex: 0 0 auto;
   width: auto;

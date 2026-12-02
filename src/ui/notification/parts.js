@@ -4,7 +4,8 @@
 // on top of the component layer in ui.css.
 
 import { safeText } from "../../shared/safeText.js";
-import { h, hostBreakNodes } from "../lib/dom.js";
+import { h } from "../lib/dom.js";
+import { hasPunycodeHost, siteHostNodes } from "../lib/originDisplay.js";
 import { shortAddress, siteName } from "../lib/strings.js";
 import { iconSvg } from "../components/ActionIcon.js";
 
@@ -23,8 +24,17 @@ export function siteChip(origin) {
   return h("div", { class: "ap-site", title: String(origin ?? "") }, [
     h("span", { class: "ap-site__icon", "aria-hidden": "true", html: icon("globe") }),
     h("span", { class: "sr-only", text: "Request from " }),
-    h("span", { class: "ap-site__host" }, hostBreakNodes(siteName(origin))),
+    h("span", { class: "ap-site__host" }, siteHostNodes(siteName(origin))),
   ]);
+}
+
+/** Explicit approval notice when any label of the asking origin uses Punycode (`xn--`). */
+export function sitePunycodeWarning(origin) {
+  if (!hasPunycodeHost(origin)) return null;
+  return warning(
+    "Lookalike domain characters (Punycode)",
+    "This site address uses internationalized (xn--) characters that can mimic another domain. Verify the highlighted domain carefully before approving."
+  );
 }
 
 /**

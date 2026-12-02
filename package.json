@@ -63,7 +63,8 @@
     "@tauri-apps/plugin-store": "^2.0.0",
     "@tauri-apps/plugin-stronghold": "^2.0.0",
     "jsqr": "^1.4.0",
-    "qrcode-generator": "^2.0.4"
+    "qrcode-generator": "^2.0.4",
+    "tldts": "7.6.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.0",
