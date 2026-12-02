@@ -29,8 +29,23 @@ function watchOnce(doc) {
   doc.addEventListener?.("visibilitychange", () => {
     if (!doc.hidden && doc.visibilityState !== "hidden") rearm();
   });
-  const recordPointerPress = () => lastPress.set(doc, { at: Date.now(), repeat: false });
+  const recordPointerPress = (event) => {
+    const prev = lastPress.get(doc);
+    if (event?.type === "mousedown") {
+      // Touch browsers emit a compatibility mousedown AFTER touchend right before
+      // click; never let it overwrite the earlier pointerdown/touchstart time.
+      if (event.sourceCapabilities?.firesTouchEvents || prev?.source === "touch") return;
+    }
+    const source =
+      event?.type === "touchstart" || event?.pointerType === "touch" ? "touch" : "pointer";
+    // Keep the earliest press start when touchstart immediately follows pointerdown.
+    if (source === "touch" && event?.type === "touchstart" && prev?.source === "touch" && Date.now() - prev.at < 50) {
+      return;
+    }
+    lastPress.set(doc, { at: Date.now(), repeat: false, source });
+  };
   doc.addEventListener?.("pointerdown", recordPointerPress, true);
+  doc.addEventListener?.("touchstart", recordPointerPress, true);
   doc.addEventListener?.("mousedown", recordPointerPress, true);
   doc.addEventListener?.(
     "keydown",

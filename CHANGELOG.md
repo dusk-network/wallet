@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
-- Re-armed the 500ms confirmation click guard (`clickGuard.js`) on window `focus`, `pageshow`, `resize`, `visualViewport` `resize`, and `visibilitychange` (returning to visible), and guarded against mouse/Space press-and-hold clicks started inside the cooldown and held-Enter key repeats, while preserving Enter-to-submit from password, MAX-acknowledgement, and gas fields.
+- Re-armed the 500ms confirmation click guard (`clickGuard.js`) on window `focus`, `pageshow`, `resize`, `visualViewport` `resize`, and `visibilitychange` (returning to visible), and guarded against mouse/touch/Space press-and-hold gestures started inside the cooldown and held-Enter key repeats, while preserving Enter-to-submit from password, MAX-acknowledgement, and gas fields.
 - Stopped truncating long site hostnames in approval chips (`.ap-site__host`), the popup site bar (`.site-bar-origin`), and the connected-sites list (`.settings-site__host`), preferring clean wraps at label and port boundaries (`<wbr>`) with top-aligned status dots so lookalike subdomains never hide or split the registrable domain unnecessarily.
 
 ## [0.4.1] - 2026-11-24

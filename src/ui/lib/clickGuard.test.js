@@ -212,4 +212,50 @@ describe("clickGuard", () => {
     expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
     expect(onClick).toHaveBeenCalledTimes(1);
   });
+
+  it("rejects mobile touch press-and-hold even when compatibility mousedown fires on touchend", () => {
+    const onClick = vi.fn(() => "approved");
+    const handler = guarded(onClick);
+
+    // 1. Touch press starts inside cooldown (150ms), lifts at 615ms; browser fires
+    //    compatibility mousedown right before click (with sourceCapabilities.firesTouchEvents).
+    screenShown();
+    vi.setSystemTime(Date.now() + 150);
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
+    dom.document.dispatchEvent(fakeEvent("touchstart"));
+
+    vi.setSystemTime(Date.now() + 465);
+    dom.document.dispatchEvent(fakeEvent("mousedown", { sourceCapabilities: { firesTouchEvents: true } }));
+    const touchHoldClick = fakeEvent("click", { isTrusted: true });
+    expect(handler(touchHoldClick)).toBeUndefined();
+    expect(touchHoldClick.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // 2. Touch press starts before a resize re-arm, lifts >500ms after re-arm, and
+    //    compatibility mousedown arrives WITHOUT sourceCapabilities (Safari/Firefox Mobile).
+    screenShown();
+    pastClickGuard();
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
+    vi.setSystemTime(Date.now() + 50);
+    dom.window.dispatchEvent(fakeEvent("resize"));
+    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 150);
+    dom.document.dispatchEvent(fakeEvent("mousedown"));
+    const acrossRearmTouch = fakeEvent("click", { isTrusted: true });
+    expect(handler(acrossRearmTouch)).toBeUndefined();
+    expect(acrossRearmTouch.defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // 3. Fresh touch tap after cooldown succeeds, and a subsequent mouse click also succeeds.
+    dom.document.dispatchEvent(fakeEvent("click")); // clears previous rejected press on bubble
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
+    dom.document.dispatchEvent(fakeEvent("touchstart"));
+    dom.document.dispatchEvent(fakeEvent("mousedown", { sourceCapabilities: { firesTouchEvents: true } }));
+    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "mouse" }));
+    dom.document.dispatchEvent(fakeEvent("mousedown"));
+    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
 });
