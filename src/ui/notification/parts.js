@@ -4,7 +4,7 @@
 // on top of the component layer in ui.css.
 
 import { safeText } from "../../shared/safeText.js";
-import { h } from "../lib/dom.js";
+import { h, hostBreakNodes } from "../lib/dom.js";
 import { shortAddress, siteName } from "../lib/strings.js";
 import { iconSvg } from "../components/ActionIcon.js";
 
@@ -23,7 +23,7 @@ export function siteChip(origin) {
   return h("div", { class: "ap-site", title: String(origin ?? "") }, [
     h("span", { class: "ap-site__icon", "aria-hidden": "true", html: icon("globe") }),
     h("span", { class: "sr-only", text: "Request from " }),
-    h("span", { class: "ap-site__host", text: siteName(origin) }),
+    h("span", { class: "ap-site__host" }, hostBreakNodes(siteName(origin))),
   ]);
 }
 

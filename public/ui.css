@@ -1446,9 +1446,13 @@ button:disabled {
 
 .site-bar-main {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
+}
+
+.site-bar-main .conn-dot {
+  margin-top: 3px;
 }
 
 .site-bar-copy {
@@ -1471,9 +1475,8 @@ button:disabled {
   font-weight: 600;
   line-height: 1.25;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .site-bar-action {
@@ -5834,9 +5837,8 @@ p.settings-legal button.text-btn {
 
 .settings-site__host {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 500;
 }
 
