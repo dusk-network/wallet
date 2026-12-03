@@ -10,7 +10,7 @@ import { screenShown } from "./lib/clickGuard.js";
 import { CHECKING_MEANWHILE_TEXT } from "./lib/waiting.js";
 import { convertConfirmView } from "./popup/views/convert.js";
 import { sendConfirmView } from "./popup/views/send.js";
-import { FIREFOX_NOTICE_COMES_TEXT, KEEP_OPEN_TEXT, UNCLEAR_TEXT, noteTxStatus, reasonText, reviewOf, sentAnnouncement, sentSteps, sentView } from "./popup/views/sent.js";
+import { FIREFOX_NOTICE_COMES_TEXT, KEEP_OPEN_TEXT, UNCLEAR_TEXT, WEB_OFFLINE_LEAVE_TEXT, noteTxStatus, reasonText, reviewOf, sentAnnouncement, sentSteps, sentView } from "./popup/views/sent.js";
 import { txErrorText } from "./popup/views/txDisplay.js";
 import { switchContext } from "./popup/context.js";
 
@@ -804,5 +804,34 @@ describe("Tell me when it arrives, on a phone", () => {
     later.ask().click();
     await settle();
     expect(later.messages.at(-1)).toMatchObject({ type: "DUSK_UI_NOTICES_ASK", again: true, hash: HASH });
+  });
+
+  it("uses browser-tab wording (not Android app copy) when waiting offline in a mobile web browser", async () => {
+    const { isExtensionRuntime } = await import("../platform/runtime.js");
+    isExtensionRuntime.mockReturnValue(false);
+    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: ANDROID, onLine: false });
+    try {
+      const actions = { send: vi.fn(async () => ({})), render: vi.fn(async () => {}), showToast: vi.fn() };
+      const offlineState = {
+        sent: { phase: "sending", waits: true, title: "Send", amountLux: "1000000", startedAt: Date.now() },
+      };
+      body.replaceChildren(...sentView(overview(), { state: offlineState, actions }));
+      await settle();
+      expect(note()).toBe(WEB_OFFLINE_LEAVE_TEXT);
+      expect(note()).not.toMatch(/Android/i);
+      expect(body.querySelector(".sent-notices")).toBeNull();
+
+      // Online web send: no Android app copy and no tab-open warning.
+      vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: ANDROID, onLine: true });
+      const onlineState = {
+        sent: { phase: "sent", hash: HASH, status: "submitted", feeCapLux: "2500000", title: "Send", amountLux: "1000000", sentAt: Date.now() },
+      };
+      body.replaceChildren(...sentView(overview(), { state: onlineState, actions }));
+      await settle();
+      expect(note()).toBe("You can leave this screen.");
+      expect(body.querySelector(".sent-notices")).toBeNull();
+    } finally {
+      isExtensionRuntime.mockReturnValue(true);
+    }
   });
 });

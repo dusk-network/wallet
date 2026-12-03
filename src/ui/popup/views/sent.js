@@ -110,6 +110,9 @@ export const appLeaveText = (ov) =>
     ? "If you leave the app, it locks and this isn't sent."
     : "If you leave the app, it goes out when you reopen it, or asks first if Android closed it.";
 
+/** In the web wallet, a send waiting for the network needs this tab open to go out. */
+export const WEB_OFFLINE_LEAVE_TEXT = "Keep this tab open until you're back online so this send can go out.";
+
 /**
  * What's said of one the person chose not to send whose hand-over had no clear
  * answer: it may still arrive, and is followed (Astra's: never "nothing left").
@@ -850,9 +853,13 @@ export function sentView(ov, { state, actions, sozu } = {}) {
         class: "sent-note",
         text: isExtensionRuntime()
           ? CLOSE_WALLET_TEXT
-          : isPhone() && waitsHere
-            ? appLeaveText(ov)
-            : LEAVE_SCREEN_TEXT,
+          : isTauriRuntime()
+            ? isPhone() && waitsHere
+              ? appLeaveText(ov)
+              : LEAVE_SCREEN_TEXT
+            : waitsHere
+              ? WEB_OFFLINE_LEAVE_TEXT
+              : LEAVE_SCREEN_TEXT,
       });
 
   return [
