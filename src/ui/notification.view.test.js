@@ -2287,8 +2287,10 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
     const hostEl = app.querySelector(".ap-site__host");
     expect(hostEl).not.toBeNull();
     expect(hostEl.textContent).toBe(spoofHost);
+    expect(hostEl.querySelector(".site-host__owner")?.textContent).toBe("attacker.example");
     // Inserts <wbr> at label boundaries so attacker.example isn't split mid-word when wrapping.
     expect(hostEl.querySelectorAll("wbr").length).toBeGreaterThanOrEqual(4);
+    expect(app.querySelector(".callout.warn")).toBeNull();
 
     const css = await readFile(path.resolve("public/notification.css"), "utf8");
     const hostRule = css.match(/\.ap-site__host\s*\{([^}]*)\}/)?.[1] ?? "";
@@ -2306,5 +2308,30 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
     }
     const siteBarMain = uiCss.match(/\.site-bar-main\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(siteBarMain).toMatch(/align-items:\s*flex-start/);
+    const ownerRule = uiCss.match(/\.site-host__owner\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(ownerRule).toMatch(/display:\s*inline-block/);
+    expect(ownerRule).toMatch(/max-width:\s*100%/);
+  });
+
+  it("keeps registrable-domain emphasis intact when subdomains use non-LDH labels", async () => {
+    const spoofHost = "bridge.dusk.network.x-.attacker.example";
+    await render("connect", { requestedProfiles: true }, { origin: `https://${spoofHost}` });
+
+    const hostEl = app.querySelector(".ap-site__host");
+    expect(hostEl?.textContent).toBe(spoofHost);
+    expect(hostEl?.querySelector(".site-host__owner")?.textContent).toBe("attacker.example");
+  });
+
+  it("warns explicitly on approval screens when the requesting origin contains a Punycode label", async () => {
+    const punyHost = "xn--dusk-netwrk-vfb.attacker.example";
+    await render("connect", { requestedProfiles: true }, { origin: `https://${punyHost}` });
+
+    expect(app.querySelector(".ap-site__host")?.textContent).toBe(punyHost);
+    expect(app.querySelector(".ap-site__host .site-host__owner")?.textContent).toBe("attacker.example");
+    const warn = app.querySelector(".callout.warn");
+    expect(warn).not.toBeNull();
+    expect(visibleText(warn)).toContain("Unusual characters in site address");
+    expect(visibleText(warn)).toContain("xn--");
+    expect(visibleText(warn)).toContain("bold domain");
   });
 });

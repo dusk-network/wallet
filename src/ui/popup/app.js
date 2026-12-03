@@ -3,7 +3,8 @@ import { isPopupView, isFullView } from "./env.js";
 import { emptyAddressBook, state, ONBOARD_ROUTES } from "./state.js";
 import { switchContext } from "./context.js";
 import { refreshOverview, getActiveOrigin } from "./overview.js";
-import { h, hostBreakNodes, setChildren } from "../lib/dom.js";
+import { h, setChildren } from "../lib/dom.js";
+import { siteHostNodes } from "../lib/originDisplay.js";
 import { siteName } from "../lib/strings.js";
 import { MOTION } from "../lib/motion.js";
 import { screenShown } from "../lib/clickGuard.js";
@@ -628,7 +629,7 @@ function activeSiteBar(ov) {
       }),
       h("div", { class: "site-bar-copy" }, [
         h("div", { class: "site-bar-status", text: site.connected ? "Connected" : "Not connected" }),
-        h("div", { class: "site-bar-origin" }, hostBreakNodes(site.host)),
+        h("div", { class: "site-bar-origin" }, siteHostNodes(site.host)),
       ]),
     ]),
     btn,

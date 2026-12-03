@@ -17,7 +17,8 @@ import { openUrl, platform } from "../../../platform/index.js";
 import { getExtensionApi } from "../../../platform/extensionApi.js";
 import { isPhone } from "../../lib/device.js";
 import { isTauriRuntime } from "../../../platform/runtime.js";
-import { h, hostBreakNodes } from "../../lib/dom.js";
+import { h } from "../../lib/dom.js";
+import { siteHostNodes } from "../../lib/originDisplay.js";
 import { shortAddress, siteName } from "../../lib/strings.js";
 import { dateText } from "../../lib/time.js";
 import { subnav } from "../../components/Subnav.js";
@@ -716,7 +717,7 @@ export function optionsView(ov, { state, actions } = {}) {
     });
     if (!own) {
       return h("div", { class: "settings-site" }, [
-        h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, hostBreakNodes(host)), disconnectBtn]),
+        h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, siteHostNodes(host)), disconnectBtn]),
         walletLine,
         siteLastUsedEl(record),
         endsLine,
@@ -740,7 +741,7 @@ export function optionsView(ov, { state, actions } = {}) {
       }
     });
     return h("div", { class: "settings-site" }, [
-      h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, hostBreakNodes(host)), disconnectBtn]),
+      h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, siteHostNodes(host)), disconnectBtn]),
       walletLine,
       siteLastUsedEl(record),
       endsLine,
@@ -759,7 +760,7 @@ export function optionsView(ov, { state, actions } = {}) {
       const wallet = several ? wallets.find((w) => w.walletId === owner) : null;
       return h("div", { class: "settings-site" }, [
         h("div", { class: "settings-site__head" }, [
-          h("span", { class: "settings-site__host", title: origin }, hostBreakNodes(host)),
+          h("span", { class: "settings-site__host", title: origin }, siteHostNodes(host)),
           h("button", {
             class: "mini-btn",
             type: "button",
