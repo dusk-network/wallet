@@ -62,10 +62,15 @@ describe("connected site status", () => {
     await render({ forceRefresh: true });
     expect(bar()).toBeNull();
 
-    // A site that asked before, and isn't connected now: its Connect.
-    site = { activeOrigin: "https://app.example:8443", activeConnected: false, siteRecords: { [ACCOUNT]: { "https://app.example:8443": { asked: [{ at: Date.now(), kind: "connect", answer: "rejected" }] } } } };
+    // A site that asked before, and isn't connected now: its Connect, with registrable domain emphasized.
+    site = {
+      activeOrigin: "https://bridge.dusk.network.app.example:8443",
+      activeConnected: false,
+      siteRecords: { [ACCOUNT]: { "https://bridge.dusk.network.app.example:8443": { asked: [{ at: Date.now(), kind: "connect", answer: "rejected" }] } } },
+    };
     await render({ forceRefresh: true });
-    expect(origin()).toBe("app.example:8443");
+    expect(origin()).toBe("bridge.dusk.network.app.example:8443");
+    expect(bar().querySelector(".site-bar-origin .site-host__owner")?.textContent).toBe("app.example");
     expect(status()).not.toBe(connected);
 
     // Not over a screen that moves money, where a stray press on a phone would connect the site open.

@@ -2308,6 +2308,18 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
     }
     const siteBarMain = uiCss.match(/\.site-bar-main\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(siteBarMain).toMatch(/align-items:\s*flex-start/);
+    const ownerRule = uiCss.match(/\.site-host__owner\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(ownerRule).toMatch(/display:\s*inline-block/);
+    expect(ownerRule).toMatch(/max-width:\s*100%/);
+  });
+
+  it("keeps registrable-domain emphasis intact when subdomains use non-LDH labels", async () => {
+    const spoofHost = "bridge.dusk.network.x-.attacker.example";
+    await render("connect", { requestedProfiles: true }, { origin: `https://${spoofHost}` });
+
+    const hostEl = app.querySelector(".ap-site__host");
+    expect(hostEl?.textContent).toBe(spoofHost);
+    expect(hostEl?.querySelector(".site-host__owner")?.textContent).toBe("attacker.example");
   });
 
   it("warns explicitly on approval screens when the requesting origin contains a Punycode label", async () => {
@@ -2318,7 +2330,8 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
     expect(app.querySelector(".ap-site__host .site-host__owner")?.textContent).toBe("attacker.example");
     const warn = app.querySelector(".callout.warn");
     expect(warn).not.toBeNull();
-    expect(visibleText(warn)).toMatch(/Punycode/i);
+    expect(visibleText(warn)).toContain("Unusual characters in site address");
     expect(visibleText(warn)).toContain("xn--");
+    expect(visibleText(warn)).toContain("bold domain");
   });
 });

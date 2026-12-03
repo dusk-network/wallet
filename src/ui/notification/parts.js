@@ -32,8 +32,8 @@ export function siteChip(origin) {
 export function sitePunycodeWarning(origin) {
   if (!hasPunycodeHost(origin)) return null;
   return warning(
-    "Lookalike domain characters (Punycode)",
-    "This site address uses internationalized (xn--) characters that can mimic another domain. Verify the highlighted domain carefully before approving."
+    "Unusual characters in site address",
+    "This address uses non-standard letters (xn--) that can imitate another site. Check the full address — especially the bold domain — before approving."
   );
 }
 

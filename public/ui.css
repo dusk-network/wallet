@@ -1485,6 +1485,8 @@ button:disabled {
 }
 
 .site-host__owner {
+  display: inline-block;
+  max-width: 100%;
   color: var(--text);
   font-weight: 600;
 }

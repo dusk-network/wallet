@@ -508,9 +508,24 @@ describe("settings", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm.mock.calls[0][0]).toMatch(exactly("2 sites"));
     expect(view.actions.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_CLEAR_PERMISSIONS" }));
-    // A local http:// site by its whole origin, as its approval named it.
-    const local = (await settings({ permissions: [{ origin: "http://127.0.0.1:5354", accountIndex: 0 }] })).section("Connected sites");
-    expect(local.querySelectorAll(".settings-site__host").map(visibleText)).toEqual(["http://127.0.0.1:5354"]);
+    // A local http:// site by its whole origin, as its approval named it, and
+    // a lookalike subdomain emphasizing only its registrable eTLD+1 owner.
+    const local = (
+      await settings({
+        permissions: [
+          { origin: "http://127.0.0.1:5354", accountIndex: 0 },
+          { origin: "https://bridge.dusk.network.evil.co.uk:8443", accountIndex: 0 },
+        ],
+      })
+    ).section("Connected sites");
+    expect(local.querySelectorAll(".settings-site__host").map(visibleText)).toEqual([
+      "http://127.0.0.1:5354",
+      "bridge.dusk.network.evil.co.uk:8443",
+    ]);
+    expect(local.querySelectorAll(".settings-site__host .site-host__owner").map(visibleText)).toEqual([
+      "127.0.0.1",
+      "evil.co.uk",
+    ]);
   });
 
   // Chen's and Lena's: two taps, and every wallet was gone, with no password or fingerprint.

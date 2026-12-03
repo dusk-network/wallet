@@ -33,11 +33,11 @@ export function hasPunycodeHost(originOrHost) {
  * scheme/subdomains (`prefix`), emphasized registrable owner (`owner`), and
  * muted trailing dots/`:port` (`suffix`) such that `prefix + owner + suffix === displayHost`.
  * @param {string} displayHost
- * @returns {{ prefix: string, owner: string, suffix: string, hasPunycode: boolean }}
+ * @returns {{ prefix: string, owner: string, suffix: string }}
  */
 export function splitSiteHost(displayHost) {
   const raw = String(displayHost ?? "");
-  if (!raw) return { prefix: "", owner: "", suffix: "", hasPunycode: false };
+  if (!raw) return { prefix: "", owner: "", suffix: "" };
 
   const schemeMatch = raw.match(SCHEME_RE);
   const scheme = schemeMatch ? schemeMatch[1] : "";
@@ -53,24 +53,46 @@ export function splitSiteHost(displayHost) {
   const suffix = trailingDots + port;
 
   if (!host) {
-    return { prefix: scheme, owner: "", suffix, hasPunycode: false };
+    return { prefix: scheme, owner: "", suffix };
   }
 
-  const hasPunycode = host.split(".").some((label) => label.toLowerCase().startsWith("xn--"));
-
-  // IPv4/IPv6 literals (including bracketed `[::1]`) and bare `localhost` highlight the whole host.
+  // IPv4/IPv6 literals (including bracketed `[::1]`) and bare suffixes/single-label
+  // hosts like `localhost` highlight the whole host.
   const bareHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  const parsed = parse(bareHost, { allowPrivateDomains: true, detectIp: true });
+  const lowerHost = host.toLowerCase();
+  const lowerBareHost = bareHost.toLowerCase();
+  const strict = parse(bareHost, { allowPrivateDomains: true, detectIp: true });
 
-  if (parsed.isIp || !parsed.domain) {
-    return { prefix: scheme, owner: host, suffix, hasPunycode };
+  if (strict.isIp || (strict.publicSuffix && strict.publicSuffix === lowerBareHost)) {
+    return { prefix: scheme, owner: host, suffix };
   }
 
-  const domain = parsed.domain.toLowerCase();
-  const lowerHost = host.toLowerCase();
+  let domain = strict.domain ? strict.domain.toLowerCase() : null;
+  if (!domain) {
+    // Browsers accept non-LDH subdomain labels (e.g. `x-.`, `-x.`, >63-char labels)
+    // that fail strict hostname validation. Retry loose parsing so an attacker
+    // subdomain cannot defeat owner splitting, but accept the extracted owner only
+    // when the owner itself is a strictly valid registrable domain.
+    const loose = parse(bareHost, {
+      allowPrivateDomains: true,
+      detectIp: true,
+      validateHostname: false,
+    });
+    if (loose.domain) {
+      const candidate = loose.domain.toLowerCase();
+      if (parse(candidate, { allowPrivateDomains: true }).domain === candidate) {
+        domain = candidate;
+      }
+    }
+  }
+
+  if (!domain) {
+    // Fail muted on unparseable hosts so an attacker prefix is never bolded.
+    return { prefix: scheme + host, owner: "", suffix };
+  }
 
   if (lowerHost === domain) {
-    return { prefix: scheme, owner: host, suffix, hasPunycode };
+    return { prefix: scheme, owner: host, suffix };
   }
 
   if (lowerHost.endsWith(`.${domain}`)) {
@@ -79,11 +101,10 @@ export function splitSiteHost(displayHost) {
       prefix: scheme + host.slice(0, splitAt),
       owner: host.slice(splitAt),
       suffix,
-      hasPunycode,
     };
   }
 
-  return { prefix: scheme, owner: host, suffix, hasPunycode };
+  return { prefix: scheme + host, owner: "", suffix };
 }
 
 /**

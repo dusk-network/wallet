@@ -8,25 +8,36 @@ afterEach(() => {
 });
 
 describe("originDisplay", () => {
-  it("splits registrable domain (eTLD+1) across standard, multi-part, private, port, IP, and localhost hosts", () => {
+  it("splits registrable domain (eTLD+1) across standard, multi-part, private, port, IP, localhost, and non-LDH subdomain hosts", () => {
+    const longLabel = "a".repeat(65);
     const cases = [
-      ["bridge.dusk.network", "bridge.", "dusk.network", "", false],
-      ["bridge.dusk.network.attacker.example:5354", "bridge.dusk.network.", "attacker.example", ":5354", false],
-      ["bridge.dusk.network.evil.co.uk", "bridge.dusk.network.", "evil.co.uk", "", false],
-      ["dusk.network.evil.github.io", "dusk.network.", "evil.github.io", "", false],
-      ["dusk.network.evil.pages.dev:8443", "dusk.network.", "evil.pages.dev", ":8443", false],
-      ["xn--dusk-netwrk-vfb.attacker.example", "xn--dusk-netwrk-vfb.", "attacker.example", "", true],
-      ["xn--bcher-kva.example", "", "xn--bcher-kva.example", "", true],
-      ["http://localhost:4102", "http://", "localhost", ":4102", false],
-      ["http://127.0.0.1:5354", "http://", "127.0.0.1", ":5354", false],
-      ["http://[::1]:8443", "http://", "[::1]", ":8443", false],
-      ["co.uk", "", "co.uk", "", false],
-      ["BRIDGE.Dusk.Network.:443", "BRIDGE.", "Dusk.Network", ".:443", false],
+      ["bridge.dusk.network", "bridge.", "dusk.network", ""],
+      ["bridge.dusk.network.attacker.example:5354", "bridge.dusk.network.", "attacker.example", ":5354"],
+      ["bridge.dusk.network.evil.co.uk", "bridge.dusk.network.", "evil.co.uk", ""],
+      ["dusk.network.evil.github.io", "dusk.network.", "evil.github.io", ""],
+      ["dusk.network.evil.pages.dev:8443", "dusk.network.", "evil.pages.dev", ":8443"],
+      ["xn--dusk-netwrk-vfb.attacker.example", "xn--dusk-netwrk-vfb.", "attacker.example", ""],
+      ["xn--bcher-kva.example", "", "xn--bcher-kva.example", ""],
+      ["http://localhost:4102", "http://", "localhost", ":4102"],
+      ["http://127.0.0.1:5354", "http://", "127.0.0.1", ":5354"],
+      ["http://[::1]:8443", "http://", "[::1]", ":8443"],
+      ["co.uk", "", "co.uk", ""],
+      ["BRIDGE.Dusk.Network.:443", "BRIDGE.", "Dusk.Network", ".:443"],
+      // Non-LDH subdomain labels accepted by browsers must never fail open and bold the spoof prefix.
+      ["bridge.dusk.network.x-.attacker.example", "bridge.dusk.network.x-.", "attacker.example", ""],
+      ["bridge.dusk.network.-x.attacker.example", "bridge.dusk.network.-x.", "attacker.example", ""],
+      [`bridge.dusk.network.${longLabel}.attacker.example`, `bridge.dusk.network.${longLabel}.`, "attacker.example", ""],
+      ["bridge.dusk.network..attacker.example", "bridge.dusk.network..", "attacker.example", ""],
+      ["bridge.dusk.network.x-.evil.co.uk:8443", "bridge.dusk.network.x-.", "evil.co.uk", ":8443"],
+      ["bridge.dusk.network.x-.evil.github.io", "bridge.dusk.network.x-.", "evil.github.io", ""],
+      // Malformed / unparseable hosts fail muted rather than bolding a lookalike prefix.
+      ['"><img src=x>.evil', '"><img src=x>.evil', "", ""],
+      ["bridge.dusk.network.x-.x-.example", "bridge.dusk.network.x-.x-.example", "", ""],
     ];
 
-    for (const [input, prefix, owner, suffix, hasPunycode] of cases) {
+    for (const [input, prefix, owner, suffix] of cases) {
       const split = splitSiteHost(input);
-      expect(split, input).toEqual({ prefix, owner, suffix, hasPunycode });
+      expect(split, input).toEqual({ prefix, owner, suffix });
       expect(split.prefix + split.owner + split.suffix, input).toBe(input);
     }
   });
