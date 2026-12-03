@@ -3,19 +3,17 @@ import { findPackageJSON } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import { bls12_381 } from "@noble/curves/bls12-381";
 
 import * as blsDigestModule from "./blsDigest.js";
 import { hexToBytes } from "./bytes.js";
 import {
   TYPED_DATA_SIG_TAG,
   buildTypedDataSignedMessage,
-  deriveBlsSecretKeyFromSeed,
-  signBlsMessageBytes,
   signProfileTypedDataDigest,
   verifyBlsDigestSignature,
   verifyTypedDataDigestSignature,
 } from "./blsDigest.js";
+import { deriveBlsSecretKeyFromSeed, derivedFundsPkBytes, fakeSigner, signBlsMessageBytes } from "./fixtures/blsKeys.js";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -36,31 +34,6 @@ function skScalarToBytes(skScalar) {
   }
   if (rest !== 0n) throw new Error("scalar does not fit in 32 bytes");
   return out;
-}
-
-function derivedFundsPkBytes(seed, profileIndex) {
-  const skScalar = deriveBlsSecretKeyFromSeed(seed, profileIndex);
-  return bls12_381.G2.ProjectivePoint.BASE.multiply(skScalar).toRawBytes(true);
-}
-
-function mockProfile(seed, profileIndex, accountBytes) {
-  const account = {
-    valueOf() {
-      return accountBytes.slice();
-    },
-    toString() {
-      return "mock-account";
-    },
-  };
-
-  return {
-    seed,
-    account,
-    [Symbol.toPrimitive](hint) {
-      if (hint === "number") return profileIndex;
-      return null;
-    },
-  };
 }
 
 describe("blsDigest module surface", () => {
@@ -89,8 +62,6 @@ describe("blsDigest module surface", () => {
       "BLS_SIGN_DST",
       "TYPED_DATA_SIG_TAG",
       "buildTypedDataSignedMessage",
-      "deriveBlsSecretKeyFromSeed",
-      "signBlsMessageBytes",
       "signProfileTypedDataDigest",
       "verifyBlsDigestSignature",
       "verifyTypedDataDigestSignature",
@@ -205,23 +176,23 @@ describe("typed-data signed message (spec §12.1)", () => {
   it("signProfileTypedDataDigest validates digest length", async () => {
     const seed = mnemonicToSeedSync(MNEMONIC);
     const accountBytes = derivedFundsPkBytes(seed, 0);
-    const profile = mockProfile(seed, 0, accountBytes);
+    const signer = fakeSigner(seed, 0);
 
-    await expect(signProfileTypedDataDigest(profile, new Uint8Array(31))).rejects.toThrow();
+    await expect(signProfileTypedDataDigest(signer, new Uint8Array(31))).rejects.toThrow();
   });
 
   it("a tagged signature verifies under the tagged verifier, and matches the derived pk", async () => {
     const seed = mnemonicToSeedSync(MNEMONIC);
     const profileIndex = 2;
     const accountBytes = derivedFundsPkBytes(seed, profileIndex);
-    const profile = mockProfile(seed, profileIndex, accountBytes);
+    const signer = fakeSigner(seed, profileIndex);
 
     const digest = new Uint8Array(32);
     digest[0] = 0x01;
     digest[15] = 0x42;
     digest[31] = 0xff;
 
-    const signed = await signProfileTypedDataDigest(profile, digest);
+    const signed = await signProfileTypedDataDigest(signer, digest);
     const signatureBytes = hexToBytes(signed.signatureHex);
     const publicKeyBytes = hexToBytes(signed.publicKeyHex);
 
@@ -237,11 +208,11 @@ describe("typed-data signed message (spec §12.1)", () => {
     const seed = mnemonicToSeedSync(MNEMONIC);
     const profileIndex = 3;
     const accountBytes = derivedFundsPkBytes(seed, profileIndex);
-    const profile = mockProfile(seed, profileIndex, accountBytes);
+    const signer = fakeSigner(seed, profileIndex);
 
     const digest = new Uint8Array(32).fill(0x33);
 
-    const signed = await signProfileTypedDataDigest(profile, digest);
+    const signed = await signProfileTypedDataDigest(signer, digest);
     const signatureBytes = hexToBytes(signed.signatureHex);
     const publicKeyBytes = hexToBytes(signed.publicKeyHex);
 
