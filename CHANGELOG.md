@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Added standalone web build target (`npm run build:web`, `npm run dev:web`, `npm run preview:web`, `vite.web.config.js`) with configurable `DUSK_WEB_BASE` subpath support, explicit web runtime asset filtering (excluding extension manifests, HTML shells, and prod sourcemaps), `@tauri-apps/*` bundle stubbing, strict CSP/COOP preview headers, and web anti-framing protection (#235).
+
 ### Security
 
 - Re-armed the 500ms confirmation click guard (`clickGuard.js`) on window `focus`, `pageshow`, `resize`, `visualViewport` `resize`, and `visibilitychange` (returning to visible), and guarded against mouse/touch/Space press-and-hold gestures started inside the cooldown and held-Enter key repeats, while preserving Enter-to-submit from password, MAX-acknowledgement, and gas fields.

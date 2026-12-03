@@ -110,6 +110,9 @@ export const appLeaveText = (ov) =>
     ? "If you leave the app, it locks and this isn't sent."
     : "If you leave the app, it goes out when you reopen it, or asks first if Android closed it.";
 
+/** In the web wallet, a send waiting for the network needs this tab open to go out. */
+export const WEB_OFFLINE_LEAVE_TEXT = "Keep this tab open until you're back online so this send can go out.";
+
 /**
  * What's said of one the person chose not to send whose hand-over had no clear
  * answer: it may still arrive, and is followed (Astra's: never "nothing left").
@@ -563,7 +566,7 @@ export const KEEP_OPEN_TEXT = "You can close the wallet; this goes on while its 
  * @returns {HTMLElement | null}
  */
 function noticeOffer({ state, actions }) {
-  if (!isPhone()) return null;
+  if (!isPhone() || (!isTauriRuntime() && !isExtensionRuntime())) return null;
   // Where notices stand, read again for each send: Android answers after the
   // tap, and its settings can change it. Notices being off is said on one
   // send's Sent, kept as its hash comes.
@@ -585,7 +588,7 @@ function noticeOffer({ state, actions }) {
     });
     return ask;
   };
-  const firefox = !isTauriRuntime();
+  const firefox = isExtensionRuntime() && !isTauriRuntime();
   // In Firefox, that the send goes on with the wallet closed is said here,
   // with the notice: once notices come, in one line that says both.
   const closing = () => (firefox ? [h("p", { class: "sent-note", text: KEEP_OPEN_TEXT })] : []);
@@ -844,15 +847,19 @@ export function sentView(ov, { state, actions, sozu } = {}) {
   // (noticeOffer). In the app on a phone, one waiting for the network goes
   // out only while the app's open, which it says.
   const waitsHere = phase === "sending" && (sent.waits || offline()) && !sent.handedOver;
-  const note = final || held || (isPhone() && !isTauriRuntime())
+  const note = final || held || (isPhone() && isExtensionRuntime() && !isTauriRuntime())
     ? null
     : h("p", {
         class: "sent-note",
         text: isExtensionRuntime()
           ? CLOSE_WALLET_TEXT
-          : isPhone() && waitsHere
-            ? appLeaveText(ov)
-            : LEAVE_SCREEN_TEXT,
+          : isTauriRuntime()
+            ? isPhone() && waitsHere
+              ? appLeaveText(ov)
+              : LEAVE_SCREEN_TEXT
+            : waitsHere
+              ? WEB_OFFLINE_LEAVE_TEXT
+              : LEAVE_SCREEN_TEXT,
       });
 
   return [

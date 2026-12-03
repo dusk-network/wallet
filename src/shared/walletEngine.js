@@ -134,13 +134,16 @@ function forgetNonces(walletId) {
 
 const isExtensionBackend =
   typeof __DUSK_BACKEND__ !== "undefined" && __DUSK_BACKEND__ === "extension";
+const isWebTarget =
+  typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
-const ADDRESS_SYNCER_OPTIONS = Object.freeze(
-  isExtensionBackend
+export const ADDRESS_SYNCER_OPTIONS = Object.freeze(
+  isExtensionBackend || isWebTarget
     ? {
-        // W3sper's parallel ownership scanner creates a nested worker. Browser
-        // extension CSP blocks that worker path, so keep extension scanning in
-        // the already-running engine context.
+        // W3sper's parallel ownership scanner spawns an unbundled nested worker
+        // (`owned_worker.js`). Both extension CSP and the standalone web bundle
+        // disable that worker path (`w3sperOwnedWorkerPlugin`), so keep
+        // ownership scanning in the already-running engine context.
         ownershipWorkers: 1,
       }
     : {}

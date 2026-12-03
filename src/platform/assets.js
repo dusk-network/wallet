@@ -21,15 +21,17 @@ export function assetUrl(path) {
     }
   }
 
-  // Web / Tauri: Vite serves `public/` at the root.
+  // Web / Tauri: resolve against Vite's configured BASE_URL (e.g. "/" or "/wallet/").
+  const base = String(import.meta.env?.BASE_URL || "/").replace(/\/?$/, "/");
+  const fullPath = `${base}${p}`;
   try {
     if (typeof window !== "undefined" && window.location) {
-      return new URL(`/${p}`, window.location.origin).toString();
+      return new URL(fullPath, window.location.origin).toString();
     }
   } catch {
     // ignore
   }
 
   // Last resort
-  return `/${p}`;
+  return fullPath;
 }

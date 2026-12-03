@@ -165,7 +165,8 @@ export function exuSandboxWorkerPlugin() {
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL) {
     return chrome.runtime.getURL("exu-sandbox-worker.js");
   }
-  return "exu-sandbox-worker.js";
+  const base = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.BASE_URL) || "/";
+  return String(base).replace(/\\/?$/, "/") + "exu-sandbox-worker.js";
 }
 const workerUrl = getWorkerUrl();`;
 
