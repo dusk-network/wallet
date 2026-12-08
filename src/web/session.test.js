@@ -241,26 +241,88 @@ describe("web/session multi-tab ownership & storage fences", () => {
     tabA.destroy();
   });
 
-  it("suspends vaultSig mismatch during withVaultMutation so owner never self-revokes mid-mutation", async () => {
+  it("fences withVaultMutation beforeCommit and suspends vaultSig mismatch only between beforeCommit and onCommitted", async () => {
     const revokedA = vi.fn();
     const tabA = createWebSessionController({ onRevoked: revokedA });
     tabA.start();
     tabA.claim({ reason: "unlock" });
     const revBefore = currentWebVaultRevision();
+    const nextRecord = { version: 2, wallets: [{ id: "w1" }, { id: "w2" }] };
 
-    await tabA.withVaultMutation("add_wallet", async () => {
-      globalThis.localStorage.setItem(
-        STORAGE_KEYS.VAULT_V2,
-        JSON.stringify({ version: 2, wallets: [{ id: "w1" }, { id: "w2" }] })
-      );
-      // Mid-mutation overlap check MUST NOT treat owner's own write as a foreign mutation!
+    await tabA.withVaultMutation("add_wallet", async ({ beforeCommit, onCommitted, canRollback }) => {
+      beforeCommit();
+      globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(nextRecord));
+      // Mid-commit overlap check MUST NOT treat owner's own write as a foreign mutation!
       expect(tabA.isCurrentOwner()).toBe(true);
       expect(tabA.reconcile({ key: STORAGE_KEYS.VAULT_V2 }).revoked).toBe(false);
+      expect(canRollback()).toBe(true);
+      onCommitted(nextRecord);
     });
 
     expect(revokedA).not.toHaveBeenCalled();
     expect(tabA.isCurrentOwner()).toBe(true);
     expect(currentWebVaultRevision()).not.toBe(revBefore);
+
+    // BEFORE beforeCommit() (e.g. during async openForChange/seal), vaultSig mismatch stays LIVE and revokes immediately.
+    const replacedBeforeCommit = { version: 2, wallets: [{ id: "replaced" }] };
+    await expect(
+      tabA.withVaultMutation("password_changed", async ({ beforeCommit }) => {
+        globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(replacedBeforeCommit));
+        expect(tabA.isCurrentOwner()).toBe(false);
+        beforeCommit();
+      })
+    ).rejects.toMatchObject({ code: 4100, message: "Wallet locked" });
+    expect(tabA.isCurrentOwner()).toBe(false);
+    expect(revokedA).toHaveBeenCalledWith("storage_changed");
+
+    // If storage is cleared before beforeCommit() runs, beforeCommit() fails closed with 4100 and revokes ownership.
+    globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(nextRecord));
+    revokedA.mockClear();
+    tabA.claim({ reason: "unlock" });
+    await expect(
+      tabA.withVaultMutation("password_changed", async ({ beforeCommit }) => {
+        globalThis.localStorage.clear();
+        beforeCommit();
+      })
+    ).rejects.toMatchObject({ code: 4100, message: "Wallet locked" });
+    expect(tabA.isCurrentOwner()).toBe(false);
+    expect(revokedA).toHaveBeenCalledWith("storage_changed");
+
+    // If VAULT_V2 (foreign OR reverted to exact pre-commit bytes), VAULT (v1), or RESET_PENDING changes between beforeCommit() and onCommitted(), onCommitted() refuses and revokes ownership.
+    for (const tamper of [
+      () => globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify({ version: 2, wallets: [{ id: "foreign" }] })),
+      () => globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(nextRecord)),
+      () => globalThis.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify({ data: "v1-injected" })),
+      () => globalThis.localStorage.setItem(STORAGE_KEYS.RESET_PENDING, JSON.stringify({ at: 1 })),
+    ]) {
+      globalThis.localStorage.clear();
+      globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(nextRecord));
+      revokedA.mockClear();
+      tabA.claim({ reason: "unlock" });
+      const written = { version: 2, wallets: [{ id: "w1" }] };
+      await expect(
+        tabA.withVaultMutation("password_changed", async ({ beforeCommit, onCommitted }) => {
+          beforeCommit();
+          globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(written));
+          tamper();
+          onCommitted(written);
+        })
+      ).rejects.toMatchObject({ code: 4100, message: "Wallet locked" });
+      expect(tabA.isCurrentOwner()).toBe(false);
+      expect(revokedA).toHaveBeenCalledWith("storage_changed");
+    }
+
+    // canRollback() returns false once session loses authority (pagehide revokeLocally or another-tab takeover).
+    globalThis.localStorage.clear();
+    globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(nextRecord));
+    tabA.claim({ reason: "unlock" });
+    await tabA.withVaultMutation("password_changed", async ({ beforeCommit, onAbort, canRollback }) => {
+      beforeCommit();
+      expect(canRollback()).toBe(true);
+      tabA.revokeLocally();
+      expect(canRollback()).toBe(false);
+      onAbort();
+    });
 
     tabA.destroy();
   });

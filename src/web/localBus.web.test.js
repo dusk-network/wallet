@@ -48,7 +48,6 @@ vi.mock("../shared/walletEngine.js", () => ({
       "rebroadcastTx",
       "lastOwnNonce",
       "setHandOverHook",
-      "removeWallet",
       "walletAccountsOf",
       "waitTxExecuted",
       "waitTxRemoved",
@@ -71,6 +70,9 @@ vi.mock("../shared/walletEngine.js", () => ({
   },
   addWallet: async ({ walletKey, n, mnemonic }) => {
     engine.held = [...engine.held, { id: walletKey, n, mnemonic }];
+  },
+  removeWallet: async ({ walletKey }) => {
+    engine.held = engine.held.filter((w) => w.id !== walletKey);
   },
   switchWallet: async ({ walletKey }) => {
     const chosen = engine.held.find((w) => w.id === walletKey);
@@ -1275,5 +1277,321 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(fence2()).toBe(true);
     env.localStorage.clear();
     expect(fence2()).toBe(false);
+  });
+
+  it("refuses Create and Restore session claim when VAULT_V2 is replaced during post-creation ensureEngineConfigured()", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const vaultB = JSON.stringify({ version: 2, wallets: [{ id: "vault-b", n: 1, data: "b", iv: "b", salt: "b", iterations: 900000 }] });
+
+    // 1) DUSK_UI_CREATE_WALLET: replace VAULT_V2 during post-createVault ensureEngineConfigured().
+    settingsHooks.beforeGetSettings = () => {
+      env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, vaultB);
+      settingsHooks.beforeGetSettings = null;
+    };
+    const createRes = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    expect(createRes.error?.message).toMatch(/changed in another tab/i);
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(vaultB);
+
+    // 2) DUSK_UI_RESTORE_WALLET: seed clean vault, lock, then replace VAULT_V2 during post-createVault ensureEngineConfigured().
+    env.localStorage.clear();
+    const seeded = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    expect(seeded.ok).toBe(true);
+    const rev = currentWebVaultRevision();
+    await localSend({ type: "DUSK_UI_LOCK" });
+
+    let getSettingsCalls = 0;
+    settingsHooks.beforeGetSettings = () => {
+      getSettingsCalls += 1;
+      // 1st call reads listedSettings() before beginDestructiveReset; 2nd call is ensureEngineConfigured() after createVault().
+      if (getSettingsCalls === 2) {
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, vaultB);
+        settingsHooks.beforeGetSettings = null;
+      }
+    };
+    const restoreRes = await localSend({
+      type: "DUSK_UI_RESTORE_WALLET",
+      mnemonic: mnemonicA,
+      password: "NewPassword123!",
+      expectedVaultRevision: rev,
+    });
+    expect(restoreRes.error?.message).toMatch(/changed in another tab/i);
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()?.ownerTabId).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(vaultB);
+  });
+
+  it("blocks Change password and Add wallet from recreating a cleared vault or clobbering a replacement vault during seal()", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    expect(created.ok).toBe(true);
+
+    // 1) External localStorage.clear() + storage event while DUSK_UI_CHANGE_PASSWORD awaits seal().
+    const realEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    let clearedOnce = false;
+    const encryptSpy1 = vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const out = await realEncrypt(...args);
+      if (!clearedOnce) {
+        clearedOnce = true;
+        env.localStorage.clear();
+        env.win.triggerStorage(null);
+      }
+      return out;
+    });
+    try {
+      const res = await localSend({
+        type: "DUSK_UI_CHANGE_PASSWORD",
+        password: "Password123!",
+        newPassword: "NewPassword123!",
+      });
+      expect(res.error?.message).toMatch(/wallet locked/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+      expect(readWebSessionRecord()).toBeNull();
+    } finally {
+      encryptSpy1.mockRestore();
+    }
+
+    // Wait for revoke drain to lock the in-memory engine cleanly.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.unlocked).toBe(false);
+
+    // 2) Silent external VAULT_V2 replacement (no storage event) during DUSK_UI_ADD_WALLET seal().
+    const created2 = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    expect(created2.ok).toBe(true);
+    const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign", n: 1, data: "x", iv: "x", salt: "x", iterations: 900000 }] });
+    let replacedOnce = false;
+    const encryptSpy2 = vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const out = await realEncrypt(...args);
+      if (!replacedOnce) {
+        replacedOnce = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+      }
+      return out;
+    });
+    try {
+      const addRes = await localSend({
+        type: "DUSK_UI_ADD_WALLET",
+        mnemonic: mnemonicB,
+        password: "Password123!",
+      });
+      expect(addRes.error?.code).toBe(4100);
+      expect(addRes.error?.message).toMatch(/wallet locked/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+    } finally {
+      encryptSpy2.mockRestore();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.unlocked).toBe(false);
+  });
+
+  it("refuses Create and Restore when a foreign vault appears during seal() or before Restore clearVault()", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign-seal", n: 1, data: "f", iv: "f", salt: "f", iterations: 900000 }] });
+    const realEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+
+    // 1) DUSK_UI_CREATE_WALLET: foreign vault appears while createVault() awaits seal() -> requireEmpty rejects & keeps foreign vault.
+    let planted = false;
+    const encCreate = vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const out = await realEncrypt(...args);
+      if (!planted) {
+        planted = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+      }
+      return out;
+    });
+    try {
+      const res = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+      expect(res.error?.message).toMatch(/already exists/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+      expect(engine.unlocked).toBe(false);
+    } finally {
+      encCreate.mockRestore();
+    }
+
+    // 2) DUSK_UI_RESTORE_WALLET: foreign vault appears while createVault() awaits seal() -> requireEmpty rejects & keeps foreign vault.
+    env.localStorage.clear();
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const rev1 = currentWebVaultRevision();
+    await localSend({ type: "DUSK_UI_LOCK" });
+    let plantedRestore = false;
+    const encRestore = vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const out = await realEncrypt(...args);
+      if (!plantedRestore) {
+        plantedRestore = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+      }
+      return out;
+    });
+    try {
+      const res = await localSend({
+        type: "DUSK_UI_RESTORE_WALLET",
+        mnemonic: mnemonicA,
+        password: "NewPassword123!",
+        expectedVaultRevision: rev1,
+      });
+      expect(res.error?.message).toMatch(/already exists/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+      expect(engine.unlocked).toBe(false);
+    } finally {
+      encRestore.mockRestore();
+    }
+
+    // 3) DUSK_UI_RESTORE_WALLET: silent replacement while clearVault() is queued on vaultLock is NOT deleted.
+    const { withStorageLock } = await import("../shared/storageLock.js");
+    env.localStorage.clear();
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const rev2 = currentWebVaultRevision();
+    await localSend({ type: "DUSK_UI_LOCK" });
+    let releaseVaultLock;
+    let enteredVaultLock;
+    const vaultLockHeld = new Promise((r) => (enteredVaultLock = r));
+    const holdVaultLock = withStorageLock(STORAGE_KEYS.VAULT_V2, async () => {
+      enteredVaultLock();
+      await new Promise((r) => (releaseVaultLock = r));
+    });
+    await vaultLockHeld;
+    const restoreQueued = localSend({
+      type: "DUSK_UI_RESTORE_WALLET",
+      mnemonic: mnemonicA,
+      password: "NewPassword123!",
+      expectedVaultRevision: rev2,
+    });
+    // Wait until Restore finishes clearWalletData() and queues clearVault() on STORAGE_KEYS.VAULT_V2.
+    await new Promise((r) => setTimeout(r, 40));
+    env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+    releaseVaultLock();
+    await holdVaultLock;
+    const queuedRes = await restoreQueued;
+    expect(queuedRes.error?.message).toMatch(/changed in another tab/i);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+    expect(engine.unlocked).toBe(false);
+  });
+
+  it("fences DUSK_UI_REMOVE_WALLET (happy path + clear during openForChange), pending v1 migration mutations, and post-revocation rollback", async () => {
+    const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
+    const { encryptMnemonic, serializeEncryptInfo } = await import("../shared/crypto.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+    // 1) DUSK_UI_REMOVE_WALLET happy path keeps ownership and updates vaultRevision; fenced clear blocks recreate.
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const add1 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: "Password123!" });
+    expect(add1.ok).toBe(true);
+    const revBeforeRemove = currentWebVaultRevision();
+    const removed = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add1.result.walletKey, password: "Password123!" });
+    expect(removed.ok).toBe(true);
+    expect(engine.unlocked).toBe(true);
+    expect(currentWebVaultRevision()).not.toBe(revBeforeRemove);
+
+    // Re-add second wallet, then wipe storage during resetUnlockFailures() (after openVault read `record`, right before writeV2).
+    const add2 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: "Password123!" });
+    expect(add2.ok).toBe(true);
+    const origRemoveItem = env.localStorage.removeItem.bind(env.localStorage);
+    let clearedRemove = false;
+    env.localStorage.removeItem = (k) => {
+      origRemoveItem(k);
+      if (!clearedRemove && k === STORAGE_KEYS.UNLOCK_GUARD) {
+        clearedRemove = true;
+        env.localStorage.clear();
+      }
+    };
+    try {
+      const failRemove = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add2.result.walletKey, password: "Password123!" });
+      expect(failRemove.error?.code).toBe(4100);
+      expect(failRemove.error?.message).toMatch(/wallet locked/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+    } finally {
+      env.localStorage.removeItem = origRemoveItem;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.unlocked).toBe(false);
+
+    // 2) Pending v1 vault (v1Left on unlock): Change password completes moveV1 -> v2, deletes v1, and stays owner.
+    const realDecrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    const seedPendingV1Unlock = async () => {
+      env.localStorage.clear();
+      const v1Record = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
+      env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(v1Record));
+      // Fail the first VAULT_V2 write during unlock so unlock succeeds with v1Left = true.
+      const origSet = env.localStorage.setItem.bind(env.localStorage);
+      let failOnce = true;
+      env.localStorage.setItem = (k, v) => {
+        if (failOnce && k === STORAGE_KEYS.VAULT_V2) {
+          failOnce = false;
+          throw new Error("transient write fail");
+        }
+        origSet(k, v);
+      };
+      try {
+        const u = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+        expect(u.ok).toBe(true);
+      } finally {
+        env.localStorage.setItem = origSet;
+      }
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeTruthy();
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+      return v1Record;
+    };
+
+    await seedPendingV1Unlock();
+    const movedChange = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+    expect(movedChange.ok).toBe(true);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeTruthy();
+    expect(engine.unlocked).toBe(true);
+
+    // 3) Pending v1 vault + pagehide mid-moveV1: vaultLocked propagates (does not fall back to v1Left) and does not write VAULT_V2.
+    await seedPendingV1Unlock();
+    let revokedMidMove = false;
+    const decMove = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+      const out = await realDecrypt(...args);
+      if (!revokedMidMove) {
+        revokedMidMove = true;
+        teardownWebPageSync();
+      }
+      return out;
+    });
+    try {
+      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+      expect(res.error?.code).toBe(4100);
+      expect(res.error?.message).toMatch(/wallet locked/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeTruthy();
+    } finally {
+      decMove.mockRestore();
+    }
+
+    // 4) writeV2 verification failure after pagehide revocation does NOT perform a stale rollback write.
+    env.localStorage.clear();
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const beforeRollbackRaw = env.localStorage.getItem(STORAGE_KEYS.VAULT_V2);
+    let afterWriteRaw = null;
+    let decryptCalls = 0;
+    const decRollback = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+      decryptCalls += 1;
+      // 1st decrypt: openForChange(oldPassword); 2nd decrypt: writeV2 read-back verify of the new ciphertext.
+      if (decryptCalls === 2) {
+        afterWriteRaw = env.localStorage.getItem(STORAGE_KEYS.VAULT_V2);
+        teardownWebPageSync();
+        throw new Error("simulated read-back decrypt failure");
+      }
+      return realDecrypt(...args);
+    });
+    try {
+      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+      expect(res.error?.message).toMatch(/couldn't be saved/i);
+      expect(afterWriteRaw).toBeTruthy();
+      expect(afterWriteRaw).not.toBe(beforeRollbackRaw);
+      // Rollback must NOT have reverted VAULT_V2 back to beforeRollbackRaw after pagehide revoked authority.
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(afterWriteRaw);
+    } finally {
+      decRollback.mockRestore();
+    }
   });
 });

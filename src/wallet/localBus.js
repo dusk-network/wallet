@@ -4,7 +4,7 @@
 // This lets the same UI (popup/full) run without chrome.runtime messaging,
 // which is how we reuse it in Tauri desktop/mobile.
 
-import { checkResetPassword, checkVaultPassword, clearVault, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
+import { armVaultClearCheck, checkResetPassword, checkVaultPassword, clearVault, committedVaultRecord, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
 import { getSettings, normalizeAutoLock, rememberNodeChain, setSettings } from "../shared/settings.js";
 import { getAccountNames, setAccountName } from "../shared/accountNames.js";
 import { rememberRequest } from "../shared/paymentRequests.js";
@@ -212,6 +212,7 @@ async function claimAndUnlockWallets({ wallets, walletKey, claimOpts, failReason
   }
   if (IS_WEB_BUILD && !webSession.isCurrentOwner()) {
     lock();
+    webSession.reconcile();
     throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
   }
 }
@@ -994,11 +995,12 @@ export async function localSend(message) {
         }
         const wallet = await createVault(mnemonic, password);
         if (pending) await endReset();
+        const expectedVaultSig = IS_WEB_BUILD ? webSession.vaultSignatureForV2(committedVaultRecord(wallet)) : null;
         await ensureEngineConfigured();
         await claimAndUnlockWallets({
           wallets: [{ ...wallet, mnemonic: String(mnemonic) }],
           walletKey: wallet.id,
-          claimOpts: { reason: "create", bumpReset: pending, expectedLifecycleGen: entryLifecycleGen },
+          claimOpts: { reason: "create", bumpReset: pending, expectedLifecycleGen: entryLifecycleGen, expectedVaultSig },
           failReason: "create_failed",
         });
         // A phrase made here has no history: its shielded sync starts now.
@@ -1020,6 +1022,7 @@ export async function localSend(message) {
         }
         assertWebLifecycleReady(entryLifecycleGen);
         assertWebVaultRevision(message, "restoring");
+        const authorizedVaultKeys = IS_WEB_BUILD ? webSession.vaultKeysSignature() : null;
         if (engineStatus().isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock the wallet first");
         if (isUnlocked()) lock();
         const walletId = await walletIdOf(String(mnemonic));
@@ -1027,26 +1030,39 @@ export async function localSend(message) {
           throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
         }
         const network = listedSettings(String((await getSettings())?.nodeUrl ?? ""));
+        assertWebVaultRevision(message, "restoring");
         if (IS_WEB_BUILD) webSession.beginDestructiveReset({ reason: "restore", expectedLifecycleGen: entryLifecycleGen });
         await lockWallet();
         await beginReset({ keepContactsOf: walletId });
         await clearAllPermissions();
         await clearWalletData({ keepContactsOf: walletId });
-        await clearVault();
-        const restored = await createVault(mnemonic, password);
-        await endReset();
-        if (network) await setSettings(network);
-        await ensureEngineConfigured();
-        await claimAndUnlockWallets({
-          wallets: [{ ...restored, mnemonic: String(mnemonic) }],
-          walletKey: restored.id,
-          claimOpts: { reason: "restore", expectedLifecycleGen: entryLifecycleGen },
-          failReason: "restore_failed",
-        });
-        await keepWalletShown(unlockedNow());
-        // Whether balances are hidden, as the restore left them: Android's told.
-        await tellAppAmounts().catch(() => {});
-        return { ok: true, accounts: getAccounts() };
+        if (IS_WEB_BUILD) {
+          armVaultClearCheck(() => {
+            if (webSession.vaultKeysSignature() !== authorizedVaultKeys) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try restoring again.");
+            }
+          });
+        }
+        try {
+          await clearVault();
+          const restored = await createVault(mnemonic, password);
+          await endReset();
+          const expectedVaultSig = IS_WEB_BUILD ? webSession.vaultSignatureForV2(committedVaultRecord(restored)) : null;
+          if (network) await setSettings(network);
+          await ensureEngineConfigured();
+          await claimAndUnlockWallets({
+            wallets: [{ ...restored, mnemonic: String(mnemonic) }],
+            walletKey: restored.id,
+            claimOpts: { reason: "restore", expectedLifecycleGen: entryLifecycleGen, expectedVaultSig },
+            failReason: "restore_failed",
+          });
+          await keepWalletShown(unlockedNow());
+          // Whether balances are hidden, as the restore left them: Android's told.
+          await tellAppAmounts().catch(() => {});
+          return { ok: true, accounts: getAccounts() };
+        } finally {
+          if (IS_WEB_BUILD) armVaultClearCheck(null);
+        }
       });
     }
 

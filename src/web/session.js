@@ -8,6 +8,7 @@
 // - `isCurrentOwner()` is pure (side-effect-free) and lock-free so fence checks
 //   never suppress `reconcile()` / `onRevoked()`.
 
+import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { STORAGE_KEYS } from "../shared/storage.js";
 
 export const WEB_TABS_CHANNEL = "dusk-wallet:web-tabs";
@@ -77,6 +78,18 @@ export function computeVaultSignature() {
   const rp = lsGet(STORAGE_KEYS.RESET_PENDING);
   if (v2 === undefined || v1 === undefined || rp === undefined) return "unavailable";
   return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})|rp(${hashString(rp ?? "")})`;
+}
+
+export function computeVaultKeysSignature() {
+  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
+  const v1 = lsGet(STORAGE_KEYS.VAULT);
+  if (v2 === undefined || v1 === undefined) return "unavailable";
+  return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})`;
+}
+
+export function vaultSignatureForV2(record) {
+  if (!record || typeof record !== "object") return "unavailable";
+  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})|rp(${hashString("")})`;
 }
 
 export function hasRawVault() {
@@ -248,10 +261,18 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
   }
 
   function refreshOwnerVaultSig({ reason = "vault_changed" } = {}) {
-    if (!localSessionId) return false;
+    if (!localSessionId || !hasRawVault()) return false;
     const prev = readWebSessionRecord();
     const vaultSig = computeVaultSignature();
-    if (!prev || prev.ownerTabId !== tabId || prev.sessionId !== localSessionId || vaultSig === "unavailable") return false;
+    if (
+      !prev ||
+      prev.ownerTabId !== tabId ||
+      prev.sessionId !== localSessionId ||
+      prev.resetEpoch !== localResetEpoch ||
+      vaultSig === "unavailable"
+    ) {
+      return false;
+    }
     commitSession({ ...prev, epoch: prev.epoch + 1, reason: String(reason || "vault_changed"), vaultSig, at: Date.now() });
     localVaultSig = vaultSig;
     syncObservedSigs();
@@ -260,16 +281,103 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
   }
 
   async function withVaultMutation(reason, fn) {
-    mutatingVault = true;
-    try {
-      const result = await fn();
-      refreshOwnerVaultSig({ reason });
-      return result;
-    } finally {
-      try {
-        if (localSessionId && computeVaultSignature() !== localVaultSig) refreshOwnerVaultSig({ reason });
-      } catch {}
+    const originSession = isCurrentOwner() ? localSessionId : null;
+    if (!originSession) {
+      reconcile();
+      throw Object.assign(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked"), { vaultLocked: true });
+    }
+    const originResetEpoch = localResetEpoch;
+    let expectedVaultSig = localVaultSig;
+    let preCommitV2 = null;
+    let preCommitV1 = null;
+    let preCommitRp = null;
+
+    const failLocked = ({ forceRevoke = false } = {}) => {
       mutatingVault = false;
+      const { revoked } = reconcile();
+      if (forceRevoke && !revoked && localSessionId === originSession) {
+        localSessionId = null;
+        localVaultSig = "";
+        syncObservedSigs();
+        onRevoked?.("storage_changed");
+      }
+      throw Object.assign(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked"), { vaultLocked: true });
+    };
+
+    const assertCanCommit = () => {
+      if (localSessionId !== originSession || localResetEpoch !== originResetEpoch || !hasRawVault()) {
+        failLocked();
+      }
+      const rec = readWebSessionRecord();
+      const sig = computeVaultSignature();
+      if (
+        !rec ||
+        rec.ownerTabId !== tabId ||
+        rec.sessionId !== originSession ||
+        rec.resetEpoch !== originResetEpoch ||
+        sig === "unavailable" ||
+        sig !== expectedVaultSig
+      ) {
+        failLocked();
+      }
+      preCommitV2 = lsGet(STORAGE_KEYS.VAULT_V2);
+      preCommitV1 = lsGet(STORAGE_KEYS.VAULT);
+      preCommitRp = lsGet(STORAGE_KEYS.RESET_PENDING);
+      mutatingVault = true;
+    };
+
+    const canRollback = () => {
+      if (localSessionId !== originSession || localResetEpoch !== originResetEpoch) return false;
+      const rec = readWebSessionRecord();
+      return Boolean(
+        rec &&
+          rec.ownerTabId === tabId &&
+          rec.sessionId === originSession &&
+          rec.resetEpoch === originResetEpoch &&
+          lsGet(STORAGE_KEYS.VAULT) === preCommitV1 &&
+          lsGet(STORAGE_KEYS.RESET_PENDING) === preCommitRp
+      );
+    };
+
+    // Fail-closed: if ownership or untouched keys change during read-back decrypt,
+    // reject and revoke rather than adopting an unverified revision into WEB_SESSION.
+    const onCommitted = (committedV2 = null) => {
+      mutatingVault = false;
+      const rec = readWebSessionRecord();
+      const storedV2 = lsGet(STORAGE_KEYS.VAULT_V2);
+      const storedV1 = lsGet(STORAGE_KEYS.VAULT);
+      const storedRp = lsGet(STORAGE_KEYS.RESET_PENDING);
+      const expectedMatch =
+        committedV2 !== null
+          ? storedV2 === JSON.stringify(committedV2) && storedV1 === preCommitV1 && storedRp === preCommitRp
+          : hasRawVault() && !hasV1Vault() && storedV2 === preCommitV2 && storedRp === preCommitRp;
+      if (
+        localSessionId !== originSession ||
+        localResetEpoch !== originResetEpoch ||
+        !rec ||
+        rec.ownerTabId !== tabId ||
+        rec.sessionId !== originSession ||
+        rec.resetEpoch !== originResetEpoch ||
+        !expectedMatch
+      ) {
+        failLocked({ forceRevoke: true });
+      }
+      const nextSig = computeVaultSignature();
+      if (nextSig === "unavailable") failLocked({ forceRevoke: true });
+      expectedVaultSig = nextSig;
+      if (!refreshOwnerVaultSig({ reason })) failLocked({ forceRevoke: true });
+    };
+
+    const onAbort = () => {
+      mutatingVault = false;
+      reconcile();
+    };
+
+    try {
+      return await fn({ beforeCommit: assertCanCommit, onCommitted, onAbort, canRollback });
+    } finally {
+      mutatingVault = false;
+      if (localSessionId) reconcile();
     }
   }
 
@@ -423,6 +531,8 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     currentSessionId: () => (isCurrentOwner() ? localSessionId : null),
     currentVaultRevision: currentWebVaultRevision,
     vaultSignature: computeVaultSignature,
+    vaultKeysSignature: computeVaultKeysSignature,
+    vaultSignatureForV2,
     resetEpoch: readWebResetEpoch,
     hasRawVault,
     hasV1Vault,
