@@ -1254,4 +1254,46 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(switchRes.ok).toBe(true);
     expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-switch-settle"].ended).toBe("switched");
   });
+
+  it("preserves confirmed Phoenix nullifier reservation in IndexedDB when synchronous pagehide calls lock() mid-propagate", async () => {
+    const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
+    const { getPendingNullifiersForTx, clearShieldedStore } = await import("../shared/shieldedStore.js");
+    await clearShieldedStore();
+
+    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
+    const walletId = created.accounts[0];
+    const settings = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.SETTINGS) || "{}");
+    const nodeUrl = (settings.nodeUrl || "https://nodes.dusk.network").replace(/\/+$/, "");
+
+    const nf = new Uint8Array(32).fill(0xab);
+    const nfHex = "ab".repeat(32);
+    let resolvePropagate;
+    let enteredPropagate;
+    const atPropagate = new Promise((r) => (enteredPropagate = r));
+    engine.sendTransaction.mockImplementationOnce(async () => {
+      enteredPropagate();
+      await new Promise((r) => (resolvePropagate = r));
+      // Simulate successful Phoenix propagation returning nullifiers AFTER pagehide already locked engine.
+      return { hash: "0xphoenix_pagehide_ok", nonce: "0", nullifiers: [nf] };
+    });
+
+    const sendPromise = localSend({
+      type: "DUSK_UI_SEND_TX",
+      walletId,
+      params: { kind: "transfer", privacy: "shielded", to: "alice.dusk", amount: "1000000000" },
+    });
+    await atPropagate;
+
+    // Synchronous pagehide teardown revokes local session and locks engine while propagation is in flight.
+    teardownWebPageSync();
+    expect(engine.unlocked).toBe(false);
+
+    // Node confirms propagation -> keptSent still holds WALLET_LIFECYCLE_LOCK & authoritative session,
+    // so pending nullifiers MUST be persisted in IndexedDB!
+    resolvePropagate();
+    const res = await sendPromise;
+    expect(res.ok).toBe(true);
+    expect(await getPendingNullifiersForTx(nodeUrl, walletId, 0, "0xphoenix_pagehide_ok")).toEqual([nfHex]);
+  });
 });

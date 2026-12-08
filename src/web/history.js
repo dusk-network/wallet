@@ -221,7 +221,7 @@ export function installWebHistory({
     return true;
   }
 
-  function goTo(delta, { needSync = false, preservePressing = false } = {}) {
+  function goTo(delta, { needSync = false, preservePressing = false, navigateRoute = null } = {}) {
     if (!delta) return false;
     const expectedIndex = currentEntry.index + delta;
     if (expectedIndex < 0) return false;
@@ -231,6 +231,7 @@ export function installWebHistory({
       expectedIndex,
       needSync,
       preservePressing,
+      navigateRoute,
       timer: setTimeout(() => {
         if (pendingGo !== pending) return;
         clearPendingGo();
@@ -243,7 +244,16 @@ export function installWebHistory({
           afterPop = false;
           lastInteractionAt = Date.now();
         }
-        sync();
+        if (
+          pending.navigateRoute &&
+          actual &&
+          actual.index === pending.expectedIndex &&
+          getScreen().route !== pending.navigateRoute
+        ) {
+          navigateTo(pending.navigateRoute, getScreen());
+        } else {
+          sync();
+        }
       }, TRAVERSAL_SETTLE_MS),
     };
     pendingGo = pending;
@@ -476,9 +486,13 @@ export function installWebHistory({
       const leavingGuard = Boolean(bounce && screen.route !== lastRoute);
       if (leavingGuard) {
         pendingGuardBounce = null;
-        if (bounce.targetIndex === currentEntry.index - 1 && bounce.targetRoute === screen.route) {
-          if (goTo(-1)) {
-            noteSettled(screen);
+        const delta = bounce.targetIndex - currentEntry.index;
+        const isDirectGuard = currentEntry.guard && bounce.targetIndex === 0 && bounce.targetRoute === lastRoute;
+        const resumeDest = delta !== 0 && isWebPublicRoute(bounce.targetRoute) && !isDirectGuard;
+        if (resumeDest) {
+          const navAfter = bounce.targetRoute !== screen.route ? bounce.targetRoute : null;
+          if (goTo(delta, { navigateRoute: navAfter })) {
+            noteSettled(getScreen());
             return;
           }
         }
@@ -604,6 +618,7 @@ export function installWebHistory({
       const expected = pendingGo.expectedIndex;
       const shouldSync = pendingGo.needSync;
       const keepPress = pendingGo.preservePressing;
+      const navRoute = pendingGo.navigateRoute;
       clearPendingGo();
       if (actual && actual.index === expected) {
         currentEntry = actual;
@@ -612,7 +627,11 @@ export function installWebHistory({
           afterPop = false;
           lastInteractionAt = Date.now();
         }
-        if (shouldSync) sync();
+        if (navRoute && getScreen().route !== navRoute) {
+          navigateTo(navRoute, getScreen());
+        } else if (shouldSync) {
+          sync();
+        }
         return;
       }
     }

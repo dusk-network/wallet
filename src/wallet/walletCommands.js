@@ -95,7 +95,7 @@ export async function openWalletName(status) {
  *   ensureEngineConfigured: () => Promise<any>,
  *   getEngineStatus: () => Promise<object>,
  *   lock: () => Promise<void>,
- *   beforeSwitch?: () => void,
+ *   beforeSwitch?: () => void | Promise<void>,
  *   afterSwitch?: (change: { oldPerms: object, oldStatus: object }) => Promise<void>,
  *   walletsChanged?: () => void,
  * }} host - the engine, its lock, and what the host does around a switch:

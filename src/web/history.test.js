@@ -1370,4 +1370,238 @@ describe("web/history", () => {
     expect(s4.subScreen).toBe(false);
     c4.destroy();
   });
+
+  it("resumes Forward and multi-entry Back browser destinations after confirming Leave on a guarded Send form", () => {
+    // Home (0) -> Send (1) -> Settings (2) -> Back to Send (1) -> edit -> Forward -> Leave => opens Settings at cursor 2!
+    const h = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    let dirty = false;
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () =>
+        screen.route === "send"
+          ? () => {
+              screen.overlayCount = 1;
+            }
+          : null,
+      asks: () => screen.route === "send" && dirty && screen.overlayCount === 0,
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: h.win,
+    });
+    ctrl.sync();
+    h.click(() => {
+      screen.route = "send";
+      ctrl.sync();
+    });
+    h.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    h.back();
+    expect(h.cursor).toBe(1);
+    expect(screen.route).toBe("send");
+
+    // Edit Send, press Forward -> bounces to Send with discard dialog open.
+    dirty = true;
+    h.forward();
+    expect(h.cursor).toBe(1);
+    expect(screen.overlayCount).toBe(1);
+
+    // User clicks "Leave" (Send's discard handler navigates to "home") -> history resumes Forward to Settings (2)!
+    h.click(() => {
+      dirty = false;
+      screen.overlayCount = 0;
+      screen.route = "home";
+      ctrl.sync();
+    });
+    expect(h.cursor).toBe(2);
+    expect(screen.route).toBe("options");
+    expect(h.entries.map((e) => e.state.route)).toEqual(["home", "send", "options"]);
+
+    // Now test multi-entry Back: go Back to Send (1), edit, jump Back to Home (0) via go(-1) vs
+    // Activity (0) -> Home (1) -> Send (2) -> go(-2) to Activity (0) -> Leave => opens Activity at cursor 0!
+    ctrl.destroy();
+
+    const hMulti = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/transactions");
+    let dirtyMulti = false;
+    const sMulti = {
+      route: "activity",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 2 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const cMulti = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sMulti,
+      backStep: () =>
+        sMulti.route === "send"
+          ? () => {
+              sMulti.overlayCount = 1;
+            }
+          : null,
+      asks: () => sMulti.route === "send" && dirtyMulti && sMulti.overlayCount === 0,
+      onNavigate: (next) => {
+        sMulti.route = next;
+        cMulti.sync();
+      },
+      win: hMulti.win,
+    });
+    cMulti.sync();
+    hMulti.click(() => {
+      sMulti.route = "home";
+      cMulti.sync();
+    });
+    hMulti.click(() => {
+      sMulti.route = "send";
+      cMulti.sync();
+    });
+    dirtyMulti = true;
+    hMulti.win.history.go(-2);
+    expect(hMulti.cursor).toBe(2);
+    expect(sMulti.overlayCount).toBe(1);
+
+    // User clicks "Leave" (Send's discard handler picks "home") -> history resumes multi-entry Back to Activity (0)!
+    hMulti.click(() => {
+      dirtyMulti = false;
+      sMulti.overlayCount = 0;
+      sMulti.route = "home";
+      cMulti.sync();
+    });
+    expect(hMulti.cursor).toBe(0);
+    expect(sMulti.route).toBe("activity");
+    expect(hMulti.entries.map((e) => e.state.route)).toEqual(["activity", "home", "send"]);
+    cMulti.destroy();
+
+    // Multi-entry Back targeting an EARLIER Send visit (Home 0 -> Send 1 -> Settings 2 -> Send 3, go(-2) to Send 1):
+    // NOT a direct-entry guard, so Leave resumes cursor 1 (Send) instead of replacing Send 3 with Home.
+    const hSame = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    let dirtySame = false;
+    const sSame = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 3 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const cSame = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sSame,
+      backStep: () => (sSame.route === "send" ? () => { sSame.overlayCount = 1; } : null),
+      asks: () => sSame.route === "send" && dirtySame && sSame.overlayCount === 0,
+      onNavigate: (next) => {
+        sSame.route = next;
+        cSame.sync();
+      },
+      win: hSame.win,
+    });
+    cSame.sync();
+    hSame.click(() => { sSame.route = "send"; cSame.sync(); });
+    hSame.click(() => { sSame.route = "options"; cSame.sync(); });
+    hSame.click(() => { sSame.route = "send"; cSame.sync(); });
+    expect(hSame.cursor).toBe(3);
+    dirtySame = true;
+    hSame.win.history.go(-2);
+    expect(hSame.cursor).toBe(3);
+    expect(sSame.overlayCount).toBe(1);
+    hSame.click(() => {
+      dirtySame = false;
+      sSame.overlayCount = 0;
+      sSame.route = "home";
+      cSame.sync();
+    });
+    expect(hSame.cursor).toBe(1);
+    expect(sSame.route).toBe("send");
+    cSame.destroy();
+  });
+
+  it("does not navigate to a stale destination if resumed traversal is ignored by the browser before timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeBrowserHarness("https://apps.dusk.network/wallet/");
+      let dirty = false;
+      const screen = {
+        route: "home",
+        hasVault: true,
+        isUnlocked: true,
+        context: { id: 4 },
+        waitingLink: false,
+        overlayCount: 0,
+        menuOpen: false,
+        subScreen: false,
+        get screenKey() {
+          return `${this.route}|${this.overlayCount}`;
+        },
+      };
+      const navigated = [];
+      const ctrl = installWebHistory({
+        base: "/wallet/",
+        getScreen: () => screen,
+        backStep: () => (screen.route === "send" ? () => { screen.overlayCount = 1; } : null),
+        asks: () => screen.route === "send" && dirty && screen.overlayCount === 0,
+        onNavigate: (next) => {
+          navigated.push(next);
+          screen.route = next;
+          ctrl.sync();
+        },
+        win: h.win,
+      });
+      ctrl.sync();
+      h.click(() => { screen.route = "send"; ctrl.sync(); });
+      h.click(() => { screen.route = "options"; ctrl.sync(); });
+      h.back();
+      dirty = true;
+      h.forward();
+      expect(h.cursor).toBe(1);
+
+      // Simulate browser ignoring the resumed history.go(+1) completely (cursor stays at 1).
+      const origGo = h.win.history.go;
+      h.win.history.go = () => {};
+      h.click(() => {
+        dirty = false;
+        screen.overlayCount = 0;
+        screen.route = "home";
+        ctrl.sync();
+      });
+      // Advance past TRAVERSAL_SETTLE_MS (1000ms): fallback reads actual history.state (index 1, NOT 2)
+      // and MUST NOT call onNavigate("options") while cursor is still at index 1!
+      vi.advanceTimersByTime(1100);
+      expect(navigated).not.toContain("options");
+      expect(h.cursor).toBe(1);
+      expect(h.win.history.state.route).toBe("home");
+      expect(screen.route).toBe("home");
+      h.win.history.go = origGo;
+      ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

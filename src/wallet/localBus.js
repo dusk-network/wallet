@@ -19,6 +19,7 @@ import { WALLET_MESSAGE_EVENT } from "../shared/constants.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { serializeError } from "../shared/transport.js";
 import { forgetTxs, getTxEpoch, getTxMeta, listTxs, onTxSettled, patchTxMeta, putTxMeta, setTxWriteGuard } from "../shared/txStore.js";
+import { getShieldedEpoch, putPendingNullifiers } from "../shared/shieldedStore.js";
 import { sendingProfile, signedTxFields, submittedTxMeta, typedRecipientName, unclearTxMeta, walletSendFields } from "../shared/txRecord.js";
 import { beginReset, clearWalletData, endReset, finishPendingReset, finishReset } from "../shared/walletReset.js";
 import {
@@ -1593,6 +1594,31 @@ export async function localSend(message) {
           useDefaultFence: !IS_WEB_BUILD,
           fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
         }).catch(() => false);
+        // If synchronous pagehide teardown locked in-memory keys while Phoenix propagation
+        // succeeded on the node, walletEngine's post-execute reservation was skipped by lock().
+        // Preserve the confirmed submission's nullifier reservation under WALLET_LIFECYCLE_LOCK
+        // using the authoritative session + durable shielded reset epoch so a subsequent tab
+        // cannot select those already-submitted notes again.
+        if (
+          IS_WEB_BUILD &&
+          Array.isArray(tried.result?.nullifiers) &&
+          tried.result.nullifiers.length &&
+          Number.isInteger(tried.shieldedEpoch) &&
+          webSession.isAuthoritativeOwner(originSession)
+        ) {
+          const netKey = String(nodeUrl || "").trim().replace(/\/+$/, "");
+          const wid = String(tried.status.accounts?.[0] ?? "").trim();
+          if (netKey && wid) {
+            await putPendingNullifiers(
+              netKey,
+              wid,
+              sendingProfile(tried.baseParams, tried.status),
+              tried.result.nullifiers,
+              hash,
+              { fence: () => webSession.isAuthoritativeOwner(originSession), expectedEpoch: tried.shieldedEpoch }
+            ).catch(() => {});
+          }
+        }
         return { ...tried, record, txPersisted: Boolean(persisted) };
       };
       const attempt = ({ waited = false, resend = false, found = null } = {}) => withLifecycleLock(async () => {
@@ -1608,10 +1634,11 @@ export async function localSend(message) {
         }
         // What this send and its watcher keep is dropped after a reset meanwhile.
         const txEpoch = await getTxEpoch();
+        const shieldedEpoch = IS_WEB_BUILD ? await getShieldedEpoch().catch(() => undefined) : undefined;
         await ensureEngineConfigured();
         if (found || resend) {
           const result = found ? { ...found, found: true } : await resendSend({ sendId });
-          return keptSent({ status, txEpoch, baseParams: made ?? applyTxDefaults(reviewed, {}), result, nodeUrl: madeOn });
+          return keptSent({ status, txEpoch, shieldedEpoch, baseParams: made ?? applyTxDefaults(reviewed, {}), result, nodeUrl: madeOn });
         }
         // The node's gas price (kept 30 s) by both wallets' one rule: its
         // median, under a ceiling.
@@ -1655,7 +1682,7 @@ export async function localSend(message) {
           }
           throw error;
         });
-        return keptSent({ status, txEpoch, baseParams, result, nodeUrl });
+        return keptSent({ status, txEpoch, shieldedEpoch, baseParams, result, nodeUrl });
       }, { timeout: !waited });
       const { txEpoch, result, nodeUrl: sentOn, record } = sendId
         ? await sendWhenReachable({
