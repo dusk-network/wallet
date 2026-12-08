@@ -1056,6 +1056,20 @@ describe("web/history", () => {
     hB.back();
     expect(discardConfirm).toHaveBeenCalledTimes(1);
     expect(hB.cursor).toBe(1);
+
+    // Part C: Direct-entry Send -> Browser Back opens discard confirmation dialog -> background redraw
+    // runs sync() while dialog is open -> user clicks Stay -> next Browser Back MUST still ask!
+    sB.overlayCount = 1;
+    cB.sync(); // Redraw while discard confirmation dialog is open (afterPop === true, !pressing()).
+    expect(hB.cursor).toBe(1);
+    hB.click(() => {
+      sB.overlayCount = 0; // User clicks "Stay" on the discard confirmation dialog.
+      cB.sync();
+    });
+    expect(hB.cursor).toBe(1);
+    hB.back();
+    expect(discardConfirm).toHaveBeenCalledTimes(2);
+    expect(hB.cursor).toBe(1);
     cB.destroy();
   });
 });

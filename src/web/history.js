@@ -647,8 +647,8 @@ export function installWebHistory({
       }
 
       const flowId = nextFlowId();
-      liveFlows.set(flowId, { route: screen.route, context: screen.context, key: screen.screenKey });
       if (pressing() && !leavingGuard) {
+        liveFlows.set(flowId, { route: screen.route, context: screen.context, key: screen.screenKey });
         const nextIndex = currentIndex + 1;
         const nextDepth = currentEntry.depth + 1;
         flowStack.push({ flowId, route: parent, key: screen.screenKey, index: nextIndex, depth: nextDepth });
@@ -658,10 +658,29 @@ export function installWebHistory({
         );
       } else {
         const keepDepth = currentEntry.depth;
+        const top = flowStack[flowStack.length - 1];
+        // A redraw while a discard-confirmation dialog is open on top of a depth-1 `asks()` guard
+        // (with `!pressing()`, e.g. right after Browser Back) MUST preserve `guard: true` on that
+        // entry so choosing "Stay" keeps the guard intact instead of popping back to depth 0.
+        const preserveGuard = Boolean(top?.guard && top.route === parent && screen.route === parent);
+        liveFlows.set(flowId, {
+          route: screen.route,
+          context: screen.context,
+          key: screen.screenKey,
+          ...(preserveGuard ? { guard: true } : {}),
+        });
+        const entry = {
+          flowId,
+          route: parent,
+          key: screen.screenKey,
+          index: currentIndex,
+          depth: keepDepth,
+          ...(preserveGuard ? { guard: true } : {}),
+        };
         if (flowStack.length > 0) {
-          flowStack[flowStack.length - 1] = { flowId, route: parent, key: screen.screenKey, index: currentIndex, depth: keepDepth };
+          flowStack[flowStack.length - 1] = entry;
         } else {
-          flowStack.push({ flowId, route: parent, key: screen.screenKey, index: currentIndex, depth: keepDepth });
+          flowStack.push(entry);
         }
         commitReplace(
           { duskWeb: HISTORY_VERSION, index: currentIndex, route: parent, flowId, depth: keepDepth },
