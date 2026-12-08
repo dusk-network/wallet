@@ -346,14 +346,53 @@ export function installWebHistory({
     }
   }
 
+  function bounceUnwindGuard(target) {
+    // Unwinding an ephemeral overlay/menu/sub-flow crossed past a guarded dirty form
+    // (remaining > 0 while asks() is true): restore any flows at or below stopIndex,
+    // bounce the browser back to the form's guard/base index, and trigger its discard dialog.
+    const stopIndex = currentEntry.index + target.remaining;
+    if (Array.isArray(target.evictedFlows)) {
+      for (let i = target.evictedFlows.length - 1; i >= 0; i--) {
+        if (target.evictedFlows[i].index <= stopIndex) flowStack.push(target.evictedFlows[i]);
+      }
+    }
+    pendingGuardBounce = { targetIndex: currentEntry.index, targetRoute: currentEntry.route };
+    unwindTarget = null;
+    goTo(stopIndex - currentEntry.index);
+    const step = backStep();
+    if (step) {
+      steppingBack = true;
+      try {
+        step();
+      } finally {
+        steppingBack = false;
+      }
+    }
+    const settled = getScreen();
+    noteSettled(settled);
+    updateTitle(settled);
+    return true;
+  }
+
+  function finishUnwind(screen, target) {
+    unwindTarget = null;
+    if (target.navigateAfter && target.fallbackRoute && isWebPublicRoute(target.fallbackRoute) && target.fallbackRoute !== screen.route) {
+      navigateTo(target.fallbackRoute, screen);
+      return true;
+    }
+    noteSettled(screen);
+    updateTitle(screen);
+    return true;
+  }
+
   function advanceUnwind() {
     while (unwindTarget) {
       const current = getScreen();
+      if (unwindTarget.remaining > 0 && asks()) {
+        return bounceUnwindGuard(unwindTarget);
+      }
       if (unwindTarget.done(current) || unwindTarget.remaining <= 0) {
-        unwindTarget = null;
-        noteSettled(current);
-        updateTitle(current);
-        return true;
+        return finishUnwind(current, unwindTarget);
       }
       if (unwindTarget.waitingForSync) return true;
       const step = backStep();
@@ -396,11 +435,11 @@ export function installWebHistory({
         unwindTarget.waitingForSync = true;
         return true;
       }
+      if (unwindTarget.remaining > 0 && asks()) {
+        return bounceUnwindGuard(unwindTarget);
+      }
       if (unwindTarget.done(after) || unwindTarget.remaining <= 0) {
-        unwindTarget = null;
-        noteSettled(after);
-        updateTitle(after);
-        return true;
+        return finishUnwind(after, unwindTarget);
       }
     }
     return false;
@@ -582,9 +621,9 @@ export function installWebHistory({
         if (commitPush({ index: nextIndex, route: parent, flowId, depth: nextDepth, guard: false }, targetUrl)) {
           flowStack.push({ flowId, index: nextIndex, depth: nextDepth, route: parent, key: screen.screenKey, context: screen.context, confirm: CONFIRM_ROUTES.has(screen.route) });
         }
-      } else if (currentEntry.depth === 0 && (screen.overlayCount > 0 || screen.menuOpen)) {
-        // Non-pressing overlay/dialog on top of a depth-0 entry (e.g. discard confirmation
-        // opened by guarded Browser Back/Forward): keep the underlying entry & guard intact.
+      } else if ((currentEntry.depth === 0 || pendingGuardBounce) && (screen.overlayCount > 0 || screen.menuOpen)) {
+        // Non-pressing overlay/dialog on top of a depth-0 entry or guarded bounce
+        // (e.g. discard confirmation opened by guarded Back/Forward): keep entry & guard intact.
       } else {
         const flowId = nextFlowId();
         const keepDepth = currentEntry.depth;
@@ -675,13 +714,16 @@ export function installWebHistory({
     currentEntry = nextEntry;
     if (nextEntry.depth === 0) flowBaseRoute = nextEntry.route;
 
-    // Stepping back evicts every deeper ephemeral flow so Forward can never resurrect it.
+    // Stepping back evicts every deeper ephemeral flow so Forward can never resurrect it;
+    // keep a local copy during unwind so a mid-unwind discard-guard bounce can restore flows
+    // at or below the bounced index.
+    const evictedFlows = [];
     if (goingBack && prev.flowId) {
       while (flowStack.length > 0 && flowStack[flowStack.length - 1].index > nextEntry.index) {
-        flowStack.pop();
+        evictedFlows.push(flowStack.pop());
       }
       if (nextEntry.flowId === null) {
-        flowStack.length = 0;
+        while (flowStack.length > 0) evictedFlows.push(flowStack.pop());
       }
     }
 
@@ -700,6 +742,7 @@ export function installWebHistory({
           remaining: stepsBack,
           done: (s) => s.screenKey === alive.key,
           fallbackRoute: nextEntry.route,
+          evictedFlows,
         };
         advanceUnwind();
       }
@@ -710,24 +753,29 @@ export function installWebHistory({
     const stepsBack = prev.index - nextEntry.index;
     const destRoute = isWebPublicRoute(nextEntry.route) ? nextEntry.route : "home";
 
-    // Going back from ephemeral sub-steps onto their own parent route (including same-route
-    // sub-screens/overlays and no-vault onboarding): unwind skipped steps via backStep().
+    // Going back from ephemeral sub-steps/overlays (including same-route menus, cross-route
+    // multi-entry Back jumps over a menu/sub-flow, and no-vault onboarding): unwind skipped
+    // ephemeral layers via backStep() first so any exposed dirty form still triggers its guard.
     const unwindNoVault = goingBack && !screen.hasVault && stepsBack > 0 && screen.route !== "onboard_welcome" && Boolean(backStep());
-    const unwindSameRoute =
+    const unwindEphemeral =
       goingBack &&
       prev.depth > 0 &&
       stepsBack > 0 &&
-      ((stepsBack === 1 && nextEntry.route === prev.route) ||
-        (destRoute === screen.route && !isPublicTopScreen(screen))) &&
+      ((stepsBack === 1 && nextEntry.route === prev.route) || !isPublicTopScreen(screen)) &&
       Boolean(backStep());
 
-    if (unwindNoVault || unwindSameRoute) {
+    if (unwindNoVault || unwindEphemeral) {
+      const sameDest = !unwindNoVault && destRoute === screen.route;
       unwindTarget = {
         remaining: stepsBack,
         done: unwindNoVault
           ? (s) => s.route === "onboard_welcome" && s.overlayCount === 0 && !s.menuOpen
-          : (s) => isPublicTopScreen(s) && s.route === destRoute,
+          : sameDest
+          ? (s) => isPublicTopScreen(s) && s.route === destRoute
+          : (s) => isPublicTopScreen(s),
         fallbackRoute: unwindNoVault ? "" : destRoute,
+        navigateAfter: !unwindNoVault && !sameDest,
+        evictedFlows,
       };
       advanceUnwind();
       return;

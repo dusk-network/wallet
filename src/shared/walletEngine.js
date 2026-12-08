@@ -664,19 +664,70 @@ function withPhoenixSpendMutex(profileIndex, fn) {
   return withProfileLock(phoenixSpendLocks, profileIndex, fn);
 }
 
-// The nonce of a transaction handed over without a clear answer that nothing
-// else looks after, looked up on its node before the next transaction of the
-// profile is made: in the node's chain or mempool, it stays taken; never there
-// and the account's nonce not up to it, it's free again, where nothing was
-// made after it; its nonce used, the node's nonce says what's next. Where the
+function recordUncertainNonce(key, entry) {
+  let bucket = uncertainNonces.get(key);
+  if (!bucket) {
+    bucket = new Map();
+    uncertainNonces.set(key, bucket);
+  }
+  bucket.set(entry.nonce, entry);
+}
+
+function clearUncertainNonceHash(key, hash) {
+  const bucket = uncertainNonces.get(key);
+  if (!bucket) return;
+  for (const [nonce, entry] of bucket) {
+    if (entry.hash === hash) bucket.delete(nonce);
+  }
+  if (!bucket.size) uncertainNonces.delete(key);
+}
+
+function clearUncertainNoncesUpTo(key, confirmedNonce) {
+  const bucket = uncertainNonces.get(key);
+  if (!bucket) return;
+  for (const nonce of bucket.keys()) {
+    if (nonce <= confirmedNonce) bucket.delete(nonce);
+  }
+  if (!bucket.size) uncertainNonces.delete(key);
+}
+
+// The nonce of a transaction handed over without a clear answer (or seeded from
+// persisted storage across a tab restart/handoff), looked up on its node before
+// the next transaction of the profile is made: in the node's chain or mempool,
+// it stays taken; absent and the account's nonce not up to it, it's freed and
+// we step down to the next lower uncertain nonce (or pre-seed floor); where the
 // node can't be asked, it stays taken.
 async function settleUncertainNonce(key, account) {
-  const uncertain = uncertainNonces.get(key);
-  if (!uncertain) return;
-  const { state: where } = await handedOverState(uncertain.nodeUrl, { hash: uncertain.hash, account, nonce: uncertain.nonce.toString() }, { prove: false }).catch(() => ({ state: "unknown" }));
-  if (where === "unknown" || uncertainNonces.get(key) !== uncertain) return;
-  uncertainNonces.delete(key);
-  if (where === "absent" && moonlightNonces.get(key) === uncertain.nonce) moonlightNonces.set(key, uncertain.nonce - 1n);
+  for (;;) {
+    const bucket = uncertainNonces.get(key);
+    if (!bucket || !bucket.size) return;
+    const current = moonlightNonces.get(key);
+    if (current == null) {
+      uncertainNonces.delete(key);
+      return;
+    }
+    const entry = bucket.get(current);
+    if (!entry) return;
+    const { state: where } = await handedOverState(
+      entry.nodeUrl,
+      { hash: entry.hash, account, nonce: entry.nonce.toString() },
+      { prove: false }
+    ).catch(() => ({ state: "unknown" }));
+    if (where === "unknown") return;
+    const liveBucket = uncertainNonces.get(key);
+    if (!liveBucket || liveBucket.get(current) !== entry) return;
+    liveBucket.delete(current);
+    if (!liveBucket.size) uncertainNonces.delete(key);
+    if (where !== "absent") return;
+    if (moonlightNonces.get(key) === entry.nonce) {
+      let next = entry.floor ?? null;
+      for (const n of liveBucket.keys()) {
+        if (n < entry.nonce && (next == null || n > next)) next = n;
+      }
+      if (next == null) moonlightNonces.delete(key);
+      else moonlightNonces.set(key, next);
+    }
+  }
 }
 
 async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "") {
@@ -699,14 +750,21 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
     if (error?.data?.sent === "unknown") {
       moonlightNonces.set(key, nonce > (moonlightNonces.get(key) ?? 0n) ? nonce : moonlightNonces.get(key));
       if (!sendId && error.data.hash) {
-        uncertainNonces.set(key, { nonce, hash: String(error.data.hash), nodeUrl: String(engineConfig.nodeUrl ?? "") });
+        recordUncertainNonce(key, {
+          nonce,
+          hash: String(error.data.hash),
+          nodeUrl: String(engineConfig.nodeUrl ?? ""),
+          floor: nonce - 1n,
+        });
         keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0 });
       }
     }
     throw error;
   }
   // ponytail: session-local nonce memory; add a durable submission journal for restart recovery.
-  moonlightNonces.set(key, BigInt(result?.nonce ?? nonce));
+  const confirmed = BigInt(result?.nonce ?? nonce);
+  moonlightNonces.set(key, confirmed);
+  clearUncertainNoncesUpTo(key, confirmed);
   return result;
 }
 
@@ -768,12 +826,14 @@ export function abortShieldedSync() {
 /**
  * Seed in-memory Moonlight nonce high-water marks from unresolved public tx records
  * (e.g. after a cross-tab ownership handoff so a new tab never reuses a pending nonce).
- * Skips settled and confirmed-unsent records; registers `"unknown"` records in `uncertainNonces`
- * so `settleUncertainNonce` can free an unused nonce once the node answers.
+ * Skips settled and confirmed-unsent records; registers every unresolved seeded record
+ * (submitted, mempool, pending, unknown, etc.) in `uncertainNonces` so `settleUncertainNonce`
+ * verifies it against the node before the next send and frees evicted nonces without gaps.
  * @param {Array<{ hash?: string, nodeUrl?: string, walletId?: string, profileIndex?: number, privacy?: string, status?: string, nonce?: string | number }>} records
  */
 export function seedMoonlightNonces(records) {
   if (!Array.isArray(records)) return;
+  const initialPrev = new Map();
   for (const tx of records) {
     if (!tx || tx.privacy === "shielded") continue;
     const status = String(tx.status ?? "").toLowerCase();
@@ -793,18 +853,19 @@ export function seedMoonlightNonces(records) {
     const wid = String(tx.walletId || "").trim();
     if (!netKey || !wid) continue;
     const key = `${netKey}|${wid}|${Number(tx.profileIndex) || 0}`;
+    if (!initialPrev.has(key)) initialPrev.set(key, moonlightNonces.get(key) ?? null);
     const n = BigInt(rawNonce);
     const prev = moonlightNonces.get(key);
     if (prev == null || n > prev) {
       moonlightNonces.set(key, n);
-      if (status === "unknown" && tx.hash) {
-        uncertainNonces.set(key, { nonce: n, hash: String(tx.hash), nodeUrl });
-      } else {
-        const existing = uncertainNonces.get(key);
-        if (existing && existing.nonce < n) uncertainNonces.delete(key);
+    }
+    const basePrev = initialPrev.get(key);
+    const sameUnclear = basePrev === n && status === "unknown";
+    if (tx.hash && (basePrev == null || n > basePrev || sameUnclear)) {
+      if (!uncertainNonces.get(key)?.has(n)) {
+        const floor = sameUnclear ? n - 1n : basePrev;
+        recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl, floor });
       }
-    } else if (prev === n && status === "unknown" && tx.hash && !uncertainNonces.has(key)) {
-      uncertainNonces.set(key, { nonce: n, hash: String(tx.hash), nodeUrl });
     }
   }
 }
@@ -1963,12 +2024,12 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
     // nonce taken, and looked up on the node before the next transaction of
     // the profile is made, as a send's is (settleUncertainNonce).
     taken();
-    uncertainNonces.set(key, { nonce: its, hash: id, nodeUrl: on });
+    recordUncertainNonce(key, { nonce: its, hash: id, nodeUrl: on, floor: its - 1n });
     throw markSent(error, { sent: "unknown", hash: id });
   }
   // The node has it now: its nonce is taken, whatever was uncertain of it.
   taken();
-  if (uncertainNonces.get(key)?.hash === id) uncertainNonces.delete(key);
+  clearUncertainNonceHash(key, id);
   handedOverTxs.delete(id);
   return { hash: id, nonce: String(nonce) };
 }

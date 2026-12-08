@@ -1604,4 +1604,168 @@ describe("web/history", () => {
       vi.useRealTimers();
     }
   });
+
+  it("multi-entry Back over an open menu on a dirty direct-entry or navigated Send preserves the guard and opens confirmation", () => {
+    // 1) Direct-entry Send (0) -> type payment (guard at 1) -> open menu (2) -> go(-2) to 0.
+    const hDirect = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    let dirty1 = false;
+    let discardOpens1 = 0;
+    const sDirect = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 10 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen ? 1 : 0}`;
+      },
+    };
+    const cDirect = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sDirect,
+      backStep: () => {
+        if (sDirect.menuOpen) return () => { sDirect.menuOpen = false; };
+        if (sDirect.overlayCount > 0) return () => { sDirect.overlayCount = 0; };
+        if (sDirect.route === "send" && dirty1) {
+          return () => {
+            discardOpens1 += 1;
+            sDirect.overlayCount = 1;
+          };
+        }
+        return null;
+      },
+      asks: () => sDirect.route === "send" && dirty1 && sDirect.overlayCount === 0 && !sDirect.menuOpen,
+      onNavigate: (next) => {
+        sDirect.menuOpen = false;
+        sDirect.overlayCount = 0;
+        sDirect.route = next;
+        cDirect.sync();
+      },
+      win: hDirect.win,
+    });
+    cDirect.sync();
+    expect(hDirect.cursor).toBe(0);
+
+    // Type payment -> arms depth-0 guard at index 1.
+    vi.useFakeTimers();
+    try {
+      hDirect.input(() => {
+        dirty1 = true;
+      });
+      vi.advanceTimersByTime(10);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hDirect.cursor).toBe(1);
+    expect(hDirect.win.history.state.guard).toBe(true);
+
+    // Open menu -> pushes ephemeral depth 1 at index 2.
+    hDirect.click(() => {
+      sDirect.menuOpen = true;
+      cDirect.sync();
+    });
+    expect(hDirect.cursor).toBe(2);
+
+    // Jump back two entries directly from menu (2) to index 0:
+    // menu closes, browser bounces back to guard (1), and discard confirmation opens!
+    hDirect.win.history.go(-2);
+    expect(sDirect.menuOpen).toBe(false);
+    expect(sDirect.overlayCount).toBe(1);
+    expect(discardOpens1).toBe(1);
+    expect(hDirect.cursor).toBe(1);
+    expect(hDirect.win.history.state.guard).toBe(true);
+
+    // Click Stay -> guard at index 1 stays intact, so a subsequent Back STILL opens confirmation!
+    hDirect.click(() => {
+      sDirect.overlayCount = 0;
+      cDirect.sync();
+    });
+    expect(hDirect.cursor).toBe(1);
+    expect(hDirect.win.history.state.guard).toBe(true);
+    hDirect.back();
+    expect(discardOpens1).toBe(2);
+    expect(sDirect.overlayCount).toBe(1);
+    expect(hDirect.cursor).toBe(1);
+
+    // Click Leave -> replaces cleanly with Home.
+    hDirect.click(() => {
+      dirty1 = false;
+      sDirect.overlayCount = 0;
+      sDirect.route = "home";
+      cDirect.sync();
+    });
+    expect(sDirect.route).toBe("home");
+    expect(hDirect.cursor).toBe(1);
+    expect(hDirect.win.history.state.route).toBe("home");
+    cDirect.destroy();
+
+    // 2) Home (0) -> dirty Send (1) -> open menu (2) -> go(-2) to Home (0):
+    // must NOT bypass confirmation and jump straight to Home!
+    const hNav = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    let dirty2 = false;
+    let discardOpens2 = 0;
+    const sNav = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 11 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen ? 1 : 0}`;
+      },
+    };
+    const cNav = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sNav,
+      backStep: () => {
+        if (sNav.menuOpen) return () => { sNav.menuOpen = false; };
+        if (sNav.overlayCount > 0) return () => { sNav.overlayCount = 0; };
+        if (sNav.route === "send" && dirty2) {
+          return () => {
+            discardOpens2 += 1;
+            sNav.overlayCount = 1;
+          };
+        }
+        return null;
+      },
+      asks: () => sNav.route === "send" && dirty2 && sNav.overlayCount === 0 && !sNav.menuOpen,
+      onNavigate: (next) => {
+        sNav.menuOpen = false;
+        sNav.overlayCount = 0;
+        sNav.route = next;
+        cNav.sync();
+      },
+      win: hNav.win,
+    });
+    cNav.sync();
+    hNav.click(() => { sNav.route = "send"; cNav.sync(); });
+    dirty2 = true;
+    hNav.click(() => { sNav.menuOpen = true; cNav.sync(); });
+    expect(hNav.cursor).toBe(2);
+
+    // Jump back two entries to Home (0): menu closes, bounces to Send (1), discard dialog opens!
+    hNav.win.history.go(-2);
+    expect(sNav.menuOpen).toBe(false);
+    expect(sNav.route).toBe("send");
+    expect(sNav.overlayCount).toBe(1);
+    expect(discardOpens2).toBe(1);
+    expect(hNav.cursor).toBe(1);
+
+    // Confirm Leave -> resumes cleanly to Home (0).
+    hNav.click(() => {
+      dirty2 = false;
+      sNav.overlayCount = 0;
+      sNav.route = "home";
+      cNav.sync();
+    });
+    expect(sNav.route).toBe("home");
+    expect(hNav.cursor).toBe(0);
+    cNav.destroy();
+  });
 });

@@ -804,6 +804,84 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     expect(engine.lastOwnNonce({ profileIndex: 0 })).toEqual({ nonce: "1" });
     const sent = await engine.sendTransaction(KINDS["a public transfer"]());
     expect(String(sent.nonce)).toBe("1");
+
+    // Evicted persisted `submitted` and `mempool` records (even multiple / gapped ones) must
+    // also be verified against the node and released instead of leaving permanent nonce gaps.
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    engine.seedMoonlightNonces([
+      { hash: "0xevicted3", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "3" },
+      { hash: "0xevicted1", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "mempool", nonce: "1" },
+    ]);
+    expect(engine.lastOwnNonce({ profileIndex: 0 })).toEqual({ nonce: "3" });
+    const sentAfterEviction = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentAfterEviction.nonce)).toBe("1");
+
+    // When nonce 1 IS still in the node's mempool and nonce 2 was evicted, only nonce 2 is freed
+    // so the next transaction safely uses nonce 2 (no collision with nonce 1 and no gap at nonce 3).
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTxs: [{ id: "0xlive1" }] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+    engine.seedMoonlightNonces([
+      { hash: "0xlive1", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
+      { hash: "0xevicted2", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "2" },
+    ]);
+    const sentAfterPartialEviction = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentAfterPartialEviction.nonce)).toBe("2");
+
+    // Same-session sendId handoff: a send with sendId that hits `sent: "unknown"` advances
+    // moonlightNonces without registering in uncertainNonces; seeding its journal record at
+    // that exact equal nonce MUST register it with floor = nonce - 1 so an absent hash frees
+    // nonce 1 instead of jumping to nonce 2.
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+    engine.setHandOverHook(async () => {});
+    node.drops = /\/propagate$/;
+    let unclearHash = "";
+    try {
+      await engine.sendTransaction({ ...KINDS["a public transfer"](), sendId: "send-journal-handoff" });
+    } catch (err) {
+      expect(err?.data?.sent).toBe("unknown");
+      unclearHash = String(err?.data?.hash ?? "");
+    } finally {
+      node.drops = null;
+      engine.setHandOverHook(null);
+    }
+    expect(unclearHash).toBeTruthy();
+    expect(engine.lastOwnNonce({ profileIndex: 0 })).toEqual({ nonce: "1" });
+    // Journal callback (localBus.js waitingHost.follow) seeds the equal-nonce unknown record in the same session.
+    engine.seedMoonlightNonces([
+      { hash: unclearHash, nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+    ]);
+    const sentAfterSendIdHandoff = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentAfterSendIdHandoff.nonce)).toBe("1");
   });
 
   it("does not permanently freeze Phoenix notes on ambiguous propagate errors, reserves on success, and fences against reset epoch", async () => {
