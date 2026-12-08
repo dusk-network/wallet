@@ -13,6 +13,7 @@ const engine = vi.hoisted(() => ({
   abortShieldedSync: vi.fn(),
   prePropagateFence: null,
   shieldedWriteFence: null,
+  pendingNullifierFence: null,
 }));
 
 vi.mock("../shared/walletEngine.js", () => ({
@@ -92,6 +93,9 @@ vi.mock("../shared/walletEngine.js", () => ({
   },
   setShieldedWriteFence: (fn) => {
     engine.shieldedWriteFence = fn;
+  },
+  setPendingNullifierFence: (fn) => {
+    engine.pendingNullifierFence = fn;
   },
 }));
 
@@ -1255,45 +1259,37 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-switch-settle"].ended).toBe("switched");
   });
 
-  it("preserves confirmed Phoenix nullifier reservation in IndexedDB when synchronous pagehide calls lock() mid-propagate", async () => {
+  it("registers a web pending-nullifier fence that survives pagehide and cross-tab takeover but aborts on reset or storage clear", async () => {
     const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
-    const { getPendingNullifiersForTx, clearShieldedStore } = await import("../shared/shieldedStore.js");
-    await clearShieldedStore();
+    const { createWebSessionController } = await import("./session.js");
 
     const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
-    const walletId = created.accounts[0];
-    const settings = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.SETTINGS) || "{}");
-    const nodeUrl = (settings.nodeUrl || "https://nodes.dusk.network").replace(/\/+$/, "");
+    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
 
-    const nf = new Uint8Array(32).fill(0xab);
-    const nfHex = "ab".repeat(32);
-    let resolvePropagate;
-    let enteredPropagate;
-    const atPropagate = new Promise((r) => (enteredPropagate = r));
-    engine.sendTransaction.mockImplementationOnce(async () => {
-      enteredPropagate();
-      await new Promise((r) => (resolvePropagate = r));
-      // Simulate successful Phoenix propagation returning nullifiers AFTER pagehide already locked engine.
-      return { hash: "0xphoenix_pagehide_ok", nonce: "0", nullifiers: [nf] };
-    });
+    expect(typeof engine.pendingNullifierFence).toBe("function");
+    const fence = engine.pendingNullifierFence();
+    expect(fence()).toBe(true);
 
-    const sendPromise = localSend({
-      type: "DUSK_UI_SEND_TX",
-      walletId,
-      params: { kind: "transfer", privacy: "shielded", to: "alice.dusk", amount: "1000000000" },
-    });
-    await atPropagate;
-
-    // Synchronous pagehide teardown revokes local session and locks engine while propagation is in flight.
+    // 1) Synchronous pagehide teardown revokes local ownership and locks keys,
+    //    but the pending-nullifier fence stays true so a confirmed Phoenix tx still reserves its notes.
     teardownWebPageSync();
     expect(engine.unlocked).toBe(false);
+    expect(fence()).toBe(true);
 
-    // Node confirms propagation -> keptSent still holds WALLET_LIFECYCLE_LOCK & authoritative session,
-    // so pending nullifiers MUST be persisted in IndexedDB!
-    resolvePropagate();
-    const res = await sendPromise;
-    expect(res.ok).toBe(true);
-    expect(await getPendingNullifiersForTx(nodeUrl, walletId, 0, "0xphoenix_pagehide_ok")).toEqual([nfHex]);
+    // 2) Another tab claiming the SAME wallet (non-destructive takeover) keeps the fence true
+    //    so confirmed spent nullifiers still land in IDB before/while the new tab selects notes.
+    const tabB = createWebSessionController();
+    tabB.claim({ reason: "unlock" });
+    expect(fence()).toBe(true);
+
+    // 3) A destructive reset bumps resetEpoch -> fence flips false immediately.
+    tabB.beginDestructiveReset({ reason: "reset" });
+    expect(fence()).toBe(false);
+
+    // 4) A fresh send started at the new resetEpoch fails closed if browser storage is wiped.
+    const fence2 = engine.pendingNullifierFence();
+    expect(fence2()).toBe(true);
+    env.localStorage.clear();
+    expect(fence2()).toBe(false);
   });
 });

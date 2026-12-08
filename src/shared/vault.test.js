@@ -628,5 +628,259 @@ const clearGuard = () => delete store[GUARD];
       expect(store[V1]).toEqual(twelve.vault);
       expect(store[V2]).toBeUndefined();
     });
+
+    it("never recreates a v1 vault cleared or replaced during the async v1WalletId digest", async () => {
+      startWithV1(twelve);
+      const vault = await restart();
+      const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+      const digestSpy = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...args) => {
+        const out = await realDigest(...args);
+        // Simulate external browser storage clear while v1WalletId awaits SHA-256.
+        store = {};
+        return out;
+      });
+      try {
+        await expect(vault.unlockVault(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+        expect(store[V1]).toBeUndefined();
+        expect(store[V2]).toBeUndefined();
+      } finally {
+        digestSpy.mockRestore();
+      }
+
+      // Replacement during the digest must also fail without overwriting or deleting the replacement.
+      startWithV1(twelve);
+      const vault2 = await restart();
+      const digestSpy2 = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...args) => {
+        const out = await realDigest(...args);
+        store[V1] = structuredClone(twentyfour.vault);
+        return out;
+      });
+      try {
+        await expect(vault2.unlockVault(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+        expect(store[V1]).toEqual(twentyfour.vault);
+        expect(store[V2]).toBeUndefined();
+      } finally {
+        digestSpy2.mockRestore();
+      }
+    });
+
+    it("writeV2 rollback never resurrects a cleared vault or clobbers a replacement vault", async () => {
+      const vault = await restart();
+      await vault.createVault(twelve.mnemonic, "password123");
+      const storage = (await import("./storage.js")).storage;
+      const realSet = storage.set.getMockImplementation();
+
+      // Case 1: external storage clear right after writeV2 commits -> rollback must NOT rewrite `previous`.
+      let cleared = false;
+      storage.set.mockImplementation(async (items) => {
+        const res = await realSet(items);
+        if (!cleared && Object.prototype.hasOwnProperty.call(items, V2)) {
+          cleared = true;
+          delete store[V2];
+        }
+        return res;
+      });
+      try {
+        await expect(vault.addVaultWallet(OTHER, "password123")).rejects.toThrow(/couldn't be saved/);
+        expect(store[V2]).toBeUndefined();
+      } finally {
+        storage.set.mockImplementation(realSet);
+      }
+
+      // Case 2: concurrent replacement valid v2 vault right after writeV2 commits -> rollback must NOT overwrite it.
+      store = {};
+      const vault2 = await restart();
+      await vault2.createVault(twelve.mnemonic, "password123");
+      const replacement = {
+        version: 2,
+        wallets: [{ id: "replacement-wallet-id", n: 1, ...structuredClone(twentyfour.vault) }],
+      };
+      let replaced = false;
+      storage.set.mockImplementation(async (items) => {
+        const res = await realSet(items);
+        if (!replaced && Object.prototype.hasOwnProperty.call(items, V2)) {
+          replaced = true;
+          store[V2] = structuredClone(replacement);
+        }
+        return res;
+      });
+      try {
+        await expect(vault2.addVaultWallet(OTHER, "password123")).rejects.toThrow(/couldn't be saved/);
+        expect(store[V2]).toEqual(replacement);
+      } finally {
+        storage.set.mockImplementation(realSet);
+      }
+
+      // Case 3: verification read rejects AND v2 was replaced -> re-read sees replacement and refuses blind rollback.
+      store = {};
+      const vault3 = await restart();
+      await vault3.createVault(twelve.mnemonic, "password123");
+      const realGet = storage.get.getMockImplementation();
+      let setHooked = false;
+      let failedOnce = false;
+      storage.set.mockImplementation(async (items) => {
+        const res = await realSet(items);
+        if (!setHooked && Object.prototype.hasOwnProperty.call(items, V2)) {
+          setHooked = true;
+          store[V2] = structuredClone(replacement);
+        }
+        return res;
+      });
+      storage.get.mockImplementation(async (keys) => {
+        if (setHooked && !failedOnce && keys === V2) {
+          failedOnce = true;
+          throw new Error("transient storage read failed");
+        }
+        return realGet(keys);
+      });
+      try {
+        await expect(vault3.addVaultWallet(OTHER, "password123")).rejects.toThrow(/couldn't be saved/);
+        expect(store[V2]).toEqual(replacement);
+      } finally {
+        storage.set.mockImplementation(realSet);
+        storage.get.mockImplementation(realGet);
+      }
+
+      // Case 4: future-version (v3) vault replaces v2 during verification (both with and without previous)
+      // -> rollback must preserve the unsupported v3 vault intact (never overwrite or delete it).
+      const futureV3 = { version: 3, wallets: [{ id: "future-v3", n: 1, sealed: "opaque" }] };
+      store = {};
+      const vault4 = await restart();
+      await vault4.createVault(twelve.mnemonic, "password123");
+      let injectedV3 = false;
+      storage.set.mockImplementation(async (items) => {
+        const res = await realSet(items);
+        if (!injectedV3 && Object.prototype.hasOwnProperty.call(items, V2)) {
+          injectedV3 = true;
+          store[V2] = structuredClone(futureV3);
+        }
+        return res;
+      });
+      try {
+        await expect(vault4.addVaultWallet(OTHER, "password123")).rejects.toThrow(/couldn't be saved/);
+        expect(store[V2]).toEqual(futureV3);
+      } finally {
+        storage.set.mockImplementation(realSet);
+      }
+
+      // Same for first v1->v2 migration (previous === null): must NOT delete the replacement v3 vault.
+      startWithV1(twelve);
+      const vault5 = await restart();
+      let injectedV3First = false;
+      storage.set.mockImplementation(async (items) => {
+        const res = await realSet(items);
+        if (!injectedV3First && Object.prototype.hasOwnProperty.call(items, V2)) {
+          injectedV3First = true;
+          store[V2] = structuredClone(futureV3);
+        }
+        return res;
+      });
+      try {
+        await expect(vault5.unlockVault(twelve.password)).resolves.toMatchObject({
+          wallets: [{ n: 1, mnemonic: twelve.mnemonic }],
+        });
+        expect(store[V2]).toEqual(futureV3);
+      } finally {
+        storage.set.mockImplementation(realSet);
+      }
+    });
+
+    it("moveV1 never deletes v1 if v2 is removed or replaced while verifying decryption (both branches)", async () => {
+      const realDecrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+
+      // Branch 1 (!same): v1-only migration; v2 is replaced during writeV2's readback decryption.
+      startWithV1(twelve);
+      const vault1 = await restart();
+      const replacement = {
+        version: 2,
+        wallets: [{ id: "replacement-v2-id", n: 1, ...structuredClone(twentyfour.vault) }],
+      };
+      let decryptCount = 0;
+      const decryptSpy1 = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+        const out = await realDecrypt(...args);
+        decryptCount += 1;
+        // 1st decrypt is openVault opening v1; 2nd decrypt is writeV2 verifying the written v2 holder.
+        if (decryptCount === 2) {
+          store[V2] = structuredClone(replacement);
+        }
+        return out;
+      });
+      try {
+        await expect(vault1.unlockVault(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+        expect(store[V1]).toEqual(twelve.vault);
+        expect(store[V2]).toEqual(replacement);
+      } finally {
+        decryptSpy1.mockRestore();
+      }
+
+      // Branch 2 (same): v1 phrase already in v2; v2 is removed during moveV1's same-branch decryption.
+      store = {};
+      const vault2 = await restart();
+      await vault2.createVault(twelve.mnemonic, twelve.password);
+      store[V1] = structuredClone(twelve.vault);
+      const vault2Reloaded = await restart();
+      let decryptCount2 = 0;
+      const decryptSpy2 = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+        const out = await realDecrypt(...args);
+        decryptCount2 += 1;
+        // 1st decrypt: openVault v2, 2nd: openVault v1, 3rd: moveV1 same-branch back decrypt.
+        if (decryptCount2 === 3) {
+          delete store[V2];
+        }
+        return out;
+      });
+      try {
+        await expect(vault2Reloaded.unlockVault(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+        expect(store[V1]).toEqual(twelve.vault);
+        expect(store[V2]).toBeUndefined();
+      } finally {
+        decryptSpy2.mockRestore();
+      }
+    });
+
+    it("openVault legacy fallback rejects v1 cleared/replaced during fallback digest and fails closed on read errors", async () => {
+      // 1) Storage read error on final v1 freshness check fails closed.
+      startWithV1(twelve);
+      const vault = await restart();
+      const storage = (await import("./storage.js")).storage;
+      const realGet = storage.get.getMockImplementation();
+      let v1PairReads = 0;
+      failAt("set:dusk_vault_v2");
+      storage.get.mockImplementation(async (keys) => {
+        if (Array.isArray(keys) && keys.includes(V1)) {
+          v1PairReads += 1;
+          // 1st: openVault initial read, 2nd: moveV1 pre-write check, 3rd: v1Left final freshness check.
+          if (v1PairReads === 3) throw new Error("v1 freshness read failed");
+        }
+        return realGet(keys);
+      });
+      try {
+        await expect(vault.unlockVault(twelve.password)).rejects.toThrow("v1 freshness read failed");
+      } finally {
+        storage.get.mockImplementation(realGet);
+      }
+
+      // 2) v1 replaced during the fallback's async v1WalletId digest must NOT return the old mnemonic.
+      startWithV1(twelve);
+      const vault2 = await restart();
+      const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+      let digestCount = 0;
+      failAt("set:dusk_vault_v2");
+      const digestSpy = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...args) => {
+        const out = await realDigest(...args);
+        digestCount += 1;
+        // 1st digest is inside moveV1; 2nd digest is inside openVault's v1Left fallback.
+        if (digestCount === 2) {
+          store[V1] = structuredClone(twentyfour.vault);
+        }
+        return out;
+      });
+      try {
+        await expect(vault2.unlockVault(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+        expect(store[V1]).toEqual(twentyfour.vault);
+      } finally {
+        digestSpy.mockRestore();
+      }
+    });
   });
 });

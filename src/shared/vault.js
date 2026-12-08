@@ -246,7 +246,13 @@ async function writeV2(next, { previous, changed = [], gone = [] }) {
     return true;
   })().catch(() => false);
   if (ok) return;
-  await (previous ? storage.set({ [STORAGE_KEYS.VAULT_V2]: previous }) : storage.remove(STORAGE_KEYS.VAULT_V2)).catch(() => {});
+  // Re-read storage and roll back ONLY if our exact `next` record is still stored.
+  // Never resurrect `previous` into cleared storage, never overwrite or delete a
+  // concurrent v2 or future-version replacement vault, and fail closed if the re-read fails.
+  const current = await readV2().catch(() => undefined);
+  if (current !== undefined && current !== null && sameRecord(current, next)) {
+    await (previous ? storage.set({ [STORAGE_KEYS.VAULT_V2]: previous }) : storage.remove(STORAGE_KEYS.VAULT_V2)).catch(() => {});
+  }
   throw new Error(NOT_SAVED);
 }
 
@@ -255,27 +261,41 @@ async function writeV2(next, { previous, changed = [], gone = [] }) {
 // same phrase), then v2 read back and opened with the password, and only then
 // v1 removed. Returns the wallet that holds the phrase.
 async function moveV1(v1, mnemonic, keys, opened) {
+  const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
+  // Compute the deterministic v1 wallet ID BEFORE reading storage so there is no
+  // async WebCrypto gap between the stale-vault check and writeV2's commit.
+  const id = same ? null : await v1WalletId(v1);
   const { v1: currentV1, v2 } = await readStored();
   if (!currentV1 || !sameRecord(currentV1, v1)) {
-    const err = new Error(NO_VAULT);
-    err.staleVault = true;
-    throw err;
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
   }
   if (v2 !== null && !isVaultV2(v2)) throw new Error(UNSUPPORTED);
   const wallets = v2?.wallets ?? [];
-  const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
   if (same) {
-    const back = (await readV2())?.wallets?.find((w) => w.id === same.id);
+    const back = wallets.find((w) => w.id === same.id);
     if (!back || !samePhrase(await openSealed(back, keys), mnemonic)) throw new Error("The wallet vault couldn't be moved");
+    // Re-read BOTH keys after decryption: never delete v1 if v1 changed OR if
+    // the verified v2 copy was removed or replaced while decrypting.
+    const after = await readStored();
+    const backStillThere = isVaultV2(after.v2) ? after.v2.wallets.find((w) => w.id === back.id) : null;
+    if (!after.v1 || !sameRecord(after.v1, v1) || !backStillThere || !sameRecord(backStillThere, back)) {
+      throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+    }
     await storage.remove(STORAGE_KEYS.VAULT);
     return publicOf(same);
   }
-  const id = await v1WalletId(v1);
   // A copy of v1 that doesn't open is no copy: v1's record takes its place.
   const broken = wallets.find((w) => w.id === id);
   const holder = { id, n: broken?.n ?? nextNumber([...wallets, ...opened]), ...sealedOf(v1) };
   const next = { version: VAULT_VERSION, wallets: broken ? wallets.map((w) => (w.id === id ? holder : w)) : [...wallets, holder] };
   await writeV2(next, { previous: v2, changed: [{ id, mnemonic, keys }] });
+  // Re-read BOTH keys after writeV2's async decryption check: never delete v1 if
+  // v1 changed OR if the migrated v2 holder was removed or replaced meanwhile.
+  const after = await readStored();
+  const holderStillThere = isVaultV2(after.v2) ? after.v2.wallets.find((w) => w.id === holder.id) : null;
+  if (!after.v1 || !sameRecord(after.v1, v1) || !holderStillThere || !sameRecord(holderStillThere, holder)) {
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+  }
   await storage.remove(STORAGE_KEYS.VAULT);
   return publicOf(holder);
 }
@@ -305,15 +325,27 @@ async function openVault(password) {
     try {
       moved = await moveV1(v1, fromV1, keys, opened);
     } catch (err) {
-      // Never resurrect a v1 vault that was cleared or replaced while decrypting.
+      // Never resurrect or unlock a v1 vault that was cleared or replaced while decrypting/moving.
       if (err?.staleVault) throw err;
+      // Compute v1's ID BEFORE re-checking storage below so a clear or replacement
+      // during the async WebCrypto digest cannot return a stale mnemonic.
+      const id = await v1WalletId(v1);
       // v1 stays, and opens this time as it did before: the next unlock moves it.
       v1Left = true;
-      moved = { id: await v1WalletId(v1), n: nextNumber([...wallets, ...opened]) };
+      moved = { id, n: nextNumber([...wallets, ...opened]) };
     }
     if (!opened.some((w) => w.id === moved.id || samePhrase(w.mnemonic, fromV1))) opened.push({ ...moved, mnemonic: fromV1 });
   }
   opened.sort(byNumber);
+  if (v1Left) {
+    // Only return the legacy fallback after positively verifying v1 is still intact
+    // with no further async gaps; propagate storage read errors (fail-closed).
+    const { v1: currentV1, v2: currentV2 } = await readStored();
+    if (!currentV1 || !sameRecord(currentV1, v1)) {
+      throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+    }
+    return { record: currentV2, opened, v1Left, keys };
+  }
   return { record: await readV2(), opened, v1Left, keys };
 }
 

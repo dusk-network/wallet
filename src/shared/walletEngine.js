@@ -34,6 +34,7 @@ import {
   ensureShieldedMeta,
   getNotesMap,
   getShieldedEpoch,
+  getWalletShieldedEpoch,
   getSpentNotesMap,
   getSpendableNotesMap,
   getUnspentNullifiers,
@@ -709,10 +710,12 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
   return result;
 }
 
-// Optional synchronous host fences checked before broadcasting a transaction
-// or writing shielded state (used on web to verify tab lease ownership).
+// Optional synchronous host fences checked before broadcasting a transaction,
+// writing shielded sync state, or persisting confirmed Phoenix nullifier
+// reservations (used on web to coordinate tab lease ownership and reset epochs).
 let prePropagateFence = null;
 let shieldedWriteFence = null;
+let pendingNullifierFence = null;
 
 /**
  * Register a synchronous fence evaluated right before `network.transactions.preverify`
@@ -730,6 +733,19 @@ export function setPrePropagateFence(fn) {
  */
 export function setShieldedWriteFence(fn) {
   shieldedWriteFence = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * Register an optional factory invoked when a Phoenix send begins; its returned
+ * synchronous predicate gates persisting confirmed pending nullifiers after
+ * `network.execute(tx)` succeeds (alongside the durable IndexedDB reset epoch).
+ * Used on web so confirmed reservations survive non-destructive local key
+ * revocation (`pagehide` / cross-tab takeover) while still aborting on reset,
+ * wallet removal, or cleared storage.
+ * @param {(() => () => boolean) | null} fn
+ */
+export function setPendingNullifierFence(fn) {
+  pendingNullifierFence = typeof fn === "function" ? fn : null;
 }
 
 // Check-then-write ownership fence evaluated before each shielded IDB chunk/meta
@@ -794,32 +810,41 @@ export function seedMoonlightNonces(records) {
 }
 
 // The wallet a send began under, taken before it runs: what it keeps is kept
-// for that wallet only, fenced by the durable shielded reset epoch so an
-// already-propagated Phoenix tx still reserves its nullifiers while a reset aborts it.
+// for that wallet only, fenced by the durable shielded reset epoch and either
+// the host-provided pending-nullifier fence (web) or the active unlock session.
 function walletSession() {
+  const walletId = getWalletId();
   return {
     generation: unlockGeneration,
-    walletId: getWalletId(),
+    walletId,
     netKey: getNetworkKey(),
-    shieldedEpochPromise: getShieldedEpoch().catch(() => undefined),
+    shieldedEpochsPromise: Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]).catch(() => null),
+    pendingFence: pendingNullifierFence ? pendingNullifierFence() : null,
   };
 }
 
 async function persistPendingNullifiersForTx(result, profileIndex, session) {
   if (!Array.isArray(result?.nullifiers) || !result.nullifiers.length) return 0;
   if (!session?.walletId) return 0;
-  const expectedEpoch = await session.shieldedEpochPromise;
-  if (!Number.isInteger(expectedEpoch)) return 0;
-  // No lock, reset or other wallet since the send began, AND durable IDB reset epoch matches.
-  const current = () => state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId;
-  if (!current()) return 0;
+  const epochs = await session.shieldedEpochsPromise;
+  if (!Array.isArray(epochs)) return 0;
+  const [expectedEpoch, expectedWalletEpoch] = epochs;
+  if (!Number.isInteger(expectedEpoch) || !Number.isInteger(expectedWalletEpoch)) return 0;
+  // Default (extension/Tauri): require same unlocked session + durable IDB epochs.
+  // Host-provided pendingFence (web): preserve confirmed reservations across
+  // non-destructive key revocation (pagehide / cross-tab takeover) while fencing
+  // destructive reset, wallet removal, and storage clear via pendingFence + durable epochs.
+  const fence =
+    session.pendingFence ??
+    (() => state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId);
+  if (!fence()) return 0;
   return await putPendingNullifiers(
     session.netKey,
     session.walletId,
     Number(profileIndex) || 0,
     result.nullifiers,
     result.hash,
-    { fence: current, expectedEpoch }
+    { fence, expectedEpoch, expectedWalletEpoch }
   );
 }
 

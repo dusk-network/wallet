@@ -877,5 +877,74 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
 
     await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
     expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_ok")).toEqual([nfHex]);
+
+    // With a host pending-nullifier fence (web mode), synchronous lock() (e.g. pagehide
+    // or cross-tab takeover) during confirmed propagation STILL reserves the spent nullifiers
+    // in IndexedDB so another tab cannot select those still-pending notes again, while
+    // destructive reset, wallet removal, or fence invalidation aborts the write cleanly.
+    const nf2 = new Uint8Array(32).fill(0x6b);
+    const nf2Hex = "6b".repeat(32);
+    const makeUnshield = (hashHex, nullifier) => ({
+      unshield: () => {
+        const built = { buffer: new Uint8Array([1, 2, 3, 4]), hash: hashHex, nullifiers: [nullifier] };
+        const builder = { gas: () => builder, memo: () => builder, obfuscated: () => builder, build: async () => built };
+        return builder;
+      },
+    });
+    let allowPending = true;
+    engine.setPendingNullifierFence(() => () => allowPending);
+    try {
+      // 1) Non-destructive lock() mid-propagate -> confirmed reservation MUST persist & hide note.
+      await store.clearNotes(HOSTILE, walletId, 0);
+      await store.putNotesMap(HOSTILE, walletId, 0, new Map([[nf2, new Uint8Array(632)]]));
+      asSpy.mockImplementation(() => makeUnshield("0xphoenix_pagehide_lock", nf2));
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) {
+          engine.lock();
+        }
+        return answers(input, init);
+      });
+      await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
+      expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_pagehide_lock")).toEqual([nf2Hex]);
+      expect((await store.getSpendableNotesMap(HOSTILE, walletId, 0)).size).toBe(0);
+
+      // 2) Wallet removal (forgetWalletNotes) mid-propagate -> per-wallet epoch bump aborts write
+      //    for the removed wallet without bumping the global epoch or another wallet's epoch.
+      await engine.unlockWithMnemonic(MNEMONIC);
+      await store.clearNotes(HOSTILE, walletId, 0);
+      await store.putNotesMap(HOSTILE, walletId, 0, new Map([[nf2, new Uint8Array(632)]]));
+      const globalBefore = await store.getShieldedEpoch();
+      const otherBefore = await store.getWalletShieldedEpoch("other-wallet-id");
+      asSpy.mockImplementation(() => makeUnshield("0xphoenix_wallet_removed", nf2));
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) {
+          engine.lock();
+          await store.forgetWalletNotes(walletId);
+        }
+        return answers(input, init);
+      });
+      await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
+      expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_wallet_removed")).toEqual([]);
+      expect(await store.getShieldedEpoch()).toBe(globalBefore);
+      expect(await store.getWalletShieldedEpoch("other-wallet-id")).toBe(otherBefore);
+
+      // 3) Host fence flips false (reset / storage clear) mid-propagate -> writes nothing.
+      await engine.unlockWithMnemonic(MNEMONIC);
+      await store.clearNotes(HOSTILE, walletId, 0);
+      await store.putNotesMap(HOSTILE, walletId, 0, new Map([[nf2, new Uint8Array(632)]]));
+      asSpy.mockImplementation(() => makeUnshield("0xphoenix_fence_cleared", nf2));
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) {
+          allowPending = false;
+          engine.lock();
+        }
+        return answers(input, init);
+      });
+      await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
+      expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_fence_cleared")).toEqual([]);
+    } finally {
+      engine.setPendingNullifierFence(null);
+      vi.stubGlobal("fetch", answers);
+    }
   });
 });

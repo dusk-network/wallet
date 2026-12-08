@@ -14,6 +14,7 @@ const STORE_NOTES = "notes";
 const STORE_SPENT = "spent";
 const STORE_PENDING = "pending";
 const RESET_EPOCH_KEY = "__reset_epoch__";
+const walletEpochKey = (walletId) => `__wallet_epoch__::${String(walletId || "")}`;
 
 export class StaleShieldedEpochError extends Error {
   constructor() {
@@ -33,20 +34,40 @@ export async function getShieldedEpoch() {
   });
 }
 
-// Check the durable reset epoch as the first request in a readwrite transaction;
-// aborting on mismatch rolls back all operations queued in the same transaction.
-function checkEpochInTx(tx, expectedEpoch, onStale) {
-  if (!Number.isInteger(expectedEpoch)) return;
-  const req = tx.objectStore(STORE_META).get(RESET_EPOCH_KEY);
-  req.onsuccess = () => {
-    const current = Number(req.result?.epoch ?? 0) || 0;
-    if (current !== expectedEpoch) {
+/** Read the per-wallet durable removal epoch from IndexedDB. */
+export async function getWalletShieldedEpoch(walletId) {
+  const id = String(walletId ?? "").trim();
+  if (!id) return 0;
+  const db = await openDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_META], "readonly");
+    const req = tx.objectStore(STORE_META).get(walletEpochKey(id));
+    req.onsuccess = () => resolve(Number(req.result?.epoch ?? 0) || 0);
+    req.onerror = () => reject(req.error || new Error("Failed to read wallet shielded epoch"));
+  });
+}
+
+// Check the durable reset epoch (and optional per-wallet epoch) as the first
+// request(s) in a readwrite transaction; aborting on mismatch rolls back all
+// operations queued in the same transaction.
+function checkEpochInTx(tx, expectedEpoch, onStale, { walletId = "", expectedWalletEpoch } = {}) {
+  const abortIfStale = (actual, expected) => {
+    if (actual !== expected) {
       onStale();
       try {
         tx.abort();
       } catch {}
     }
   };
+  if (Number.isInteger(expectedEpoch)) {
+    const req = tx.objectStore(STORE_META).get(RESET_EPOCH_KEY);
+    req.onsuccess = () => abortIfStale(Number(req.result?.epoch ?? 0) || 0, expectedEpoch);
+  }
+  const wid = String(walletId ?? "").trim();
+  if (wid && Number.isInteger(expectedWalletEpoch)) {
+    const wreq = tx.objectStore(STORE_META).get(walletEpochKey(wid));
+    wreq.onsuccess = () => abortIfStale(Number(wreq.result?.epoch ?? 0) || 0, expectedWalletEpoch);
+  }
 }
 
 /** @type {Promise<IDBDatabase> | null} */
@@ -545,7 +566,7 @@ export async function getSpentNullifiers(networkKey, walletId, profileIndex = 0)
  * `fence`, when given, is asked right before the write: false keeps nothing
  * (the wallet that sent it was locked or reset meanwhile).
  */
-export async function putPendingNullifiers(networkKey, walletId, profileIndex, nullifiers, txHash, { fence, expectedEpoch } = {}) {
+export async function putPendingNullifiers(networkKey, walletId, profileIndex, nullifiers, txHash, { fence, expectedEpoch, expectedWalletEpoch } = {}) {
   const db = await openDb();
   const ok = ownerKey(networkKey, walletId, profileIndex);
   const hash = String(txHash || "");
@@ -579,14 +600,15 @@ export async function putPendingNullifiers(networkKey, walletId, profileIndex, n
   if (fence && !fence()) return 0;
 
   let staleEpoch = false;
-  const stores = Number.isInteger(expectedEpoch) ? [STORE_PENDING, STORE_META] : [STORE_PENDING];
+  const checkWallet = Boolean(String(walletId || "").trim()) && Number.isInteger(expectedWalletEpoch);
+  const stores = Number.isInteger(expectedEpoch) || checkWallet ? [STORE_PENDING, STORE_META] : [STORE_PENDING];
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(stores, "readwrite");
       tx.oncomplete = () => resolve(true);
       tx.onerror = tx.onabort = () =>
         reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write pending"));
-      checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+      checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
       const store = tx.objectStore(STORE_PENDING);
       for (const r of rows) store.put(r);
     });
@@ -806,6 +828,15 @@ export async function forgetWalletNotes(walletId) {
     const tx = db.transaction([STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING], "readwrite");
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to clear the wallet's shielded cache"));
+    // Bump this wallet's durable epoch atomically with removing its rows so any late
+    // in-flight write for this removed wallet aborts cleanly without disturbing other wallets.
+    const metaStore = tx.objectStore(STORE_META);
+    const wKey = walletEpochKey(id);
+    const epochReq = metaStore.get(wKey);
+    epochReq.onsuccess = () => {
+      const nextEpoch = (Number(epochReq.result?.epoch ?? 0) || 0) + 1;
+      metaStore.put({ ownerKey: wKey, epoch: nextEpoch });
+    };
     for (const name of [STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING]) {
       const req = tx.objectStore(name).openCursor();
       req.onsuccess = () => {
