@@ -461,18 +461,20 @@ const waitingHost = {
   // Handed to the node: kept as a sent one, from when it was made, and looked
   // up by its ID at once; `unclear`, as a send with no clear answer.
   follow: async ({ record, hash, unclear = false, txEpoch }) => {
+    const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+    if (IS_WEB_BUILD && !originSession) return false;
+    const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
     const epoch = txEpoch !== undefined ? txEpoch : await getTxEpoch();
     const params = { kind: TX_KIND.TRANSFER, privacy: record.privacy, to: record.to, amount: record.lux, memo: record.memo };
     const sent = { walletId: record.walletId, origin: "Wallet", nodeUrl: record.nodeUrl, profileIndex: Number(record.profileIndex) || 0, nonce: record.nonce };
     const extras = { toName: typedRecipientName(record.toName) };
     const meta = unclear ? unclearTxMeta(params, sent, extras) : { ...submittedTxMeta(params, sent, extras), submittedAt: Number(record.at) || Date.now() };
-    await putTxMeta(hash, meta, { epoch });
+    const persisted = await putTxMeta(hash, meta, { epoch, fence });
+    if (!persisted) return false;
     if (IS_WEB_BUILD && record.privacy !== "shielded" && record.nonce) {
       seedMoonlightNonces([{ ...meta, hash }]);
     }
-    if (!unclear && (!IS_WEB_BUILD || webSession?.isCurrentOwner())) {
-      const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
-      const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+    if (!unclear && (!IS_WEB_BUILD || webSession?.isCurrentOwner(originSession))) {
       recheckTx(hash, { fence })
         .then(({ event }) => {
           if (!IS_WEB_BUILD || webSession?.isCurrentOwner(originSession)) {
@@ -481,6 +483,7 @@ const waitingHost = {
         })
         .catch(() => {});
     }
+    return true;
   },
   tell: (message) => {
     tellPage(message);

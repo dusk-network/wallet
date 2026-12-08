@@ -45,7 +45,6 @@ vi.mock("../shared/walletEngine.js", () => ({
       "forgetHandedOver",
       "handedOverTx",
       "rebroadcastTx",
-      "sendUnderWay",
       "lastOwnNonce",
       "setHandOverHook",
       "switchWallet",
@@ -78,6 +77,7 @@ vi.mock("../shared/walletEngine.js", () => ({
   getWalletKey: () => (engine.unlocked ? engine.key : ""),
   walletIdOf: async (mnemonic) => `account:${mnemonic}`,
   sendTransaction: (...args) => engine.sendTransaction(...args),
+  sendUnderWay: () => false,
   seedMoonlightNonces: (...args) => engine.seedMoonlightNonces(...args),
   abortShieldedSync: (...args) => engine.abortShieldedSync(...args),
   setPrePropagateFence: (fn) => {
@@ -671,7 +671,12 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const { installFakeDom } = await import("../ui/testing/fakeDom.js");
     const dom = installFakeDom({ pathname: "/wallet/" });
     // Preserve our fake localStorage & navigator.locks while wiring app.js to the real fakeDom window/document.
-    dom.document.body.innerHTML = '<div id="header-actions"></div><div id="app"></div>';
+    dom.document.body.innerHTML = "";
+    const headerHost = dom.document.createElement("div");
+    headerHost.id = "header-actions";
+    const appHost = dom.document.createElement("div");
+    appHost.id = "app";
+    dom.document.body.append(headerHost, appHost);
     vi.stubGlobal("window", dom.window);
     vi.stubGlobal("document", dom.document);
     vi.stubGlobal("localStorage", env.localStorage);
@@ -680,7 +685,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // Load real production app.js (registers production window.addEventListener("pagehide", ...))
     // and real bus.js -> localBus.js.
     const { send } = await import("../wallet/bus.js");
-    await import("../ui/popup/app.js");
+    const { render } = await import("../ui/popup/app.js");
 
     const created = await send({
       type: "DUSK_UI_CREATE_WALLET",
@@ -690,6 +695,10 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(created.ok).toBe(true);
     expect(engine.unlocked).toBe(true);
     expect(engine.prePropagateFence()).toBe(true);
+    await render({ forceRefresh: true });
+    // Verify unlocked header renders profile chip before pagehide.
+    expect(headerHost.querySelector(".account-chip")).not.toBeNull();
+    expect(headerHost.textContent).toMatch(/Profile 1/i);
     const rawBefore = env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION);
 
     // Dispatch pagehide directly on the REAL production listener in app.js and assert SYNCHRONOUSLY (zero await!).
@@ -698,6 +707,88 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(engine.prePropagateFence()).toBe(false);
     expect(engine.abortShieldedSync).toHaveBeenCalled();
     expect(env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION)).toBe(rawBefore);
+    // Header profile chip MUST also be scrubbed synchronously before pagehide returns!
+    expect(headerHost.querySelector(".account-chip")).toBeNull();
+    expect(headerHost.textContent).not.toMatch(/Profile 1/i);
+  });
+
+  it("preserves shared WAITING_SENDS record when ownership is lost before followHandedOver persists TXS", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const created = await localSend({
+      type: "DUSK_UI_CREATE_WALLET",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "Password123!",
+    });
+    const walletId = created.accounts[0];
+    await localSend({ type: "DUSK_UI_LOCK" });
+
+    // Seed a handed-over waiting record owned by this wallet.
+    const sendId = "send-handed-race";
+    env.localStorage.setItem(
+      STORAGE_KEYS.WAITING_SENDS,
+      JSON.stringify({
+        [sendId]: {
+          sendId,
+          walletId,
+          nodeUrl: "https://nodes.dusk.network",
+          profileIndex: 0,
+          account: walletId,
+          privacy: "public",
+          to: "alice.dusk",
+          lux: "1000000000",
+          feeLux: "10000000",
+          memo: "",
+          at: Date.now(),
+          hash: "0xhandedrace",
+          nonce: "11",
+        },
+      })
+    );
+
+    // Pause handedOverState check, hold WALLET_LIFECYCLE_LOCK via a suspended DUSK_UI_SEND_TX,
+    // revoke ownership before putTxMeta acquires the lock, then release: WAITING_SENDS MUST survive!
+    let finishCheck;
+    handedOverStateMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCheck = () => resolve({ state: "in" });
+        })
+    );
+
+    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    await vi.waitFor(() => expect(handedOverStateMock).toHaveBeenCalledTimes(1));
+
+    let finishSend;
+    engine.sendTransaction.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSend = () => resolve({ hash: "0xother", nonce: 12n });
+        })
+    );
+    const sendPromise = localSend({
+      type: "DUSK_UI_SEND_TX",
+      params: { kind: "transfer", privacy: "public", to: "bob.dusk", amount: "1000000000" },
+    });
+    await vi.waitFor(() => expect(engine.sendTransaction).toHaveBeenCalledTimes(1));
+
+    // Resolve handedOverState -> followHandedOver calls waitingHost.follow -> putTxMeta queues on WALLET_LIFECYCLE_LOCK!
+    finishCheck();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Tab B takes over ownership while putTxMeta is queued on WALLET_LIFECYCLE_LOCK.
+    const lease = readWebSessionRecord();
+    env.localStorage.setItem(
+      STORAGE_KEYS.WEB_SESSION,
+      JSON.stringify({ ...lease, epoch: lease.epoch + 1, ownerTabId: "tab-B", sessionId: "sess-B", reason: "unlock" })
+    );
+    finishSend();
+    await sendPromise;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Because putTxMeta failed closed (returned false), WAITING_SENDS MUST still contain send-handed-race!
+    const kept = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS) || "{}");
+    expect(kept[sendId]).toMatchObject({ hash: "0xhandedrace", nonce: "11" });
+    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.TXS) || "{}")["0xhandedrace"]).toBeUndefined();
   });
 
   it("aborts DUSK_UI_RESET_WALLET when pagehide fires DURING checkResetPassword (after first gen check), preserving resetEpoch and vault", async () => {

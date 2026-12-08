@@ -131,14 +131,14 @@ function prune(store, protectedHash = "", limit = 50) {
  * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
  */
 export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFence = true } = {}) {
-  if (!hash) return;
+  if (!hash) return false;
   return withWriteLock(lock, () =>
     mutate(async () => {
-      if (await stale(epoch)) return;
-      if (!writeAllowed(fence, { useDefaultFence })) return;
+      if (await stale(epoch)) return false;
+      if (!writeAllowed(fence, { useDefaultFence })) return false;
       const current = await getAll();
-      if (!writeAllowed(fence, { useDefaultFence })) return;
-      if (isForgotten(current[hash])) return;
+      if (!writeAllowed(fence, { useDefaultFence })) return false;
+      if (isForgotten(current[hash])) return true;
       const next = { ...meta, ...current[hash] };
       const terminal = next.status === "executed" || next.status === "failed";
       const shielded = next.privacy === "shielded" ||
@@ -149,6 +149,7 @@ export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFenc
       }
       current[hash] = next;
       await setAll(prune(current, hash));
+      return true;
     })
   );
 }

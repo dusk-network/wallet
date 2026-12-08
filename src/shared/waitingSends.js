@@ -727,7 +727,7 @@ async function follow(host, { now = false } = {}) {
             break;
           }
           // Its record goes once it's followed by its ID, never before.
-          const followed = !hash || (typeof host.follow === "function" && (await host.follow({ record: item.record, hash, unclear: true }).then(() => true, () => false)));
+          const followed = !hash || (typeof host.follow === "function" && (await host.follow({ record: item.record, hash, unclear: true }).then((ok) => ok !== false, () => false)));
           if (followed) await settle(item, "followed");
           else await keepHandedOver(item, hash);
           item.reject(maybeSent(failure, hash));
@@ -1156,7 +1156,8 @@ export async function followHandedOver(host, { every = 0, txEpoch } = {}) {
         // Still being handed over: neither said not sent nor followed, till it's done.
         if (typeof host.underWay === "function" && (await Promise.resolve().then(() => host.underWay(record.sendId)).catch(() => false))) continue;
         if (!checkedOnNode(record) || !record.account || !record.nonce || typeof host.check !== "function") {
-          await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch });
+          const followed = await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch });
+          if (followed === false) break;
           await forget(record.sendId);
           continue;
         }
@@ -1164,7 +1165,8 @@ export async function followHandedOver(host, { every = 0, txEpoch } = {}) {
         if (active(record.sendId)) continue;
         if (typeof host.canRecover === "function" && !host.canRecover()) break;
         if (state === "in") {
-          await host.follow({ record, hash: record.hash, txEpoch: epoch });
+          const followed = await host.follow({ record, hash: record.hash, txEpoch: epoch });
+          if (followed === false) break;
           await forget(record.sendId);
         } else if (state === "absent") {
           await host.release?.(record.sendId).catch(() => {});

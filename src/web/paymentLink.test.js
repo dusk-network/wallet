@@ -135,13 +135,15 @@ describe("web/paymentLink", () => {
     expect(dupTo?.to).toBe("");
     expect(dupTo?.refusedProblem).toMatch(/twice/i);
 
-    // Conflicting route with ?link=
-    const conflicting = parseWebPaymentLink(
-      `http://127.0.0.1:4173/wallet/settings?link=${encodeURIComponent(`dusk:public-${VALID_NAME}`)}`,
-      "/wallet/"
-    );
-    expect(conflicting?.to).toBe("");
-    expect(conflicting?.refusedProblem).toBe(LINK_UNREADABLE);
+    // Conflicting routes with ?link= (including /dashboard so acceptance matches reload support)
+    for (const badPath of ["settings", "dashboard"]) {
+      const conflicting = parseWebPaymentLink(
+        `http://127.0.0.1:4173/wallet/${badPath}?link=${encodeURIComponent(`dusk:public-${VALID_NAME}`)}`,
+        "/wallet/"
+      );
+      expect(conflicting?.to).toBe("");
+      expect(conflicting?.refusedProblem).toBe(LINK_UNREADABLE);
+    }
   });
 
   it("strips all payment parameters case-insensitively while preserving unrelated query and hash", () => {

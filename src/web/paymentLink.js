@@ -89,7 +89,7 @@ export function parseWebPaymentLink(href, base = "/") {
     ? url.pathname.slice(normBase.length).replace(/\/+$/, "")
     : "";
   const isSendPath = relPath === "dashboard/send";
-  const isRootOrSend = relPath === "" || relPath === "dashboard" || isSendPath;
+  const isRootOrSend = relPath === "" || isSendPath;
 
   // Mixed wrapped + direct fields (could carry two different recipients/amounts): refuse.
   if (linkValues.length > 0 && directCount > 0) {

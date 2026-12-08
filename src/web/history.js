@@ -315,6 +315,7 @@ export function installWebHistory({
       screen.hasVault &&
       screen.overlayCount === 0 &&
       !screen.menuOpen &&
+      !screen.subScreen &&
       isWebPublicRoute(screen.route) &&
       !(screen.route === "contacts" && screen.contactsMode === "pick");
 
@@ -627,8 +628,7 @@ export function installWebHistory({
         );
         handlingPop = true;
         try {
-          if (screen.hasVault && screen.isUnlocked) onNavigate(safeRoute);
-          else if (safeRoute === "options") onNavigate("options");
+          if (screen.hasVault || safeRoute === "options") onNavigate(safeRoute);
         } finally {
           handlingPop = false;
           const settled = getScreen();
@@ -661,9 +661,14 @@ export function installWebHistory({
       return;
     }
 
-    // Going back from an ephemeral flow to its public parent (e.g. Change password -> Settings,
-    // Import -> Welcome, Review -> Send): let the screen's own Back handler clean up form state.
-    if (goingBack && prevEntry.flowId) {
+    // Going back ONE step from an ephemeral flow directly to its own parent (e.g.
+    // Change password -> Settings, Import -> Welcome, Review -> Send, Native staking -> Stake):
+    // let the screen's own Back handler clean up form state. Multi-entry browser Back jumps
+    // (e.g. Dashboard <- Send <- Review jumping straight to Dashboard) fall through to
+    // onNavigate(destRoute) so the UI always lands on the actual target route.
+    const stepsBack = prevIndex - nextIndex;
+    const targetRouteRaw = target ? target.route : "home";
+    if (goingBack && prevEntry.flowId && stepsBack === 1 && targetRouteRaw === prevEntry.route) {
       const step = backStep();
       if (step) {
         steppingBack = true;
@@ -683,12 +688,13 @@ export function installWebHistory({
     }
 
     // Top-level bookmarkable route traversal (Back OR Forward!).
+    // Locked wallets with a vault still update the intended post-unlock route (the renderer
+    // keeps showing the locked view until unlock) so Back while locked stays aligned with URL.
     const destRoute = target && isWebPublicRoute(target.route) ? target.route : "home";
     if (destRoute !== screen.route) {
       handlingPop = true;
       try {
-        // Unlocked tabs navigate freely; locked tabs only navigate between locked view and Settings.
-        if ((screen.hasVault && screen.isUnlocked) || destRoute === "options" || screen.route === "options") {
+        if (screen.hasVault || destRoute === "options" || screen.route === "options") {
           onNavigate(destRoute);
         }
       } finally {

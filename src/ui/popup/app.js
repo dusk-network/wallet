@@ -210,6 +210,13 @@ function applyLockedOverviewPatch({ reason = "", fromOtherTab = false } = {}) {
         vaultRevision: prev?.vaultRevision,
         resetEpoch: prev?.resetEpoch,
       };
+      // Redraw #header-actions synchronously from the scrubbed locked overview so the
+      // profile chip never lingers in a pagehide/bfcache snapshot before async render runs.
+      try {
+        renderHeader(headerOf(state.overview));
+      } catch {
+        // ignore if called before header initializes
+      }
       if (wasUnlockedBefore && fromOtherTab) {
         if (reason === "reset") {
           state.draft = null;
@@ -1708,7 +1715,14 @@ function backStep() {
 const appBack = isTauriRuntime() && isPhone();
 if (appBack) listenForBack(() => (backStep() ?? moveAppToBack)());
 const screenKeyNow = () =>
-  [state.route, app?.querySelector(".subnav-title")?.textContent ?? "", overlays().length, netMenu?.isOpen, acctMenu?.isOpen].join("|");
+  [
+    state.route,
+    state.route === "stake" ? state.staking?.screen ?? "" : state.route === "contacts" ? state.addressBook?.view ?? "" : "",
+    app?.querySelector(".subnav-title")?.textContent ?? "",
+    overlays().length,
+    netMenu?.isOpen,
+    acctMenu?.isOpen,
+  ].join("|");
 const screenAsksNow = () => !overlays().length && !netMenu.isOpen && !acctMenu.isOpen && Boolean(app?.querySelector(".subnav-back[data-back-asks]"));
 const systemBack = appBack
   ? { sync() {}, stepIn() {} }
@@ -1724,6 +1738,10 @@ const systemBack = appBack
           txDetailFrom: state.txDetailFrom,
           sentDoneRoute: state.sent?.doneRoute ?? null,
           contactsMode: state.addressBook?.mode ?? null,
+          subScreen: Boolean(
+            (state.route === "stake" && state.staking?.screen && state.staking.screen !== "overview") ||
+            (state.route === "contacts" && state.addressBook?.view && state.addressBook.view !== "list")
+          ),
           overlayCount: overlays().length,
           menuOpen: Boolean(netMenu?.isOpen || acctMenu?.isOpen),
           screenKey: screenKeyNow(),
@@ -1735,6 +1753,10 @@ const systemBack = appBack
           acctMenu.close();
           state.route = route;
           if (route === "stake" && state.staking) state.staking.screen = "overview";
+          if (route === "contacts" && state.addressBook) {
+            state.addressBook.mode = "manage";
+            state.addressBook.view = "list";
+          }
           if (route === "activity") state.activityFilter = "all";
           if (route !== "home") state.highlightTx = null;
           state.needsRefresh = true;

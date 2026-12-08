@@ -728,4 +728,106 @@ describe("web/history", () => {
 
     ctrl.destroy();
   });
+
+  it("tracks same-route sub-screens (e.g. Stake -> Native staking), handles multi-entry Back jumps from Review to Dashboard, and updates target route on Back while locked", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const screen = {
+      route: "home",
+      subScreen: false,
+      subName: "",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.subName}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => {
+        if (screen.subScreen) {
+          return () => {
+            screen.subScreen = false;
+            screen.subName = "";
+            ctrl.sync();
+          };
+        }
+        if (screen.route === "confirm") {
+          return () => {
+            screen.route = "send";
+            ctrl.sync();
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        screen.route = next;
+        screen.subScreen = false;
+        screen.subName = "";
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    // 1. Same-route sub-screen: Dashboard(0) -> Stake(1) -> Native staking(2) -> Back goes to Stake(1) (NOT Dashboard)!
+    ctrl.sync();
+    harness.click(() => {
+      screen.route = "stake";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+    harness.click(() => {
+      screen.subScreen = true;
+      screen.subName = "native";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    expect(harness.win.history.state.flowId).toBeTruthy();
+
+    harness.back();
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("stake");
+    expect(screen.subScreen).toBe(false);
+
+    // 2. Multi-entry browser history jump: Dashboard(0) <- Send(1) <- Review(2), jump -2 directly to Dashboard(0)!
+    harness.back();
+    expect(screen.route).toBe("home");
+    harness.click(() => {
+      screen.route = "send";
+      ctrl.sync();
+    });
+    harness.click(() => {
+      screen.route = "confirm";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    harness.win.history.go(-2);
+    expect(harness.cursor).toBe(0);
+    expect(screen.route).toBe("home");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    // 3. Browser Back while locked: Activity(1) -> Send(2) -> lock -> Back -> URL & intended screen.route both become Activity!
+    harness.click(() => {
+      screen.route = "activity";
+      ctrl.sync();
+    });
+    harness.click(() => {
+      screen.route = "send";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    screen.isUnlocked = false;
+    screen.context = { id: 2 };
+    ctrl.sync();
+    harness.back();
+    expect(harness.cursor).toBe(1);
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/transactions");
+    expect(screen.route).toBe("activity");
+
+    ctrl.destroy();
+  });
 });
