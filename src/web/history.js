@@ -396,12 +396,32 @@ export function installWebHistory({
       return;
     }
 
-    // Locked screen: keep URL and stamp state cleanly.
+    // Locked screen: preserve URL on passive lock/refresh, but update URL/history when
+    // leaving locked Settings/Restore/Reset (e.g. in-app Back from locked Settings).
     if (isLockedView(screen)) {
+      const leavingLockedPublic = lastRoute === "options" || lastRoute === "wallet_reset" || lastRoute === "restore";
+      const parent = publicParentRouteOf(screen.route, screen);
+      if (leavingLockedPublic && currentEntry.depth > 0) {
+        evictAllFlows();
+        pendingGuardBounce = null;
+        const needFollowUp = (flowBaseRoute || currentEntry.route) !== parent;
+        if (goTo(-currentEntry.depth, { needSync: needFollowUp, preservePressing: needFollowUp && pressing() })) {
+          noteSettled({ ...screen, route: "locked" });
+          return;
+        }
+      }
       evictAllFlows();
       pendingGuardBounce = null;
-      const parent = publicParentRouteOf(screen.route, screen);
-      if (!readWebState(history.state) || currentEntry.flowId !== null || currentEntry.guard) {
+      const needsInit = !readWebState(history.state) || currentEntry.route === "";
+      if (needsInit) {
+        commitReplace({ index: currentEntry.index, route: parent, flowId: null, depth: 0, guard: false }, buildUrl(parent, { keepCurrentUrl: true }));
+      } else if ((leavingLockedPublic || pressing()) && isWebPublicRoute(parent) && currentEntry.route !== parent) {
+        if (pressing()) {
+          commitPush({ index: currentEntry.index + 1, route: parent, flowId: null, depth: 0, guard: false }, buildUrl(parent));
+        } else {
+          commitReplace({ index: currentEntry.index, route: parent, flowId: null, depth: 0, guard: false }, buildUrl(parent));
+        }
+      } else if (currentEntry.flowId !== null || currentEntry.guard) {
         commitReplace({ index: currentEntry.index, route: parent, flowId: null, depth: 0, guard: false }, buildUrl(parent, { keepCurrentUrl: true }));
       }
       noteSettled({ ...screen, route: "locked" });
@@ -561,6 +581,14 @@ export function installWebHistory({
     const goingBack = delta < 0;
     afterPop = true;
     lastInteractionAt = 0;
+
+    // Block Forward traversals while an unpushed modal / pending discard dialog is open,
+    // preserving the recorded pendingGuardBounce destination until Stay or Leave is chosen.
+    if (delta > 0 && screen.overlayCount > 0 && (pendingGuardBounce || (prev.depth === 0 && !prev.flowId))) {
+      currentEntry = nextEntry;
+      goTo(-delta);
+      return;
+    }
 
     // Bidirectional discard guard (`asks()` on Back/Forward) and unpushed overlay/menu on Back.
     if ((delta !== 0 && asks()) || (goingBack && prev.depth === 0 && !prev.flowId && (screen.overlayCount > 0 || screen.menuOpen))) {

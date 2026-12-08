@@ -740,4 +740,75 @@ describe("web/history", () => {
     expect([n.screen.route, n.h.cursor]).toEqual(["home", 0]);
     n.ctrl.destroy();
   });
+
+  it("updates URL and history.state on in-app Back from locked Settings, and blocks Forward while discard confirmation is open", () => {
+    // 1) Locked Settings -> in-app Back to Home (or optionsFrom) updates URL & history.state.route.
+    const locked = makeEnv({
+      url: "https://apps.dusk.network/wallet/dashboard",
+      route: "home",
+      screen: { isUnlocked: false },
+    });
+    locked.ctrl.sync();
+    expect([locked.h.win.location.pathname, locked.h.win.history.state.route]).toEqual(["/wallet/dashboard", "home"]);
+
+    locked.go("options");
+    expect([locked.h.win.location.pathname, locked.h.win.history.state.route]).toEqual(["/wallet/settings", "options"]);
+
+    // In-app Back from locked Settings returns to locked Home -> URL & state MUST move off /settings!
+    locked.go("home");
+    expect([locked.h.win.location.pathname, locked.h.win.history.state.route]).toEqual(["/wallet/dashboard", "home"]);
+
+    // Locked depth-1 Restore -> in-app Back unwinds back to the base entry cleanly.
+    const idxBeforeRestore = locked.h.cursor;
+    locked.go("restore");
+    expect(locked.h.cursor).toBe(idxBeforeRestore + 1);
+    locked.go("home");
+    expect([locked.h.cursor, locked.h.win.location.pathname, locked.h.win.history.state.route]).toEqual([idxBeforeRestore, "/wallet/dashboard", "home"]);
+    locked.ctrl.destroy();
+
+    // Passive lock (e.g. other-tab lock on Receive -> tx detail at depth 1) MUST preserve
+    // both pathname and browser cursor without unwinding!
+    const passive = makeEnv({
+      url: "https://apps.dusk.network/wallet/dashboard/receive",
+      route: "receive",
+      asyncPopstate: true,
+    });
+    passive.ctrl.sync();
+    passive.go("tx");
+    expect([passive.h.cursor, passive.h.win.location.pathname]).toEqual([1, "/wallet/dashboard"]);
+    passive.screen.isUnlocked = false;
+    passive.screen.context = { id: 2 };
+    passive.ctrl.sync();
+    passive.h.flushPopstate();
+    expect([passive.h.cursor, passive.h.win.location.pathname, passive.h.win.history.state.flowId]).toEqual([1, "/wallet/dashboard", null]);
+    passive.ctrl.destroy();
+
+    // 2) Home(0) -> Send(1) -> Settings(2) -> Back to Send(1) -> edit -> Back opens confirm dialog ->
+    //    pressing Forward before answering MUST bounce back to Send(1) without navigating to Settings,
+    //    and confirming Leave STILL resumes Home(0) cleanly!
+    let dirty = false;
+    const fwd = makeEnv({
+      backStep: (s) => (s.route === "send" && dirty ? () => { s.overlayCount = 1; } : null),
+      asks: (s) => s.route === "send" && dirty && s.overlayCount === 0,
+    });
+    fwd.ctrl.sync();
+    fwd.go("send");
+    fwd.go("options");
+    fwd.h.back();
+    expect([fwd.h.cursor, fwd.screen.route]).toEqual([1, "send"]);
+
+    dirty = true;
+    fwd.h.back();
+    expect([fwd.h.cursor, fwd.screen.route, fwd.screen.overlayCount]).toEqual([1, "send", 1]);
+
+    // Forward while discard dialog is open MUST NOT navigate to Settings or dismiss/bypass the dialog!
+    fwd.h.forward();
+    expect([fwd.h.cursor, fwd.screen.route, fwd.screen.overlayCount]).toEqual([1, "send", 1]);
+    expect(fwd.navigated).not.toContain("options");
+
+    // Clicking Leave still resumes the original Back destination (Home at index 0).
+    fwd.h.click(() => { dirty = false; fwd.screen.overlayCount = 0; fwd.screen.route = "home"; fwd.ctrl.sync(); });
+    expect([fwd.h.cursor, fwd.screen.route]).toEqual([0, "home"]);
+    fwd.ctrl.destroy();
+  });
 });
