@@ -75,6 +75,10 @@ const moonlightNonces = new Map();
 // which waitingSends.js follows), by their nonce's key: their nonce stays
 // taken only while the node may have them (settleUncertainNonce).
 const uncertainNonces = new Map();
+// Highest Moonlight nonce pinned for this unlocked session (confirmed accepted
+// by or observed on the node, or held by a hashless record that cannot be
+// queried), by nonce key: never downgraded back to uncertain by a reseed.
+const pinnedNonces = new Map();
 // Those same transactions as they were signed, by their ID, for the wallet to
 // keep with their record (handedOverTx): one the node turns out never to have
 // had is sent again as it is from there (rebroadcastTx). Gone with a lock; the
@@ -127,11 +131,13 @@ const heldWalletIds = new Map();
 // the end, after the node URL.
 function forgetNonces(walletId) {
   if (!walletId) return;
-  for (const key of [...moonlightNonces.keys()]) {
-    if (key.split("|").at(-2) === walletId) moonlightNonces.delete(key);
+  for (const map of [moonlightNonces, uncertainNonces, pinnedNonces]) {
+    for (const key of [...map.keys()]) {
+      if (key.split("|").at(-2) === walletId) map.delete(key);
+    }
   }
-  for (const key of [...uncertainNonces.keys()]) {
-    if (key.split("|").at(-2) === walletId) uncertainNonces.delete(key);
+  for (const [id, kept] of [...unclearSends.entries()]) {
+    if (kept.walletId === walletId) unclearSends.delete(id);
   }
 }
 
@@ -664,8 +670,30 @@ function withPhoenixSpendMutex(profileIndex, fn) {
   return withProfileLock(phoenixSpendLocks, profileIndex, fn);
 }
 
-function recordUncertainNonce(key, { nonce, hash, nodeUrl, floor }) {
+function highestHeldNonce(key) {
+  let max = pinnedNonces.get(key) ?? null;
+  for (const kept of unclearSends.values()) {
+    if (kept.nonceKey === key && (max == null || kept.nonce > max)) max = kept.nonce;
+  }
+  const bucket = uncertainNonces.get(key);
+  if (bucket) {
+    for (const n of bucket.keys()) {
+      if (max == null || n > max) max = n;
+    }
+  }
+  return max;
+}
+
+function syncMoonlightNonce(key) {
+  const next = highestHeldNonce(key);
+  if (next == null) moonlightNonces.delete(key);
+  else moonlightNonces.set(key, next);
+}
+
+function recordUncertainNonce(key, { nonce, hash, nodeUrl }) {
   if (!hash) return;
+  const pinned = pinnedNonces.get(key);
+  if (pinned != null && nonce <= pinned) return;
   let bucket = uncertainNonces.get(key);
   if (!bucket) {
     bucket = new Map();
@@ -673,23 +701,30 @@ function recordUncertainNonce(key, { nonce, hash, nodeUrl, floor }) {
   }
   let entry = bucket.get(nonce);
   if (!entry) {
-    entry = { nonce, hashes: new Map(), floor };
+    entry = { nonce, hashes: new Map() };
     bucket.set(nonce, entry);
   }
   if (!entry.hashes.has(hash)) {
     entry.hashes.set(hash, nodeUrl);
   }
+  // Fold in any active sendId unclear handoff at the same nonce so settlement
+  // checks its hash too and can never release the nonce while it is live.
+  for (const kept of unclearSends.values()) {
+    if (kept.nonceKey === key && kept.nonce === nonce && kept.hash && !entry.hashes.has(kept.hash)) {
+      entry.hashes.set(kept.hash, kept.nodeUrl || nodeUrl);
+    }
+  }
 }
 
-function clearUncertainNoncesUpTo(key, confirmedNonce) {
+function pinNonceUpTo(key, nonce) {
+  const prevPinned = pinnedNonces.get(key);
+  if (prevPinned == null || nonce > prevPinned) {
+    pinnedNonces.set(key, nonce);
+  }
   const bucket = uncertainNonces.get(key);
   if (!bucket) return;
-  for (const [nonce, entry] of bucket) {
-    if (nonce <= confirmedNonce) {
-      bucket.delete(nonce);
-    } else if (entry.floor == null || entry.floor < confirmedNonce) {
-      entry.floor = confirmedNonce;
-    }
+  for (const n of [...bucket.keys()]) {
+    if (n <= nonce) bucket.delete(n);
   }
   if (!bucket.size) uncertainNonces.delete(key);
 }
@@ -698,10 +733,12 @@ function clearUncertainNoncesUpTo(key, confirmedNonce) {
 // persisted storage across a tab restart/handoff), looked up on its node before
 // the next transaction of the profile is made: if ANY candidate hash at that
 // nonce is in the node's chain or mempool, it stays taken; only when ALL
-// candidate hashes at that nonce are proven absent and the account's nonce is
-// not up to it, it's freed and we step down to the next lower uncertain nonce
-// (or pre-seed floor); where the node can't be asked, it stays taken.
+// candidate hashes at that nonce are proven absent in one uninterrupted pass
+// and the account's nonce is not up to it, it's freed and we recompute the
+// high-water mark from remaining live nonces (pinned, unclearSends, and lower
+// uncertain entries); where the node can't be asked, entry.hashes stays intact.
 async function settleUncertainNonce(key, account) {
+  const absentHashes = new Set();
   for (;;) {
     const bucket = uncertainNonces.get(key);
     if (!bucket || !bucket.size) return;
@@ -714,9 +751,11 @@ async function settleUncertainNonce(key, account) {
     if (!entry || !entry.hashes.size) {
       if (entry) bucket.delete(current);
       if (!bucket.size) uncertainNonces.delete(key);
+      syncMoonlightNonce(key);
       return;
     }
-    for (const [hash, nodeUrl] of [...entry.hashes.entries()]) {
+    const pending = [...entry.hashes.entries()].filter(([h]) => !absentHashes.has(h));
+    for (const [hash, nodeUrl] of pending) {
       const { state: where } = await handedOverState(
         nodeUrl,
         { hash, account, nonce: entry.nonce.toString() },
@@ -727,25 +766,24 @@ async function settleUncertainNonce(key, account) {
       if (!liveBucket || liveEntry !== entry) return;
       if (where === "unknown") return;
       if (where !== "absent") {
-        clearUncertainNoncesUpTo(key, current);
+        pinNonceUpTo(key, current);
+        syncMoonlightNonce(key);
         return;
       }
-      liveEntry.hashes.delete(hash);
+      absentHashes.add(hash);
     }
     const liveBucket = uncertainNonces.get(key);
     const liveEntry = liveBucket?.get(current);
     if (!liveBucket || liveEntry !== entry) return;
-    if (liveEntry.hashes.size > 0) continue;
+    if ([...liveEntry.hashes.keys()].some((h) => !absentHashes.has(h))) continue;
     liveBucket.delete(current);
     if (!liveBucket.size) uncertainNonces.delete(key);
-    if (moonlightNonces.get(key) === entry.nonce) {
-      let next = entry.floor ?? null;
-      for (const n of liveBucket.keys()) {
-        if (n < entry.nonce && (next == null || n > next)) next = n;
+    for (const [sendId, kept] of [...unclearSends.entries()]) {
+      if (kept.nonceKey === key && kept.nonce === entry.nonce && kept.hash && absentHashes.has(kept.hash)) {
+        unclearSends.delete(sendId);
       }
-      if (next == null) moonlightNonces.delete(key);
-      else moonlightNonces.set(key, next);
     }
+    syncMoonlightNonce(key);
   }
 }
 
@@ -767,23 +805,24 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
     // next transaction comes after it, never with its nonce. One nothing else
     // looks after is looked up on the node before then (settleUncertainNonce).
     if (error?.data?.sent === "unknown") {
-      moonlightNonces.set(key, nonce > (moonlightNonces.get(key) ?? 0n) ? nonce : moonlightNonces.get(key));
       if (!sendId && error.data.hash) {
         recordUncertainNonce(key, {
           nonce,
           hash: String(error.data.hash),
           nodeUrl: String(engineConfig.nodeUrl ?? ""),
-          floor: nonce - 1n,
         });
         keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0 });
+      } else if (!sendId || !unclearSends.has(sendId)) {
+        pinNonceUpTo(key, nonce);
       }
+      syncMoonlightNonce(key);
     }
     throw error;
   }
   // ponytail: session-local nonce memory; add a durable submission journal for restart recovery.
   const confirmed = BigInt(result?.nonce ?? nonce);
-  moonlightNonces.set(key, confirmed);
-  clearUncertainNoncesUpTo(key, confirmed);
+  pinNonceUpTo(key, confirmed);
+  syncMoonlightNonce(key);
   return result;
 }
 
@@ -852,7 +891,7 @@ export function abortShieldedSync() {
  */
 export function seedMoonlightNonces(records) {
   if (!Array.isArray(records)) return;
-  const initialPrev = new Map();
+  const touchedKeys = new Set();
   for (const tx of records) {
     if (!tx || tx.privacy === "shielded") continue;
     const status = String(tx.status ?? "").toLowerCase();
@@ -872,18 +911,16 @@ export function seedMoonlightNonces(records) {
     const wid = String(tx.walletId || "").trim();
     if (!netKey || !wid) continue;
     const key = `${netKey}|${wid}|${Number(tx.profileIndex) || 0}`;
-    if (!initialPrev.has(key)) initialPrev.set(key, moonlightNonces.get(key) ?? null);
     const n = BigInt(rawNonce);
-    const prev = moonlightNonces.get(key);
-    if (prev == null || n > prev) {
-      moonlightNonces.set(key, n);
+    touchedKeys.add(key);
+    if (tx.hash) {
+      recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl });
+    } else {
+      pinNonceUpTo(key, n);
     }
-    const basePrev = initialPrev.get(key);
-    const sameUnclear = basePrev === n && status === "unknown";
-    if (tx.hash && (basePrev == null || n > basePrev || sameUnclear || uncertainNonces.get(key)?.has(n))) {
-      const floor = sameUnclear ? n - 1n : basePrev;
-      recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl, floor });
-    }
+  }
+  for (const key of touchedKeys) {
+    syncMoonlightNonce(key);
   }
 }
 
@@ -1046,6 +1083,7 @@ export function lock() {
   clearWalletState();
   moonlightNonces.clear();
   uncertainNonces.clear();
+  pinnedNonces.clear();
   handedOverTxs.clear();
   unclearSends.clear();
   heldWalletIds.clear();
@@ -2009,15 +2047,11 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   // nonce of its own, and made the next one at its nonce).
   const key = `${getNetworkKey()}|${wallet}|${Number(profileIndex) || 0}`;
   const its = BigInt(String(nonce));
-  const taken = () => {
-    const previous = moonlightNonces.get(key);
-    if (previous == null || previous < its) moonlightNonces.set(key, its);
-  };
   const { state: where } = await handedOverState(on, { hash: id, account, nonce, at });
   stillHere();
   if (where === "in") {
-    taken();
-    clearUncertainNoncesUpTo(key, its);
+    pinNonceUpTo(key, its);
+    syncMoonlightNonce(key);
     return { hash: id, nonce: String(nonce) };
   }
   if (where === "replaced") {
@@ -2041,13 +2075,13 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
     // Handed over with no clear answer, it may be in the node's mempool: its
     // nonce taken, and looked up on the node before the next transaction of
     // the profile is made, as a send's is (settleUncertainNonce).
-    taken();
-    recordUncertainNonce(key, { nonce: its, hash: id, nodeUrl: on, floor: its - 1n });
+    recordUncertainNonce(key, { nonce: its, hash: id, nodeUrl: on });
+    syncMoonlightNonce(key);
     throw markSent(error, { sent: "unknown", hash: id });
   }
   // The node has it now: its nonce is taken, whatever was uncertain of it.
-  taken();
-  clearUncertainNoncesUpTo(key, its);
+  pinNonceUpTo(key, its);
+  syncMoonlightNonce(key);
   handedOverTxs.delete(id);
   return { hash: id, nonce: String(nonce) };
 }
@@ -2055,7 +2089,16 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
 function keepUnclear(sendId, built, nonceKey) {
   unclearSends.delete(sendId);
   unclearSends.set(sendId, { buffer: built.buffer, hash: String(built.hash ?? ""), nonce: BigInt(built.nonce), nonceKey, walletId: getWalletId(), nodeUrl: String(engineConfig.nodeUrl ?? "") });
-  while (unclearSends.size > UNCLEAR_SENDS_KEPT) unclearSends.delete(unclearSends.keys().next().value);
+  while (unclearSends.size > UNCLEAR_SENDS_KEPT) {
+    const oldestKey = unclearSends.keys().next().value;
+    const evicted = unclearSends.get(oldestKey);
+    unclearSends.delete(oldestKey);
+    if (evicted?.hash) {
+      recordUncertainNonce(evicted.nonceKey, { nonce: evicted.nonce, hash: evicted.hash, nodeUrl: evicted.nodeUrl });
+    } else if (evicted) {
+      pinNonceUpTo(evicted.nonceKey, evicted.nonce);
+    }
+  }
 }
 
 /**
@@ -2092,9 +2135,8 @@ export async function resendSend({ sendId } = {}) {
     throw markSent(error, error?.data?.sent === false ? { sent: false } : { sent: "unknown", hash: kept.hash });
   }
   unclearSends.delete(id);
-  const previous = moonlightNonces.get(kept.nonceKey);
-  if (previous == null || previous < kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce);
-  clearUncertainNoncesUpTo(kept.nonceKey, kept.nonce);
+  pinNonceUpTo(kept.nonceKey, kept.nonce);
+  syncMoonlightNonce(kept.nonceKey);
   return { hash: kept.hash, nonce: kept.nonce };
 }
 
@@ -2111,7 +2153,16 @@ export function forgetHandedOver({ sendId } = {}) {
   const kept = unclearSends.get(id);
   if (!kept) return { forgotten: false };
   unclearSends.delete(id);
-  if (moonlightNonces.get(kept.nonceKey) === kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce - 1n);
+  const bucket = uncertainNonces.get(kept.nonceKey);
+  const entry = bucket?.get(kept.nonce);
+  if (entry && kept.hash) {
+    entry.hashes.delete(kept.hash);
+    if (!entry.hashes.size) {
+      bucket.delete(kept.nonce);
+      if (!bucket.size) uncertainNonces.delete(kept.nonceKey);
+    }
+  }
+  syncMoonlightNonce(kept.nonceKey);
   return { forgotten: true };
 }
 
