@@ -882,6 +882,117 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     ]);
     const sentAfterSendIdHandoff = await engine.sendTransaction(KINDS["a public transfer"]());
     expect(String(sentAfterSendIdHandoff.nonce)).toBe("1");
+
+    // Multiple candidate hashes at the same nonce (e.g. TXS holds evicted `0xold_same_nonce`
+    // while WAITING_SENDS holds live replacement `0xnew_same_nonce`): settlement MUST check
+    // every candidate hash and keep nonce 1 taken if ANY candidate is live in the mempool!
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTxs: [{ id: "0xnew_same_nonce" }] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+    engine.seedMoonlightNonces([
+      { hash: "0xold_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
+      { hash: "0xnew_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+    ]);
+    const sentWithLiveReplacement = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentWithLiveReplacement.nonce)).toBe("2");
+
+    // When ALL candidate hashes at nonce 1 are proven absent, nonce 1 is released cleanly.
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+    engine.seedMoonlightNonces([
+      { hash: "0xold_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
+      { hash: "0xnew_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+    ]);
+    const sentWhenAllAbsent = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentWhenAllAbsent.nonce)).toBe("1");
+
+    // Successful rebroadcast of hash A when sibling hash B also shares nonce 1 MUST clear
+    // uncertainty for the entire nonce so absent B cannot later free nonce 1 while A is pending.
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+    node.drops = /\/propagate$/;
+    const callA = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
+    node.drops = null;
+    const keptA = engine.handedOverTx({ hash: callA.data.hash });
+    expect(keptA?.nonce).toBe("1");
+    // Seed both hash A and absent sibling hash B at nonce 1, then successfully rebroadcast A.
+    engine.seedMoonlightNonces([
+      { hash: callA.data.hash, nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+      { hash: "0xsibling_absent_b", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
+    ]);
+    await expect(engine.rebroadcastTx({ ...keptA, hash: callA.data.hash, nodeUrl: HOSTILE })).resolves.toEqual({
+      hash: callA.data.hash,
+      nonce: "1",
+    });
+    // Even though GraphQL reports 0xsibling_absent_b absent and account nonce is still 0,
+    // nonce 1 is confirmed taken by rebroadcast A, so the next send MUST use nonce 2!
+    const sentAfterRebroadcast = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentAfterRebroadcast.nonce)).toBe("2");
+
+    // Rebroadcasting nonce 1 while a higher uncertain nonce 2 (seeded with floor: null) survives:
+    // clearing through confirmed nonce 1 MUST raise nonce 2's floor to 1 so when nonce 2 settles
+    // absent, the next send uses nonce 2 rather than reusing confirmed nonce 1!
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    node.drops = /\/propagate$/;
+    const call1 = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
+    node.drops = null;
+    const kept1 = engine.handedOverTx({ hash: call1.data.hash });
+    // Re-lock/unlock into empty cache, seed BOTH nonce 1 and absent nonce 2 together (floor: null),
+    // then successfully rebroadcast nonce 1.
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    engine.seedMoonlightNonces([
+      { hash: call1.data.hash, nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
+      { hash: "0xhigher_absent_2", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "2" },
+    ]);
+    await expect(engine.rebroadcastTx({ ...kept1, hash: call1.data.hash, nodeUrl: HOSTILE })).resolves.toEqual({
+      hash: call1.data.hash,
+      nonce: "1",
+    });
+    const sentAfterHigherAbsent = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sentAfterHigherAbsent.nonce)).toBe("2");
   });
 
   it("does not permanently freeze Phoenix notes on ambiguous propagate errors, reserves on success, and fences against reset epoch", async () => {

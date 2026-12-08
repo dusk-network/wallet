@@ -664,39 +664,43 @@ function withPhoenixSpendMutex(profileIndex, fn) {
   return withProfileLock(phoenixSpendLocks, profileIndex, fn);
 }
 
-function recordUncertainNonce(key, entry) {
+function recordUncertainNonce(key, { nonce, hash, nodeUrl, floor }) {
+  if (!hash) return;
   let bucket = uncertainNonces.get(key);
   if (!bucket) {
     bucket = new Map();
     uncertainNonces.set(key, bucket);
   }
-  bucket.set(entry.nonce, entry);
-}
-
-function clearUncertainNonceHash(key, hash) {
-  const bucket = uncertainNonces.get(key);
-  if (!bucket) return;
-  for (const [nonce, entry] of bucket) {
-    if (entry.hash === hash) bucket.delete(nonce);
+  let entry = bucket.get(nonce);
+  if (!entry) {
+    entry = { nonce, hashes: new Map(), floor };
+    bucket.set(nonce, entry);
   }
-  if (!bucket.size) uncertainNonces.delete(key);
+  if (!entry.hashes.has(hash)) {
+    entry.hashes.set(hash, nodeUrl);
+  }
 }
 
 function clearUncertainNoncesUpTo(key, confirmedNonce) {
   const bucket = uncertainNonces.get(key);
   if (!bucket) return;
-  for (const nonce of bucket.keys()) {
-    if (nonce <= confirmedNonce) bucket.delete(nonce);
+  for (const [nonce, entry] of bucket) {
+    if (nonce <= confirmedNonce) {
+      bucket.delete(nonce);
+    } else if (entry.floor == null || entry.floor < confirmedNonce) {
+      entry.floor = confirmedNonce;
+    }
   }
   if (!bucket.size) uncertainNonces.delete(key);
 }
 
 // The nonce of a transaction handed over without a clear answer (or seeded from
 // persisted storage across a tab restart/handoff), looked up on its node before
-// the next transaction of the profile is made: in the node's chain or mempool,
-// it stays taken; absent and the account's nonce not up to it, it's freed and
-// we step down to the next lower uncertain nonce (or pre-seed floor); where the
-// node can't be asked, it stays taken.
+// the next transaction of the profile is made: if ANY candidate hash at that
+// nonce is in the node's chain or mempool, it stays taken; only when ALL
+// candidate hashes at that nonce are proven absent and the account's nonce is
+// not up to it, it's freed and we step down to the next lower uncertain nonce
+// (or pre-seed floor); where the node can't be asked, it stays taken.
 async function settleUncertainNonce(key, account) {
   for (;;) {
     const bucket = uncertainNonces.get(key);
@@ -707,18 +711,33 @@ async function settleUncertainNonce(key, account) {
       return;
     }
     const entry = bucket.get(current);
-    if (!entry) return;
-    const { state: where } = await handedOverState(
-      entry.nodeUrl,
-      { hash: entry.hash, account, nonce: entry.nonce.toString() },
-      { prove: false }
-    ).catch(() => ({ state: "unknown" }));
-    if (where === "unknown") return;
+    if (!entry || !entry.hashes.size) {
+      if (entry) bucket.delete(current);
+      if (!bucket.size) uncertainNonces.delete(key);
+      return;
+    }
+    for (const [hash, nodeUrl] of [...entry.hashes.entries()]) {
+      const { state: where } = await handedOverState(
+        nodeUrl,
+        { hash, account, nonce: entry.nonce.toString() },
+        { prove: false }
+      ).catch(() => ({ state: "unknown" }));
+      const liveBucket = uncertainNonces.get(key);
+      const liveEntry = liveBucket?.get(current);
+      if (!liveBucket || liveEntry !== entry) return;
+      if (where === "unknown") return;
+      if (where !== "absent") {
+        clearUncertainNoncesUpTo(key, current);
+        return;
+      }
+      liveEntry.hashes.delete(hash);
+    }
     const liveBucket = uncertainNonces.get(key);
-    if (!liveBucket || liveBucket.get(current) !== entry) return;
+    const liveEntry = liveBucket?.get(current);
+    if (!liveBucket || liveEntry !== entry) return;
+    if (liveEntry.hashes.size > 0) continue;
     liveBucket.delete(current);
     if (!liveBucket.size) uncertainNonces.delete(key);
-    if (where !== "absent") return;
     if (moonlightNonces.get(key) === entry.nonce) {
       let next = entry.floor ?? null;
       for (const n of liveBucket.keys()) {
@@ -861,11 +880,9 @@ export function seedMoonlightNonces(records) {
     }
     const basePrev = initialPrev.get(key);
     const sameUnclear = basePrev === n && status === "unknown";
-    if (tx.hash && (basePrev == null || n > basePrev || sameUnclear)) {
-      if (!uncertainNonces.get(key)?.has(n)) {
-        const floor = sameUnclear ? n - 1n : basePrev;
-        recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl, floor });
-      }
+    if (tx.hash && (basePrev == null || n > basePrev || sameUnclear || uncertainNonces.get(key)?.has(n))) {
+      const floor = sameUnclear ? n - 1n : basePrev;
+      recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl, floor });
     }
   }
 }
@@ -2000,6 +2017,7 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   stillHere();
   if (where === "in") {
     taken();
+    clearUncertainNoncesUpTo(key, its);
     return { hash: id, nonce: String(nonce) };
   }
   if (where === "replaced") {
@@ -2029,7 +2047,7 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   }
   // The node has it now: its nonce is taken, whatever was uncertain of it.
   taken();
-  clearUncertainNonceHash(key, id);
+  clearUncertainNoncesUpTo(key, its);
   handedOverTxs.delete(id);
   return { hash: id, nonce: String(nonce) };
 }
@@ -2076,6 +2094,7 @@ export async function resendSend({ sendId } = {}) {
   unclearSends.delete(id);
   const previous = moonlightNonces.get(kept.nonceKey);
   if (previous == null || previous < kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce);
+  clearUncertainNoncesUpTo(kept.nonceKey, kept.nonce);
   return { hash: kept.hash, nonce: kept.nonce };
 }
 
@@ -2975,14 +2994,14 @@ function normalizeNullifierList(list) {
  * - spent reconciliation checks which cached nullifiers are now spent on chain
  *   (and can also "unspend" on reorg).
  */
-async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, signal, expectedEpoch }) {
+async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, signal, expectedEpoch, expectedWalletEpoch }) {
   const idx = Number(profileIndex) || 0;
   const unspent = await getUnspentNullifiers(netKey, walletId, idx);
   signal.throwIfAborted();
   if (unspent.length) {
     const spent = normalizeNullifierList(await syncer.spent(unspent));
     assertShieldedWriteAllowed();
-    await markNullifiersSpent(netKey, walletId, idx, spent, signal, expectedEpoch);
+    await markNullifiersSpent(netKey, walletId, idx, spent, signal, expectedEpoch, expectedWalletEpoch);
   }
 
   const spentCached = await getSpentNullifiers(netKey, walletId, idx);
@@ -2993,7 +3012,7 @@ async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, sig
     const stillSet = new Set(stillSpent.map((u8) => bytesToHex(u8)));
     const toRestore = spentCached.filter((n) => !stillSet.has(bytesToHex(n)));
     assertShieldedWriteAllowed();
-    await unspendNullifiers(netKey, walletId, idx, toRestore, signal, expectedEpoch);
+    await unspendNullifiers(netKey, walletId, idx, toRestore, signal, expectedEpoch, expectedWalletEpoch);
   }
 }
 
@@ -3018,14 +3037,14 @@ async function ensureShieldedMetaForIndex(profileIndex) {
   const idx = resolveProfileIndex(profileIndex);
   let meta;
   try {
-    const storeEpoch = await getShieldedEpoch();
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
     if (!isCurrent()) throw new Error("Wallet locked");
     meta = await ensureShieldedMeta(netKey, walletId, idx, {
       checkpointBookmark: 0n,
       checkpointBlock: 0n,
       cursorBookmark: 0n,
       cursorBlock: 0n,
-    }, storeEpoch);
+    }, storeEpoch, walletEpoch);
   } catch (err) {
     // Surface current meta failures without republishing an invalidated session.
     if (!isCurrent() || epoch !== state.shielded.epoch) throw err;
@@ -3072,7 +3091,7 @@ export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
   const idx = resolveProfileIndex(profileIndex);
   state.shielded.starting = true;
   try {
-    const storeEpoch = await getShieldedEpoch();
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
     const network = await ensureNetwork();
     signal.throwIfAborted();
     const block = toBigIntLike(await network.blockHeight);
@@ -3087,13 +3106,13 @@ export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
     assertShieldedWriteAllowed();
 
     // Only newly created wallets deliberately skip historical notes.
-    await clearNotes(netKey, walletId, idx, { signal, resetMeta: true, expectedEpoch: storeEpoch });
+    await clearNotes(netKey, walletId, idx, { signal, resetMeta: true, expectedEpoch: storeEpoch, expectedWalletEpoch: walletEpoch });
     assertShieldedWriteAllowed();
     await putShieldedMeta(netKey, walletId, idx, {
       checkpointBookmark: bookmark.toString(), checkpointBlock: block.toString(),
       cursorBookmark: bookmark.toString(), cursorBlock: block.toString(),
       anchorBlock: block.toString(), anchorHash,
-    }, signal, storeEpoch);
+    }, signal, storeEpoch, walletEpoch);
     signal.throwIfAborted();
     if (idx === getSelectedProfileIndex()) {
       setShieldedStatus({ state: "idle", progress: 0, notes: 0, cursorBookmark: bookmark.toString(), cursorBlock: block.toString(), lastError: "" });
@@ -3130,7 +3149,7 @@ export async function startShieldedSync({ force = false } = {}) {
   const profile = getCurrentProfile();
   state.shielded.starting = true;
   try {
-    const storeEpoch = await getShieldedEpoch();
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
     const network = await ensureNetwork();
     signal.throwIfAborted();
     const meta = await getShieldedMeta(netKey, walletId, idx);
@@ -3145,7 +3164,13 @@ export async function startShieldedSync({ force = false } = {}) {
 
     const resetCache = () => {
       assertShieldedWriteAllowed();
-      return clearNotes(netKey, walletId, idx, { signal, resetMeta: true, preservePending: true, expectedEpoch: storeEpoch });
+      return clearNotes(netKey, walletId, idx, {
+        signal,
+        resetMeta: true,
+        preservePending: true,
+        expectedEpoch: storeEpoch,
+        expectedWalletEpoch: walletEpoch,
+      });
     };
     const assertAnchor = async () => {
       const hash = await readBlockHash(network, tipHeight);
@@ -3180,12 +3205,27 @@ export async function startShieldedSync({ force = false } = {}) {
 
     // Avoid a syncing flash when discovery is caught up, but still verify spends.
     if (!force && cursor.bookmark === targetBookmark) {
-      await reconcileSpentNotes(createAddressSyncer(network), { netKey, walletId, profileIndex: idx, signal, expectedEpoch: storeEpoch });
+      await reconcileSpentNotes(createAddressSyncer(network), {
+        netKey,
+        walletId,
+        profileIndex: idx,
+        signal,
+        expectedEpoch: storeEpoch,
+        expectedWalletEpoch: walletEpoch,
+      });
       await assertAnchor();
       const n = await countNotes(netKey, walletId, idx);
       signal.throwIfAborted();
       assertShieldedWriteAllowed();
-      await putShieldedMeta(netKey, walletId, idx, { ...anchor, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString() }, signal, storeEpoch);
+      await putShieldedMeta(
+        netKey,
+        walletId,
+        idx,
+        { ...anchor, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString() },
+        signal,
+        storeEpoch,
+        walletEpoch
+      );
       signal.throwIfAborted();
       setShieldedStatus({ state: "done", progress: 1, notes: n, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString(), lastError: "" });
       broadcastShieldedStatus("up_to_date");
@@ -3281,7 +3321,7 @@ export async function startShieldedSync({ force = false } = {}) {
             ...anchor,
             cursorBookmark: b.toString(),
             cursorBlock: h.toString(),
-          }, storeEpoch);
+          }, storeEpoch, walletEpoch);
           signal.throwIfAborted();
           lastBookmark = b;
 
@@ -3339,7 +3379,14 @@ export async function startShieldedSync({ force = false } = {}) {
         if (lastBookmark < targetBookmark) throw new Error("Node did not provide notes through the scan target");
         if (tap && (!shieldedWriteFence || shieldedWriteFence())) keepNoteHeights(tap, targetBookmark, tapEpoch).catch(() => {});
         // After discovery, reconcile spent/unspent state.
-        await reconcileSpentNotes(syncer, { netKey, walletId, profileIndex: idx, signal, expectedEpoch: storeEpoch });
+        await reconcileSpentNotes(syncer, {
+          netKey,
+          walletId,
+          profileIndex: idx,
+          signal,
+          expectedEpoch: storeEpoch,
+          expectedWalletEpoch: walletEpoch,
+        });
         await assertAnchor();
 
         if (isStale()) return;

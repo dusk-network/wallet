@@ -47,6 +47,9 @@ export async function getWalletShieldedEpoch(walletId) {
   });
 }
 
+const needsEpochMeta = (expectedEpoch, walletId, expectedWalletEpoch) =>
+  Number.isInteger(expectedEpoch) || (Boolean(String(walletId ?? "").trim()) && Number.isInteger(expectedWalletEpoch));
+
 // Check the durable reset epoch (and optional per-wallet epoch) as the first
 // request(s) in a readwrite transaction; aborting on mismatch rolls back all
 // operations queued in the same transaction.
@@ -177,7 +180,7 @@ export async function getShieldedMeta(networkKey, walletId, profileIndex = 0) {
   });
 }
 
-export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPatch, signal, expectedEpoch) {
+export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPatch, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   const key = ownerKey(networkKey, walletId, profileIndex);
 
@@ -190,7 +193,7 @@ export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPa
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write meta"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
     const metaStore = tx.objectStore(STORE_META);
     const req = metaStore.get(key);
     req.onsuccess = () => {
@@ -216,7 +219,7 @@ export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPa
   return written;
 }
 
-export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0, defaults = {}, expectedEpoch) {
+export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0, defaults = {}, expectedEpoch, expectedWalletEpoch) {
   let cur = await getShieldedMeta(networkKey, walletId, profileIndex);
   if (cur) return cur;
 
@@ -242,7 +245,7 @@ export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0,
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to create meta"));
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
     // Recheck within the write transaction: a sync may have committed since
     // the initial lookup. Never replace its cursor/anchor with defaults.
     const store = tx.objectStore(STORE_META);
@@ -266,13 +269,13 @@ export function metaCursor(meta) {
 // Notes
 // ---------------------------------------------------------------------------
 
-export async function clearNotes(networkKey, walletId, profileIndex = 0, { signal, resetMeta = false, preservePending = false, expectedEpoch } = {}) {
+export async function clearNotes(networkKey, walletId, profileIndex = 0, { signal, resetMeta = false, preservePending = false, expectedEpoch, expectedWalletEpoch } = {}) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
   const stores = [STORE_SPENT, STORE_NOTES];
   if (!preservePending) stores.push(STORE_PENDING);
-  const txStores = resetMeta || Number.isInteger(expectedEpoch) ? [...stores, STORE_META] : stores;
+  const txStores = resetMeta || needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch) ? [...stores, STORE_META] : stores;
   let staleEpoch = false;
 
   // Clear notes and their cursor atomically. Reorg recovery keeps reservations
@@ -282,7 +285,7 @@ export async function clearNotes(networkKey, walletId, profileIndex = 0, { signa
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to clear shielded cache"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
     if (resetMeta) tx.objectStore(STORE_META).delete(ok);
     for (const name of stores) {
       const req = tx.objectStore(name).index("byOwner").openCursor(IDBKeyRange.only(ok));
@@ -296,7 +299,7 @@ export async function clearNotes(networkKey, walletId, profileIndex = 0, { signa
   });
 }
 
-export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, signal, syncMeta, expectedEpoch) {
+export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, signal, syncMeta, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -322,17 +325,17 @@ export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, 
   if (!entries.length && !syncMeta) return 0;
   signal?.throwIfAborted();
 
-  const needsMetaStore = Boolean(syncMeta) || Number.isInteger(expectedEpoch);
+  const needsMetaStore = Boolean(syncMeta) || needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch);
   let staleEpoch = false;
 
   // Discovered notes must never be committed without their matching chain anchor,
-  // and previous metadata + reset epoch are checked inside the same write transaction.
+  // and previous metadata + reset/wallet epochs are checked inside the same write transaction.
   await new Promise((resolve, reject) => {
     const tx = db.transaction(needsMetaStore ? [STORE_NOTES, STORE_META] : [STORE_NOTES], "readwrite");
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write notes"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
 
     const writeNotes = () => {
       const store = tx.objectStore(STORE_NOTES);
@@ -600,8 +603,7 @@ export async function putPendingNullifiers(networkKey, walletId, profileIndex, n
   if (fence && !fence()) return 0;
 
   let staleEpoch = false;
-  const checkWallet = Boolean(String(walletId || "").trim()) && Number.isInteger(expectedWalletEpoch);
-  const stores = Number.isInteger(expectedEpoch) || checkWallet ? [STORE_PENDING, STORE_META] : [STORE_PENDING];
+  const stores = needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch) ? [STORE_PENDING, STORE_META] : [STORE_PENDING];
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(stores, "readwrite");
@@ -686,7 +688,7 @@ export async function clearPendingNullifiersForTx(networkKey, walletId, profileI
  * Move notes from unspent -> spent for the provided nullifiers, and clear any
  * pending reservation for them.
  */
-export async function markNullifiersSpent(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch) {
+export async function markNullifiersSpent(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -704,7 +706,7 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
   if (!hexes.length) return 0;
 
   let staleEpoch = false;
-  const stores = Number.isInteger(expectedEpoch)
+  const stores = needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch)
     ? [STORE_NOTES, STORE_SPENT, STORE_PENDING, STORE_META]
     : [STORE_NOTES, STORE_SPENT, STORE_PENDING];
 
@@ -714,7 +716,7 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to mark spent"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
 
     const notes = tx.objectStore(STORE_NOTES);
     const spent = tx.objectStore(STORE_SPENT);
@@ -758,7 +760,7 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
 /**
  * Move notes from spent -> unspent.
  */
-export async function unspendNullifiers(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch) {
+export async function unspendNullifiers(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -776,7 +778,9 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
   if (!hexes.length) return 0;
 
   let staleEpoch = false;
-  const stores = Number.isInteger(expectedEpoch) ? [STORE_SPENT, STORE_NOTES, STORE_META] : [STORE_SPENT, STORE_NOTES];
+  const stores = needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch)
+    ? [STORE_SPENT, STORE_NOTES, STORE_META]
+    : [STORE_SPENT, STORE_NOTES];
 
   await new Promise((resolve, reject) => {
     const tx = db.transaction(stores, "readwrite");
@@ -784,7 +788,7 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to unspend"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; }, { walletId, expectedWalletEpoch });
 
     const spent = tx.objectStore(STORE_SPENT);
     const notes = tx.objectStore(STORE_NOTES);

@@ -2,15 +2,21 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_KEYS } from "../shared/storage.js";
 import {
+  clearNotes,
   clearShieldedStore,
+  ensureShieldedMeta,
+  forgetWalletNotes,
   getNotesMap,
   getPendingNullifiersForTx,
   getShieldedEpoch,
   getShieldedMeta,
+  getWalletShieldedEpoch,
+  markNullifiersSpent,
   putNotesMap,
   putPendingNullifiers,
   putShieldedMeta,
   StaleShieldedEpochError,
+  unspendNullifiers,
 } from "../shared/shieldedStore.js";
 import {
   dropLocalWaitingQueue,
@@ -404,6 +410,66 @@ describe("web/session multi-tab ownership & storage fences", () => {
     expect((await getNotesMap(net, wallet, 0)).size).toBe(0);
     expect(await getShieldedMeta(net, wallet, 0)).toBeNull();
     expect(await getPendingNullifiersForTx(net, wallet, 0, "0xstale")).toEqual([]);
+  });
+
+  it("atomically fences stale shielded sync writes after forgetWalletNotes without disturbing surviving wallets", async () => {
+    const net = "https://nodes.dusk.network";
+    const removed = "wallet-removed-sync";
+    const survivor = "wallet-survivor-sync";
+    const globalEpoch = await getShieldedEpoch();
+    const removedEpochBefore = await getWalletShieldedEpoch(removed);
+    const survivorEpochBefore = await getWalletShieldedEpoch(survivor);
+
+    // Another tab removes `removed` -> bumps ONLY `removed`'s per-wallet epoch.
+    await forgetWalletNotes(removed);
+    expect(await getShieldedEpoch()).toBe(globalEpoch);
+    expect(await getWalletShieldedEpoch(removed)).toBe(removedEpochBefore + 1);
+    expect(await getWalletShieldedEpoch(survivor)).toBe(survivorEpochBefore);
+
+    // Stale sync writes for `removed` using its pre-removal walletEpoch MUST abort atomically.
+    await expect(
+      putNotesMap(
+        net,
+        removed,
+        0,
+        new Map([[new Uint8Array([0x31]), new Uint8Array([0x32])]]),
+        undefined,
+        { cursorBookmark: "12", anchorBlock: "6", anchorHash: "0xdef" },
+        globalEpoch,
+        removedEpochBefore
+      )
+    ).rejects.toThrow(StaleShieldedEpochError);
+    await expect(
+      putShieldedMeta(net, removed, 0, { cursorBookmark: "12" }, undefined, globalEpoch, removedEpochBefore)
+    ).rejects.toThrow(StaleShieldedEpochError);
+    await expect(
+      ensureShieldedMeta(net, removed, 0, { cursorBookmark: "12" }, globalEpoch, removedEpochBefore)
+    ).rejects.toThrow(StaleShieldedEpochError);
+    await expect(
+      clearNotes(net, removed, 0, { resetMeta: true, expectedEpoch: globalEpoch, expectedWalletEpoch: removedEpochBefore })
+    ).rejects.toThrow(StaleShieldedEpochError);
+    await expect(
+      markNullifiersSpent(net, removed, 0, [new Uint8Array([0x31])], undefined, globalEpoch, removedEpochBefore)
+    ).rejects.toThrow(StaleShieldedEpochError);
+    await expect(
+      unspendNullifiers(net, removed, 0, [new Uint8Array([0x31])], undefined, globalEpoch, removedEpochBefore)
+    ).rejects.toThrow(StaleShieldedEpochError);
+    expect((await getNotesMap(net, removed, 0)).size).toBe(0);
+    expect(await getShieldedMeta(net, removed, 0)).toBeNull();
+
+    // Surviving wallet's sync writes with its captured epochs continue undisturbed.
+    await putNotesMap(
+      net,
+      survivor,
+      0,
+      new Map([[new Uint8Array([0x41]), new Uint8Array([0x42])]]),
+      undefined,
+      { cursorBookmark: "20", anchorBlock: "9", anchorHash: "0x123" },
+      globalEpoch,
+      survivorEpochBefore
+    );
+    expect((await getNotesMap(net, survivor, 0)).size).toBe(1);
+    expect((await getShieldedMeta(net, survivor, 0))?.cursorBookmark).toBe("20");
   });
 
   it("dropLocalWaitingQueue rejects handed-over/unclear items with sent:'unknown' (never sent:false) and preserves WAITING_SENDS", async () => {
