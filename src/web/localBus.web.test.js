@@ -211,6 +211,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     classifyTxPresenceMock.mockReset();
     classifyTxPresenceMock.mockResolvedValue({ state: "not_found" });
     vaultHooks.beforeCheckResetPassword = null;
+    vaultHooks.afterUnlockVault = null;
     settingsHooks.beforeGetSettings = null;
     env = installWebGlobals();
   });
@@ -1456,14 +1457,21 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       await new Promise((r) => (releaseVaultLock = r));
     });
     await vaultLockHeld;
+    let reachedClearVault;
+    const clearVaultQueued = new Promise((r) => (reachedClearVault = r));
+    const origLockReq = globalThis.navigator.locks.request.bind(globalThis.navigator.locks);
+    globalThis.navigator.locks.request = (name, optsOrCb, maybeCb) => {
+      if (name === `dusk-wallet:${STORAGE_KEYS.VAULT_V2}`) reachedClearVault();
+      return origLockReq(name, optsOrCb, maybeCb);
+    };
     const restoreQueued = localSend({
       type: "DUSK_UI_RESTORE_WALLET",
       mnemonic: mnemonicA,
       password: "NewPassword123!",
       expectedVaultRevision: rev2,
     });
-    // Wait until Restore finishes clearWalletData() and queues clearVault() on STORAGE_KEYS.VAULT_V2.
-    await new Promise((r) => setTimeout(r, 40));
+    await clearVaultQueued;
+    globalThis.navigator.locks.request = origLockReq;
     env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
     releaseVaultLock();
     await holdVaultLock;
@@ -1592,6 +1600,238 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(afterWriteRaw);
     } finally {
       decRollback.mockRestore();
+    }
+  });
+
+  it("rejects v1+v2 unlock when a coexisting v2 wallet is replaced mid-decrypt retaining its ID, and fences Reset across checkResetPassword and clearVault()", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { encryptMnemonic, serializeEncryptInfo } = await import("../shared/crypto.js");
+    const { withStorageLock } = await import("../shared/storageLock.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const mnemonicV1 = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
+
+    // 1) v1 + v2 coexist: replace v2 wallet with DIFFERENT mnemonic retaining the SAME id during unlock decryption.
+    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
+    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, "Password123!"));
+    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, "Password123!"));
+    const initialV2 = { version: 2, wallets: [{ id: "shared-id", n: 1, ...sealedA }] };
+    const replacedV2 = JSON.stringify({ version: 2, wallets: [{ id: "shared-id", n: 1, ...sealedB }] });
+    env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(initialV2));
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(sealedV1));
+
+    const realDecrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    let swapped = false;
+    const decSpy = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+      const out = await realDecrypt(...args);
+      if (!swapped) {
+        swapped = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, replacedV2);
+      }
+      return out;
+    });
+    try {
+      const unlockRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+      expect(unlockRes.ok).toBeUndefined();
+      expect(engine.unlocked).toBe(false);
+      expect(readWebSessionRecord()).toBeNull();
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(replacedV2);
+    } finally {
+      decSpy.mockRestore();
+    }
+
+    // 2) Reset: replacing VAULT_V2 during checkResetPassword() aborts BEFORE beginDestructiveReset or clearVault().
+    env.localStorage.clear();
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const revBeforeReset = currentWebVaultRevision();
+    const epochBeforeReset = readWebResetEpoch();
+    const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign-reset", n: 1, ...sealedB }] });
+    let replacedDuringCheck = false;
+    const decReset = vi.spyOn(crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+      const out = await realDecrypt(...args);
+      if (!replacedDuringCheck) {
+        replacedDuringCheck = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+      }
+      return out;
+    });
+    try {
+      const res = await localSend({
+        type: "DUSK_UI_RESET_WALLET",
+        password: "Password123!",
+        expectedVaultRevision: revBeforeReset,
+      });
+      expect(res.error?.message).toMatch(/changed in another tab/i);
+      expect(readWebResetEpoch()).toBe(epochBeforeReset);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+    } finally {
+      decReset.mockRestore();
+    }
+
+    // 3) Reset: replacing VAULT_V2 while clearVault() is queued on vaultLock does NOT delete the replacement vault.
+    env.localStorage.clear();
+    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    const revQueued = currentWebVaultRevision();
+    const origClearPermissions = env.localStorage.removeItem.bind(env.localStorage);
+    let releaseResetVaultLock;
+    let holdResetVaultLock = Promise.resolve();
+    let queuedClearVault;
+    const clearVaultWaiting = new Promise((r) => (queuedClearVault = r));
+    const origReq = globalThis.navigator.locks.request.bind(globalThis.navigator.locks);
+    let armedHold = false;
+    env.localStorage.removeItem = (k) => {
+      origClearPermissions(k);
+      if (!armedHold && k === STORAGE_KEYS.PERMISSIONS_V2) {
+        armedHold = true;
+        holdResetVaultLock = withStorageLock(STORAGE_KEYS.VAULT_V2, async () => {
+          await new Promise((r) => (releaseResetVaultLock = r));
+        });
+        globalThis.navigator.locks.request = (name, optsOrCb, maybeCb) => {
+          if (name === `dusk-wallet:${STORAGE_KEYS.VAULT_V2}`) queuedClearVault();
+          return origReq(name, optsOrCb, maybeCb);
+        };
+      }
+    };
+    try {
+      const resetPromise = localSend({
+        type: "DUSK_UI_RESET_WALLET",
+        password: "Password123!",
+        expectedVaultRevision: revQueued,
+      });
+      await clearVaultWaiting;
+      globalThis.navigator.locks.request = origReq;
+      env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreignVault);
+      releaseResetVaultLock();
+      await holdResetVaultLock;
+      const queuedResetRes = await resetPromise;
+      expect(queuedResetRes.error?.message).toMatch(/changed in another tab/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
+    } finally {
+      env.localStorage.removeItem = origClearPermissions;
+      globalThis.navigator.locks.request = origReq;
+    }
+
+    // 4) Reset on a legitimate v1-only vault (where checkResetPassword migrates v1 -> v2) still succeeds cleanly.
+    env.localStorage.clear();
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(sealedV1));
+    const revV1 = currentWebVaultRevision();
+    const v1ResetRes = await localSend({
+      type: "DUSK_UI_RESET_WALLET",
+      password: "Password123!",
+      expectedVaultRevision: revV1,
+    });
+    expect(v1ResetRes.ok).toBe(true);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+  });
+
+  it("refuses v1/v2 deterministic-ID phrase collision, pins post-unlock migration record checks, and rejects empty-Reset vault race", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { encryptMnemonic, serializeEncryptInfo, utf8ToBytes } = await import("../shared/crypto.js");
+    const { sha256Hex } = await import("../shared/bytes.js");
+    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const mnemonicV1 = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
+
+    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
+    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, "Password123!"));
+    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, "Password123!"));
+    const v1DeterministicId = `v1-${(await sha256Hex(utf8ToBytes(String(sealedV1.salt)))).slice(0, 32)}`;
+
+    // 1) Coexisting live decryptable v2 wallet colliding with v1's deterministic ID (different phrase):
+    //    must reject without overwriting either key or claiming ownership.
+    const collidingV2 = JSON.stringify({ version: 2, wallets: [{ id: v1DeterministicId, n: 1, ...sealedA }] });
+    const rawV1 = JSON.stringify(sealedV1);
+    env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, collidingV2);
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
+    const collideRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    expect(collideRes.ok).toBeUndefined();
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(collidingV2);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBe(rawV1);
+
+    // 2) After v1+v2 migration completes inside unlockVault(), replacing a v2 wallet under the SAME id
+    //    must be rejected by localBus's resolveExpectedVaultState() exact-record check.
+    env.localStorage.clear();
+    env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify({ version: 2, wallets: [{ id: "keep-id", n: 1, ...sealedA }] }));
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
+    vaultHooks.afterUnlockVault = () => {
+      const current = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2));
+      const swapped = {
+        ...current,
+        wallets: current.wallets.map((w) => (w.id === "keep-id" ? { ...w, ...sealedB } : w)),
+      };
+      env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(swapped));
+      vaultHooks.afterUnlockVault = null;
+    };
+    const postSwapRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    expect(postSwapRes.error?.message).toMatch(/changed in another tab/i);
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()).toBeNull();
+
+    // 3) After v1-only migration completes inside unlockVault(), injecting RESET_PENDING must also reject.
+    env.localStorage.clear();
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
+    vaultHooks.afterUnlockVault = () => {
+      env.localStorage.setItem(STORAGE_KEYS.RESET_PENDING, JSON.stringify({ at: Date.now() }));
+      vaultHooks.afterUnlockVault = null;
+    };
+    const postRpRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    expect(postRpRes.error?.message).toMatch(/changed in another tab/i);
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()).toBeNull();
+
+    // 3b) After v1+v2 migration completes inside unlockVault(), restoring BOTH original raw records (before.sig)
+    //     must STILL reject because migratedV2 proves migration already ran.
+    env.localStorage.clear();
+    const origV2Raw = JSON.stringify({ version: 2, wallets: [{ id: "keep-id", n: 1, ...sealedA }] });
+    env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, origV2Raw);
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
+    vaultHooks.afterUnlockVault = () => {
+      env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, origV2Raw);
+      env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
+      vaultHooks.afterUnlockVault = null;
+    };
+    const revertedMigRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    expect(revertedMigRes.error?.message).toMatch(/changed in another tab/i);
+    expect(engine.unlocked).toBe(false);
+    expect(readWebSessionRecord()).toBeNull();
+
+    // 4) Empty Reset (no vault at entry): rejects partially unreadable snapshot (RESET_PENDING read throws)
+    //    without bumping resetEpoch, and a foreign vault appearing before clearVault() is NOT deleted.
+    env.localStorage.clear();
+    const epochBeforeUnreadable = readWebResetEpoch();
+    const origGetItem = env.localStorage.getItem.bind(env.localStorage);
+    env.localStorage.getItem = (k) => {
+      if (k === STORAGE_KEYS.RESET_PENDING) throw new Error("storage blocked");
+      return origGetItem(k);
+    };
+    try {
+      const unreadableRes = await localSend({ type: "DUSK_UI_RESET_WALLET" });
+      expect(unreadableRes.error?.message).toMatch(/changed in another tab/i);
+      expect(readWebResetEpoch()).toBe(epochBeforeUnreadable);
+    } finally {
+      env.localStorage.getItem = origGetItem;
+    }
+
+    env.localStorage.clear();
+    const foreign = JSON.stringify({ version: 2, wallets: [{ id: "empty-race", n: 1, ...sealedB }] });
+    const origRemove = env.localStorage.removeItem.bind(env.localStorage);
+    let plantedOnEmpty = false;
+    env.localStorage.removeItem = (k) => {
+      origRemove(k);
+      if (!plantedOnEmpty && k === STORAGE_KEYS.PERMISSIONS_V2) {
+        plantedOnEmpty = true;
+        env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, foreign);
+      }
+    };
+    try {
+      const emptyResetRes = await localSend({ type: "DUSK_UI_RESET_WALLET" });
+      expect(emptyResetRes.error?.message).toMatch(/changed in another tab/i);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreign);
+    } finally {
+      env.localStorage.removeItem = origRemove;
     }
   });
 });

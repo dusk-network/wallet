@@ -87,9 +87,44 @@ export function computeVaultKeysSignature() {
   return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})`;
 }
 
-export function vaultSignatureForV2(record) {
+export function vaultSignatureForV2(record, resetPending = "") {
   if (!record || typeof record !== "object") return "unavailable";
-  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})|rp(${hashString("")})`;
+  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})|rp(${hashString(resetPending ?? "")})`;
+}
+
+export function vaultKeysSignatureForV2(record) {
+  if (record === null) return `v2(${hashString("")})|v1(${hashString("")})`;
+  if (!record || typeof record !== "object") return "unavailable";
+  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})`;
+}
+
+function snapshotVaultState() {
+  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
+  const v1 = lsGet(STORAGE_KEYS.VAULT);
+  const rp = lsGet(STORAGE_KEYS.RESET_PENDING);
+  const unavailable = v2 === undefined || v1 === undefined || rp === undefined;
+  const keysSig = v2 === undefined || v1 === undefined ? "unavailable" : `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})`;
+  return {
+    sig: unavailable ? "unavailable" : `${keysSig}|rp(${hashString(rp ?? "")})`,
+    keysSig,
+    hadV1: Boolean(v1),
+    rp,
+  };
+}
+
+function resolveExpectedVaultState(before, migratedV2 = null) {
+  const post = snapshotVaultState();
+  if (!before || post.sig === "unavailable" || before.sig === "unavailable" || post.keysSig === "unavailable" || before.keysSig === "unavailable") {
+    return null;
+  }
+  if (migratedV2) {
+    if (!before.hadV1 || post.hadV1 || before.rp === undefined || post.sig !== vaultSignatureForV2(migratedV2, before.rp ?? "")) {
+      return null;
+    }
+    const keysSig = vaultKeysSignatureForV2(migratedV2);
+    return keysSig === "unavailable" ? null : { sig: post.sig, keysSig };
+  }
+  return post.sig === before.sig ? { sig: post.sig, keysSig: before.keysSig } : null;
 }
 
 export function hasRawVault() {
@@ -533,6 +568,9 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     vaultSignature: computeVaultSignature,
     vaultKeysSignature: computeVaultKeysSignature,
     vaultSignatureForV2,
+    vaultKeysSignatureForV2,
+    snapshotVault: snapshotVaultState,
+    resolveExpectedVaultState,
     resetEpoch: readWebResetEpoch,
     hasRawVault,
     hasV1Vault,

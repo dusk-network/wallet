@@ -292,15 +292,16 @@ async function writeV2(next, { previous, requireEmpty = false, changed = [], gon
 // v1's phrase into v2, then v1 gone: v1's record copied over as it is, unless
 // v2 opens to the phrase already (a move cut short after its write, or the
 // same phrase), then v2 read back and opened with the password, and only then
-// v1 removed. Returns the wallet that holds the phrase.
-async function moveV1(v1, mnemonic, keys, opened, commit = {}) {
+// v1 removed. Returns the wallet that holds the phrase and the exact migrated v2 record.
+async function moveV1(v1, mnemonic, keys, opened, commit = {}, expectedV2 = null) {
   const { beforeCommit, onCommitted, onAbort, canRollback } = commit;
   const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
   // Compute the deterministic v1 wallet ID BEFORE reading storage so there is no
   // async WebCrypto gap between the stale-vault check and writeV2's commit.
   const id = same ? null : await v1WalletId(v1);
   const { v1: currentV1, v2 } = await readStored();
-  if (!currentV1 || !sameRecord(currentV1, v1)) {
+  const v2Changed = expectedV2 === null ? v2 !== null : !v2 || !sameRecord(v2, expectedV2);
+  if (!currentV1 || !sameRecord(currentV1, v1) || v2Changed) {
     throw Object.assign(new Error(NO_VAULT), { staleVault: true });
   }
   if (v2 !== null && !isVaultV2(v2)) throw new Error(UNSUPPORTED);
@@ -309,10 +310,9 @@ async function moveV1(v1, mnemonic, keys, opened, commit = {}) {
     const back = wallets.find((w) => w.id === same.id);
     if (!back || !samePhrase(await openSealed(back, keys), mnemonic)) throw new Error("The wallet vault couldn't be moved");
     // Re-read BOTH keys after decryption: never delete v1 if v1 changed OR if
-    // the verified v2 copy was removed or replaced while decrypting.
+    // any v2 wallet was removed or replaced while decrypting.
     const after = await readStored();
-    const backStillThere = isVaultV2(after.v2) ? after.v2.wallets.find((w) => w.id === back.id) : null;
-    if (!after.v1 || !sameRecord(after.v1, v1) || !backStillThere || !sameRecord(backStillThere, back)) {
+    if (!after.v1 || !sameRecord(after.v1, v1) || !after.v2 || !sameRecord(after.v2, v2)) {
       throw Object.assign(new Error(NO_VAULT), { staleVault: true });
     }
     beforeCommit?.();
@@ -323,18 +323,21 @@ async function moveV1(v1, mnemonic, keys, opened, commit = {}) {
       throw err;
     }
     onCommitted?.();
-    return publicOf(same);
+    return { wallet: publicOf(same), migratedV2: v2 };
   }
   // A copy of v1 that doesn't open is no copy: v1's record takes its place.
+  // Never overwrite a live decryptable v2 wallet that collides with v1's deterministic ID.
   const broken = wallets.find((w) => w.id === id);
+  if (broken && opened.some((o) => o.id === id)) {
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+  }
   const holder = { id, n: broken?.n ?? nextNumber([...wallets, ...opened]), ...sealedOf(v1) };
   const next = { version: VAULT_VERSION, wallets: broken ? wallets.map((w) => (w.id === id ? holder : w)) : [...wallets, holder] };
   await writeV2(next, { previous: v2, changed: [{ id, mnemonic, keys }], beforeCommit, onCommitted, onAbort, canRollback });
   // Re-read BOTH keys after writeV2's async decryption check: never delete v1 if
-  // v1 changed OR if the migrated v2 holder was removed or replaced meanwhile.
+  // v1 changed OR if v2 was removed or replaced meanwhile.
   const after = await readStored();
-  const holderStillThere = isVaultV2(after.v2) ? after.v2.wallets.find((w) => w.id === holder.id) : null;
-  if (!after.v1 || !sameRecord(after.v1, v1) || !holderStillThere || !sameRecord(holderStillThere, holder)) {
+  if (!after.v1 || !sameRecord(after.v1, v1) || !after.v2 || !sameRecord(after.v2, next)) {
     throw Object.assign(new Error(NO_VAULT), { staleVault: true });
   }
   beforeCommit?.();
@@ -345,7 +348,7 @@ async function moveV1(v1, mnemonic, keys, opened, commit = {}) {
     throw err;
   }
   onCommitted?.();
-  return publicOf(holder);
+  return { wallet: publicOf(holder), migratedV2: next };
 }
 
 // Every wallet the password opens, with v1's moved in when it opens: the
@@ -368,10 +371,13 @@ async function openVault(password, commit = {}) {
   ).filter((w) => w.mnemonic !== null);
   const fromV1 = isSealed(v1) ? await openSealed(v1, keys) : null;
   let v1Left = false;
+  let migratedV2 = null;
   if (fromV1 !== null) {
     let moved;
     try {
-      moved = await moveV1(v1, fromV1, keys, opened, commit);
+      const res = await moveV1(v1, fromV1, keys, opened, commit, v2);
+      moved = res.wallet;
+      migratedV2 = res.migratedV2;
     } catch (err) {
       // Never resurrect or unlock a v1 vault that was cleared, replaced, or revoked while decrypting/moving.
       if (err?.staleVault || err?.vaultLocked) throw err;
@@ -386,15 +392,20 @@ async function openVault(password, commit = {}) {
   }
   opened.sort(byNumber);
   if (v1Left) {
-    // Only return the legacy fallback after positively verifying v1 is still intact
-    // with no further async gaps; propagate storage read errors (fail-closed).
+    // Only return the legacy fallback after positively verifying v1 and every pre-existing v2 wallet
+    // are still intact with no further async gaps; propagate storage read errors (fail-closed).
     const { v1: currentV1, v2: currentV2 } = await readStored();
-    if (!currentV1 || !sameRecord(currentV1, v1)) {
+    const preV2Wallets = isVaultV2(v2) ? v2.wallets : [];
+    const preV2Intact = preV2Wallets.every((want) => {
+      const got = isVaultV2(currentV2) ? currentV2.wallets.find((w) => w.id === want.id) : null;
+      return Boolean(got && sameRecord(got, want));
+    });
+    if (!currentV1 || !sameRecord(currentV1, v1) || !preV2Intact) {
       throw Object.assign(new Error(NO_VAULT), { staleVault: true });
     }
-    return { record: currentV2, opened, v1Left, keys };
+    return { record: currentV2, opened, v1Left, keys, migratedV2: null };
   }
-  return { record: await readV2(), opened, v1Left, keys };
+  return { record: await readV2(), opened, v1Left, keys, migratedV2 };
 }
 
 // ---------------------------------------------------------------------------
@@ -746,10 +757,12 @@ export function unlockVault(password) {
       await resetUnlockFailures();
       return { wallets };
     }
-    const { opened } = await openVault(p);
+    const { opened, migratedV2 } = await openVault(p);
     if (!opened.length) throw await incorrectPassword();
     await resetUnlockFailures();
-    return { wallets: opened };
+    const result = { wallets: opened };
+    if (IS_WEB_BUILD && migratedV2) committedVaultRecords.set(result, migratedV2);
+    return result;
   });
 }
 
@@ -780,14 +793,26 @@ export function checkResetPassword(password) {
   return vaultLock(async () => {
     const p = String(password ?? "");
     let opened;
+    let migratedV2 = null;
     try {
-      opened = isTauriRuntime() ? (await tauriOpen(p)).wallets : (await openVault(p)).opened;
+      if (isTauriRuntime()) {
+        opened = (await tauriOpen(p)).wallets;
+      } else {
+        const res = await openVault(p);
+        opened = res.opened;
+        migratedV2 = res.migratedV2 ?? null;
+      }
     } catch (error) {
-      if (error?.message === UNSUPPORTED || error?.message === NO_VAULT) return;
+      if (!error?.staleVault && (error?.message === UNSUPPORTED || error?.message === NO_VAULT)) return;
       throw error;
     }
     if (!opened.length) throw await incorrectPassword();
     await resetUnlockFailures();
+    if (IS_WEB_BUILD && migratedV2) {
+      const token = {};
+      committedVaultRecords.set(token, migratedV2);
+      return token;
+    }
   });
 }
 

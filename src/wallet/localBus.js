@@ -884,32 +884,24 @@ export async function localSend(message) {
       return await withLifecycleLock(async () => {
         if (engineStatus().isUnlocked) return { ok: true, accounts: getAccounts() };
         if (isUnlocked()) lock();
-        let preVaultSig = "";
-        let hadV1Before = false;
+        let preVault = null;
         if (IS_WEB_BUILD) {
           assertWebLifecycleReady(entryLifecycleGen);
           if (!webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "No wallet found");
-          preVaultSig = webSession.vaultSignature();
-          hadV1Before = webSession.hasV1Vault();
+          preVault = webSession.snapshotVault();
         }
         // Password verification runs BEFORE touching WEB_SESSION so a wrong password never revokes the owner tab.
-        const { wallets } = await unlockVault(message.password);
-        let expectedVaultSig = preVaultSig;
+        const unlocked = await unlockVault(message.password);
+        const { wallets } = unlocked;
+        let expectedVaultSig = null;
         if (IS_WEB_BUILD) {
           if (webSession.lifecycleGen() !== entryLifecycleGen) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
           if (!webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet vault is missing or was cleared.");
-          const postVaultSig = webSession.vaultSignature();
-          if (postVaultSig !== preVaultSig) {
-            if (!hadV1Before || webSession.hasV1Vault()) {
-              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
-            }
-            const migrated = await loadVault();
-            const migratedIds = new Set(Array.isArray(migrated?.wallets) ? migrated.wallets.map((w) => w?.id) : []);
-            if (!wallets.length || !wallets.every((w) => migratedIds.has(w?.id))) {
-              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
-            }
-            expectedVaultSig = postVaultSig;
+          const verified = webSession.resolveExpectedVaultState(preVault, committedVaultRecord(unlocked));
+          if (!verified) {
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
           }
+          expectedVaultSig = verified.sig;
         }
         lastActivity = Date.now();
         await ensureEngineConfigured();
@@ -949,16 +941,45 @@ export async function localSend(message) {
         const existingVault = await loadVault();
         assertWebLifecycleReady(entryLifecycleGen);
         if (existingVault) assertWebVaultRevision(message, "resetting");
+        const preVault = IS_WEB_BUILD ? webSession.snapshotVault() : null;
         // The password first, as for removing a wallet: a reset wipes them all.
-        if (existingVault) await checkResetPassword(message.password);
-        // Advance durable resetEpoch and clear ownership BEFORE the first destructive write,
-        // re-validating entryLifecycleGen so a pagehide during password verification aborts cleanly.
-        if (IS_WEB_BUILD) webSession.beginDestructiveReset({ reason: "reset", expectedLifecycleGen: entryLifecycleGen });
+        const resetCheck = existingVault ? await checkResetPassword(message.password) : null;
+        let authorizedVaultKeys = null;
+        if (IS_WEB_BUILD) {
+          if (existingVault) {
+            const verified = webSession.resolveExpectedVaultState(preVault, committedVaultRecord(resetCheck));
+            if (!verified) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+            authorizedVaultKeys = verified.keysSig;
+          } else {
+            const emptyKeys = webSession.vaultKeysSignatureForV2(null);
+            if (!preVault || preVault.sig === "unavailable" || preVault.keysSig !== emptyKeys || webSession.hasRawVault()) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+            authorizedVaultKeys = emptyKeys;
+          }
+          // Advance durable resetEpoch and clear ownership BEFORE the first destructive write,
+          // re-validating entryLifecycleGen so a pagehide during password verification aborts cleanly.
+          webSession.beginDestructiveReset({ reason: "reset", expectedLifecycleGen: entryLifecycleGen });
+        }
         await lockWallet();
         if (isUnlocked()) throw new Error("Wallet lock did not complete");
         await beginReset();
         await clearAllPermissions();
-        await clearVault();
+        if (IS_WEB_BUILD) {
+          armVaultClearCheck(() => {
+            const liveKeys = webSession.vaultKeysSignature();
+            if (authorizedVaultKeys === "unavailable" || liveKeys === "unavailable" || liveKeys !== authorizedVaultKeys) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+          });
+        }
+        try {
+          await clearVault();
+        } finally {
+          if (IS_WEB_BUILD) armVaultClearCheck(null);
+        }
         // Nothing of the old wallet stays: its transactions, shielded notes
         // and history, its names and addresses, and the node it was on. A
         // store that can't be cleared fails the reset and keeps it pending
@@ -1023,6 +1044,9 @@ export async function localSend(message) {
         assertWebLifecycleReady(entryLifecycleGen);
         assertWebVaultRevision(message, "restoring");
         const authorizedVaultKeys = IS_WEB_BUILD ? webSession.vaultKeysSignature() : null;
+        if (IS_WEB_BUILD && authorizedVaultKeys === "unavailable") {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Browser storage is unavailable.");
+        }
         if (engineStatus().isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock the wallet first");
         if (isUnlocked()) lock();
         const walletId = await walletIdOf(String(mnemonic));
@@ -1038,7 +1062,8 @@ export async function localSend(message) {
         await clearWalletData({ keepContactsOf: walletId });
         if (IS_WEB_BUILD) {
           armVaultClearCheck(() => {
-            if (webSession.vaultKeysSignature() !== authorizedVaultKeys) {
+            const liveKeys = webSession.vaultKeysSignature();
+            if (authorizedVaultKeys === "unavailable" || liveKeys === "unavailable" || liveKeys !== authorizedVaultKeys) {
               throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try restoring again.");
             }
           });

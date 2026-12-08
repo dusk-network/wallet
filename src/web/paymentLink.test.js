@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { LINK_UNREADABLE } from "@dusk-network/app-core/payment-links";
+import { SEND_DRAFT_KEY } from "../shared/sendDraftStore.js";
 import {
   WEB_LINK_INTENT_KEY,
   WEB_LINK_WAITS_MS,
@@ -303,6 +304,40 @@ describe("web/paymentLink", () => {
       const reloaded = initWebPaymentLink({ win: reloadSend, base: "/", resetEpoch: 0, now: t0 + 2000 });
       expect(reloaded?.to).not.toBe(VALID_NAME);
       expect(reloaded?.refusedProblem).toBe(LINK_UNREADABLE);
+    }
+
+    // Double trailing slash on root with base "/" must not rehydrate stored intent.
+    const { win: winDoubleRoot } = seedOldIntent("/");
+    const doubleRoot = { ...winDoubleRoot, location: new URL("https://wallet.dusk.network//?keep=1#frag") };
+    expect(initWebPaymentLink({ win: doubleRoot, base: "/", resetEpoch: 0, now: t0 + 1000 })).toBeNull();
+
+    // Saved open Send draft (dusk_send_draft) is invalidated when opening an unsupported-path,
+    // disguised-field, refused, or different payment URL (even if WEB_LINK_INTENT_KEY is absent),
+    // while ordinary clean reloads preserve it.
+    const aliceSavedDraft = JSON.stringify({
+      owner: "acct 0 https://nodes.dusk.network #0",
+      open: true,
+      values: { to: VALID_NAME, amountDusk: "99", filledIn: "link" },
+    });
+    for (const url of [
+      "https://apps.dusk.network/wallet/?to=bob.dusk&amount=5",
+      "https://apps.dusk.network/wallet/?%20to=bob.dusk",
+      "https://apps.dusk.network/wallet/dashboard/send?link=garbage",
+      "https://apps.dusk.network/wallet/dashboard/send?to=bob.dusk&amount=5",
+    ]) {
+      const win = makeFakeWindow(url);
+      win.sessionStorage.setItem(SEND_DRAFT_KEY, aliceSavedDraft);
+      initWebPaymentLink({ win, base: "/wallet/", resetEpoch: 0, now: t0 });
+      expect(win.sessionStorage.getItem(SEND_DRAFT_KEY)).toBeNull();
+    }
+    for (const cleanUrl of [
+      "https://apps.dusk.network/wallet/",
+      "https://apps.dusk.network/wallet/dashboard/send?keep=1#frag",
+    ]) {
+      const win = makeFakeWindow(cleanUrl);
+      win.sessionStorage.setItem(SEND_DRAFT_KEY, aliceSavedDraft);
+      expect(initWebPaymentLink({ win, base: "/wallet/", resetEpoch: 0, now: t0 })).toBeNull();
+      expect(win.sessionStorage.getItem(SEND_DRAFT_KEY)).toBe(aliceSavedDraft);
     }
 
     // Double trailing slashes do not match the single-slash route allowlist and must not accept wrapped links.

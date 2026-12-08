@@ -3,6 +3,7 @@
 
 import { looksAlike } from "@dusk-network/app-core/names";
 import { LINK_UNREADABLE, linkAmount, readPaymentLink } from "@dusk-network/app-core/payment-links";
+import { SEND_DRAFT_KEY } from "../shared/sendDraftStore.js";
 import { basePathNoTrailingSlash, normalizeBasePath, pathnameForWebRoute } from "./routes.js";
 
 export const WEB_LINK_INTENT_KEY = "dusk_web_link_intent_v1";
@@ -131,6 +132,12 @@ export function clearWebPaymentLinkIntent(win = globalThis.window) {
   } catch {}
 }
 
+function clearSavedSendDraft(win) {
+  try {
+    win?.sessionStorage?.removeItem(SEND_DRAFT_KEY);
+  } catch {}
+}
+
 export function initWebPaymentLink({ win = globalThis.window, base = "/", resetEpoch = 0, now = Date.now() } = {}) {
   const href = String(win?.location?.href ?? "");
   const existing = readStoredIntent(win);
@@ -143,6 +150,7 @@ export function initWebPaymentLink({ win = globalThis.window, base = "/", resetE
 
   if (parsed) {
     const samePending = freshExisting && existing.linkUrl === parsed.linkUrl;
+    if (!samePending) clearSavedSendDraft(win);
     const intentId = samePending ? existing.intentId : newIntentId();
     const linkAt = samePending ? Number(existing.linkAt) : now;
     const draft = { ...parsed, intentId, linkAt };
@@ -155,28 +163,34 @@ export function initWebPaymentLink({ win = globalThis.window, base = "/", resetE
     return draft;
   }
 
+  // Reject and invalidate both stored payment intent and any open saved Send draft
+  // whenever an unsupported-path or disguised-field payment URL is opened (even if
+  // WEB_LINK_INTENT_KEY was already consumed/absent).
+  let url;
+  try {
+    url = new URL(href || "https://wallet.invalid/");
+    for (const name of url.searchParams.keys()) {
+      if (STRIP_PARAMS.has(name.toLowerCase()) || isHiddenFieldName(name)) {
+        clearWebPaymentLinkIntent(win);
+        clearSavedSendDraft(win);
+        return null;
+      }
+    }
+  } catch {
+    return null;
+  }
+
   if (!existing) return null;
   if (!freshExisting) {
     clearWebPaymentLinkIntent(win);
     return null;
   }
-  // Only rehydrate on the send route or base root when no payment params are present;
-  // never hijack an explicitly typed route or restore an older intent on an unsupported-path payment link.
-  try {
-    const url = new URL(href || "https://wallet.invalid/");
-    for (const name of url.searchParams.keys()) {
-      if (STRIP_PARAMS.has(name.toLowerCase()) || isHiddenFieldName(name)) {
-        clearWebPaymentLinkIntent(win);
-        return null;
-      }
-    }
-    const stripped = url.pathname.length > 1 ? url.pathname.replace(/\/$/, "") : url.pathname;
-    const normBase = normalizeBasePath(base);
-    if (stripped !== pathnameForWebRoute("send", normBase) && stripped !== (basePathNoTrailingSlash(normBase) || "/")) {
-      return null;
-    }
-  } catch {
-    return null;
-  }
+  // Only rehydrate on the exact send route or base root (at most one trailing slash);
+  // never hijack an explicitly typed route.
+  const normBase = normalizeBasePath(base);
+  const sendPath = pathnameForWebRoute("send", normBase);
+  const isRootPath = url.pathname === normBase || url.pathname === basePathNoTrailingSlash(normBase);
+  const isSendPath = url.pathname === sendPath || url.pathname === `${sendPath}/`;
+  if (!isRootPath && !isSendPath) return null;
   return { ...existing.draft, intentId: existing.intentId, linkAt: Number(existing.linkAt) };
 }

@@ -881,6 +881,50 @@ const clearGuard = () => delete store[GUARD];
       } finally {
         digestSpy.mockRestore();
       }
+
+      // 3) checkResetPassword propagates staleVault (never silently passes if v1 was replaced mid-decrypt).
+      startWithV1(twelve);
+      const vault3 = await restart();
+      let digestCount3 = 0;
+      const digestSpy3 = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...args) => {
+        const out = await realDigest(...args);
+        digestCount3 += 1;
+        if (digestCount3 === 1) store[V1] = structuredClone(twentyfour.vault);
+        return out;
+      });
+      try {
+        await expect(vault3.checkResetPassword(twelve.password)).rejects.toThrow(/No wallet vault found/i);
+      } finally {
+        digestSpy3.mockRestore();
+      }
+
+      // 4) v1Left fallback rejects if a coexisting pre-existing v2 wallet was replaced during fallback digest.
+      startWithV1(twelve);
+      const vault4 = await restart();
+      await vault4.unlockVault(twelve.password);
+      // Put v1 (twentyfour) beside the existing v2 wallet (twelve), then fail v2 write so unlock enters v1Left.
+      store[V1] = structuredClone(twentyfour.vault);
+      const v2Before = structuredClone(store[V2]);
+      const vault5 = await restart();
+      let digestCount5 = 0;
+      failAt("set:dusk_vault_v2");
+      const digestSpy5 = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...args) => {
+        const out = await realDigest(...args);
+        digestCount5 += 1;
+        if (digestCount5 === 2) {
+          // Mutate the pre-existing v2 wallet's ciphertext while retaining its id.
+          store[V2] = {
+            version: 2,
+            wallets: v2Before.wallets.map((w) => ({ ...w, iv: `${w.iv}x` })),
+          };
+        }
+        return out;
+      });
+      try {
+        await expect(vault5.unlockVault(twentyfour.password)).rejects.toThrow(/No wallet vault found/i);
+      } finally {
+        digestSpy5.mockRestore();
+      }
     });
   });
 });
