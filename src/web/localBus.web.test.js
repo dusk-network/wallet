@@ -410,7 +410,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // Page hides while sendTransaction is in flight:
     // fences flip false, shielded sync aborts, and engine locks synchronously immediately
-    // (Phoenix nullifiers are already durably reserved before propagate) without touching WEB_SESSION!
+    // without touching WEB_SESSION.
     await localSend({ type: "DUSK_UI_WEB_PAGEHIDE" });
     expect(engine.prePropagateFence()).toBe(false);
     expect(engine.abortShieldedSync).toHaveBeenCalled();
@@ -506,22 +506,6 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const seeded = engine.seedMoonlightNonces.mock.calls[0][0];
     expect(seeded.some((r) => r.hash === "0xtx4" && r.nonce === "4")).toBe(true);
     expect(seeded.some((r) => r.hash === "0xtx5" && r.nonce === "5" && r.status === "unknown")).toBe(true);
-  });
-
-  it("DUSK_UI_WEB_PAGEHIDE locks engine in memory without modifying authoritative WEB_SESSION in localStorage", async () => {
-    const { localSend } = await import("../wallet/localBus.js");
-    await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
-    const rawBefore = env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION);
-    expect(engine.unlocked).toBe(true);
-
-    await localSend({ type: "DUSK_UI_WEB_PAGEHIDE" });
-    expect(engine.unlocked).toBe(false);
-    // localStorage untouched so pagehide can never race/clear a newer claimant.
-    expect(env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION)).toBe(rawBefore);
   });
 
   it("rejects stale or missing expectedVaultRevision on DUSK_UI_RESET_WALLET, preserving replacement vault with same password", async () => {

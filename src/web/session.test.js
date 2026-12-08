@@ -537,5 +537,18 @@ describe("web/session multi-tab ownership & storage fences", () => {
     const curSig = ctrl.vaultSignature();
     ctrl.claim({ reason: "unlock", expectedVaultSig: curSig });
     expect(ctrl.isCurrentOwner()).toBe(true);
+
+    // hasRawVault fails closed when reading VAULT_V2 throws even if legacy VAULT is readable.
+    globalThis.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify({ data: "v1" }));
+    const origGet = globalThis.localStorage.getItem;
+    globalThis.localStorage.getItem = (k) => {
+      if (k === STORAGE_KEYS.VAULT_V2) throw new Error("storage denied");
+      return origGet.call(globalThis.localStorage, k);
+    };
+    try {
+      expect(ctrl.hasRawVault()).toBe(false);
+    } finally {
+      globalThis.localStorage.getItem = origGet;
+    }
   });
 });

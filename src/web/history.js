@@ -1,17 +1,11 @@
 // Unified standalone web URL & browser history controller.
-// Replaces systemBack.js on __DUSK_TARGET__ === "web" so there is a single owner
-// of pushState / replaceState / popstate with zero dual-listener fighting.
+// Replaces systemBack.js on __DUSK_TARGET__ === "web" (single owner of pushState/replaceState/popstate).
 //
-// History entries store ONLY { duskWeb: 1, index, route, flowId, depth, guard } —
-// never secrets, mnemonics, passwords, or Send drafts.
-//
-// Design invariants:
-// - `history.state` is the single source of truth: `commitPush`/`commitReplace`
-//   only update local tracking after browser calls succeed, and `goTo()` never
-//   mutates `currentEntry` optimistically before `popstate` (or 1s fallback re-read).
-// - Direct-entry discard confirmation uses a `depth: 0, guard: true` entry rather
-//   than masquerading as an ephemeral sub-flow, so opening/dismissing menus or
-//   redrawing during a confirmation dialog never clobbers the guard.
+// Invariants:
+// - History entries store ONLY { duskWeb: 1, index, route, flowId, depth, guard } — never secrets/drafts.
+// - `history.state` is the source of truth: `commitState` updates tracking only after browser calls succeed,
+//   and `goTo()` never mutates `currentEntry` optimistically before `popstate` (or 1s fallback re-read).
+// - Direct-entry discard confirmation uses a `depth: 0, guard: true` entry so menus/redraws never clobber it.
 // - `asks()` guards BOTH Browser Back and Browser Forward.
 
 import {
@@ -35,12 +29,8 @@ const CONFIRM_ROUTES = /*#__PURE__*/ new Set([
 
 function makeLoadPrefix() {
   try {
-    if (typeof globalThis.crypto?.randomUUID === "function") {
-      return globalThis.crypto.randomUUID().slice(0, 8);
-    }
-  } catch {
-    // fallback
-  }
+    if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID().slice(0, 8);
+  } catch {}
   return Math.random().toString(16).slice(2, 10);
 }
 
@@ -65,32 +55,18 @@ function readWebState(value) {
   };
 }
 
-function isLockedView(screen) {
-  return (
-    screen.hasVault &&
-    !screen.isUnlocked &&
-    screen.route !== "options" &&
-    screen.route !== "wallet_reset" &&
-    screen.route !== "restore"
-  );
-}
+const isLockedView = (s) =>
+  s.hasVault && !s.isUnlocked && s.route !== "options" && s.route !== "wallet_reset" && s.route !== "restore";
 
-function isPublicTopScreen(screen) {
-  return (
-    !isLockedView(screen) &&
-    screen.hasVault &&
-    screen.overlayCount === 0 &&
-    !screen.menuOpen &&
-    !screen.subScreen &&
-    isWebPublicRoute(screen.route) &&
-    !(screen.route === "contacts" && screen.contactsMode === "pick")
-  );
-}
+const isPublicTopScreen = (s) =>
+  !isLockedView(s) &&
+  s.hasVault &&
+  s.overlayCount === 0 &&
+  !s.menuOpen &&
+  !s.subScreen &&
+  isWebPublicRoute(s.route) &&
+  !(s.route === "contacts" && s.contactsMode === "pick");
 
-/**
- * Install the standalone web URL/history controller.
- * Implements the `{ sync(), stepIn(), destroy() }` interface expected by popup/app.js.
- */
 export function installWebHistory({
   base = "/",
   getScreen,
@@ -111,12 +87,10 @@ export function installWebHistory({
   let nextFlowSeq = 1;
   const nextFlowId = () => `f-${loadPrefix}-${nextFlowSeq++}`;
 
-  const initial = readWebState(history.state);
-  let currentEntry = initial ?? { duskWeb: HISTORY_VERSION, index: 0, route: "", flowId: null, depth: 0, guard: false };
+  let currentEntry =
+    readWebState(history.state) ?? { duskWeb: HISTORY_VERSION, index: 0, route: "", flowId: null, depth: 0, guard: false };
   let flowBaseRoute = currentEntry.depth === 0 ? currentEntry.route : "";
 
-  // Single live stack of ephemeral sub-flows/overlays created in this page load.
-  // Each item: { flowId, index, depth, route, key, context, confirm }.
   const flowStack = [];
   let lastContext = null;
   let lastRoute = "";
@@ -130,105 +104,105 @@ export function installWebHistory({
   let steppingBack = false;
   let syncedDuringStep = false;
   let interactSyncTimer = null;
-
-  // Pending self-issued history.go(delta): currentEntry is NEVER advanced until
-  // popstate confirms (or 1000ms fallback re-reads history.state).
   let pendingGo = null;
-  // Active multi-step Back unwind (covers live sub-flows, same-route sub-screens, and no-vault onboarding).
   let unwindTarget = null;
-  // Recorded when `asks()` bounces a Back or Forward popstate so clicking "Leave"
-  // pops back cleanly instead of creating a duplicate route entry.
   let pendingGuardBounce = null;
 
-  const pressing = () => {
-    if (afterPop || handlingPop) return false;
-    if (lastInteractionAt > 0 && Date.now() - lastInteractionAt < INTERACTION_WINDOW_MS) return true;
-    return Boolean(win.navigator?.userActivation?.isActive);
+  const pressing = () =>
+    !afterPop &&
+    !handlingPop &&
+    ((lastInteractionAt > 0 && Date.now() - lastInteractionAt < INTERACTION_WINDOW_MS) ||
+      Boolean(win.navigator?.userActivation?.isActive));
+
+  const adoptEntry = (entry) => {
+    currentEntry = entry;
+    if (entry.depth === 0) flowBaseRoute = entry.route;
   };
 
-  function noteSettled(screen) {
+  const makeFlow = (flowId, index, depth, route, screen) => ({
+    flowId,
+    index,
+    depth,
+    route,
+    key: screen.screenKey,
+    context: screen.context,
+    confirm: CONFIRM_ROUTES.has(screen.route),
+  });
+
+  const noteSettled = (screen) => {
     lastRoute = screen.route;
     lastScreenKey = screen.screenKey;
     lastOverlayCount = screen.overlayCount;
     lastMenuOpen = screen.menuOpen;
-  }
+  };
 
-  function updateTitle(screen) {
+  const updateTitle = (screen) => {
     try {
-      if (!doc) return;
-      doc.title = titleForWebScreen({
-        route: screen.route,
-        hasVault: screen.hasVault,
-        isUnlocked: screen.isUnlocked,
-        waitingLink: screen.waitingLink,
-        txDetailFrom: screen.txDetailFrom,
-        sentDoneRoute: screen.sentDoneRoute,
-        contactsMode: screen.contactsMode,
-      });
-    } catch {
-      // ignore
-    }
-  }
+      if (doc) doc.title = titleForWebScreen(screen);
+    } catch {}
+  };
 
-  function evictAllFlows() {
+  const evictAllFlows = () => {
     flowStack.length = 0;
     unwindTarget = null;
-  }
+  };
 
-  function findAliveFlow(flowId, screen) {
-    if (!flowId) return null;
-    return flowStack.find((f) => f.flowId === flowId && f.context === screen.context) ?? null;
-  }
+  const findAliveFlow = (flowId, screen) =>
+    flowId ? flowStack.find((f) => f.flowId === flowId && f.context === screen.context) ?? null : null;
 
-  function buildUrl(publicRoute, { keepCurrentUrl = false } = {}) {
+  const buildUrl = (publicRoute, { keepCurrentUrl = false } = {}) => {
     if (keepCurrentUrl) return `${loc.pathname}${loc.search}${loc.hash}`;
     const targetPath = pathnameForWebRoute(publicRoute, normBase);
     return loc.pathname === targetPath ? `${targetPath}${loc.search}${loc.hash}` : targetPath;
-  }
+  };
 
-  function clearPendingGo() {
+  const clearPendingGo = () => {
     if (!pendingGo) return;
     clearTimeout(pendingGo.timer);
     pendingGo = null;
+  };
+
+  const clearInteractTimer = () => {
+    if (!interactSyncTimer) return;
+    clearTimeout(interactSyncTimer);
+    interactSyncTimer = null;
+  };
+
+  function runStep(step, { asPop = false } = {}) {
+    if (!step) return;
+    steppingBack = true;
+    if (asPop) handlingPop = true;
+    try {
+      step();
+    } finally {
+      steppingBack = false;
+      if (asPop) handlingPop = false;
+    }
   }
 
-  function commitReplace(entry, url) {
+  function commitState(method, entry, url) {
     clearPendingGo();
     const { guard, ...rest } = entry;
     const next = { ...rest, duskWeb: HISTORY_VERSION, ...(guard ? { guard: true } : {}) };
     try {
-      history.replaceState(next, "", url);
+      history[method](next, "", url);
     } catch {
       return false;
     }
-    currentEntry = { guard: false, ...next };
-    if (next.depth === 0) flowBaseRoute = next.route;
+    adoptEntry({ guard: false, ...next });
+    if (method === "pushState") lastInteractionAt = 0;
     return true;
   }
 
-  function commitPush(entry, url) {
-    clearPendingGo();
-    const { guard, ...rest } = entry;
-    const next = { ...rest, duskWeb: HISTORY_VERSION, ...(guard ? { guard: true } : {}) };
-    try {
-      history.pushState(next, "", url);
-    } catch {
-      return false;
-    }
-    currentEntry = { guard: false, ...next };
-    if (next.depth === 0) flowBaseRoute = next.route;
-    lastInteractionAt = 0;
-    return true;
-  }
+  const commitReplace = (entry, url) => commitState("replaceState", entry, url);
+  const commitPush = (entry, url) => commitState("pushState", entry, url);
 
   function goTo(delta, { needSync = false, preservePressing = false, navigateRoute = null } = {}) {
-    if (!delta) return false;
-    const expectedIndex = currentEntry.index + delta;
-    if (expectedIndex < 0) return false;
+    if (!delta || currentEntry.index + delta < 0) return false;
     clearPendingGo();
     lastInteractionAt = 0;
     const pending = {
-      expectedIndex,
+      expectedIndex: currentEntry.index + delta,
       needSync,
       preservePressing,
       navigateRoute,
@@ -236,20 +210,12 @@ export function installWebHistory({
         if (pendingGo !== pending) return;
         clearPendingGo();
         const actual = readWebState(history.state);
-        if (actual) {
-          currentEntry = actual;
-          if (actual.depth === 0) flowBaseRoute = actual.route;
-        }
+        if (actual) adoptEntry(actual);
         if (pending.preservePressing) {
           afterPop = false;
           lastInteractionAt = Date.now();
         }
-        if (
-          pending.navigateRoute &&
-          actual &&
-          actual.index === pending.expectedIndex &&
-          getScreen().route !== pending.navigateRoute
-        ) {
+        if (pending.navigateRoute && actual?.index === pending.expectedIndex && getScreen().route !== pending.navigateRoute) {
           navigateTo(pending.navigateRoute, getScreen());
         } else {
           sync();
@@ -263,18 +229,12 @@ export function installWebHistory({
     } catch {
       clearPendingGo();
       const actual = readWebState(history.state);
-      if (actual) {
-        currentEntry = actual;
-        if (actual.depth === 0) flowBaseRoute = actual.route;
-      }
+      if (actual) adoptEntry(actual);
       return false;
     }
   }
 
   function ensureAskGuard() {
-    // On a directly opened route (index 0, no prior same-document entry behind us)
-    // whose form now requires confirmation, push a depth-0 guard entry so Browser Back
-    // triggers `popstate` instead of leaving the document without asking.
     if (
       pendingGo ||
       currentEntry.index !== 0 ||
@@ -288,44 +248,36 @@ export function installWebHistory({
     }
     const screen = getScreen();
     const parent = publicParentRouteOf(screen.route, screen);
-    commitPush(
-      { index: 1, route: parent, flowId: null, depth: 0, guard: true },
-      buildUrl(parent, { keepCurrentUrl: true })
-    );
+    commitPush({ index: 1, route: parent, flowId: null, depth: 0, guard: true }, buildUrl(parent, { keepCurrentUrl: true }));
   }
 
-  function scheduleInteractSync() {
-    if (interactSyncTimer) clearTimeout(interactSyncTimer);
-    interactSyncTimer = setTimeout(() => {
-      interactSyncTimer = null;
-      const screen = getScreen();
-      // Only sync here for DOM-only menu/dialog toggles on the same route;
-      // route transitions sync from setApp() once render() paints the new screen.
-      if (screen.route !== lastRoute) return;
-      if (screen.overlayCount === lastOverlayCount && screen.menuOpen === lastMenuOpen) return;
-      sync();
-    }, 0);
+  function markInteract() {
+    unwindTarget = null;
+    afterPop = false;
+    lastInteractionAt = Date.now();
   }
 
   const onInteract = () => {
     if (steppingBack) return;
-    unwindTarget = null;
-    afterPop = false;
-    lastInteractionAt = Date.now();
-    scheduleInteractSync();
+    markInteract();
+    clearInteractTimer();
+    interactSyncTimer = setTimeout(() => {
+      interactSyncTimer = null;
+      const screen = getScreen();
+      if (screen.route === lastRoute && (screen.overlayCount !== lastOverlayCount || screen.menuOpen !== lastMenuOpen)) {
+        sync();
+      }
+    }, 0);
   };
 
   const onInputInteract = () => {
     if (steppingBack) return;
-    unwindTarget = null;
-    afterPop = false;
-    lastInteractionAt = Date.now();
-    // Wait for the view's input handler to update `data-back-asks`.
+    markInteract();
     setTimeout(ensureAskGuard, 0);
   };
 
-  const onKeyInteract = (event) => {
-    if (event?.key === "Enter" || event?.key === "Escape" || event?.key === " ") onInteract();
+  const onKeyInteract = (e) => {
+    if (e?.key === "Enter" || e?.key === "Escape" || e?.key === " ") onInteract();
   };
 
   doc?.addEventListener?.("click", onInteract, true);
@@ -335,9 +287,7 @@ export function installWebHistory({
   function navigateTo(route, screen) {
     handlingPop = true;
     try {
-      if (screen.hasVault || route === "options" || screen.route === "options") {
-        onNavigate(route);
-      }
+      if (screen.hasVault || route === "options" || screen.route === "options") onNavigate(route);
     } finally {
       handlingPop = false;
       const settled = getScreen();
@@ -347,9 +297,6 @@ export function installWebHistory({
   }
 
   function bounceUnwindGuard(target) {
-    // Unwinding an ephemeral overlay/menu/sub-flow crossed past a guarded dirty form
-    // (remaining > 0 while asks() is true): restore any flows at or below stopIndex,
-    // bounce the browser back to the form's guard/base index, and trigger its discard dialog.
     const stopIndex = currentEntry.index + target.remaining;
     if (Array.isArray(target.evictedFlows)) {
       for (let i = target.evictedFlows.length - 1; i >= 0; i--) {
@@ -359,15 +306,7 @@ export function installWebHistory({
     pendingGuardBounce = { targetIndex: currentEntry.index, targetRoute: currentEntry.route };
     unwindTarget = null;
     goTo(stopIndex - currentEntry.index);
-    const step = backStep();
-    if (step) {
-      steppingBack = true;
-      try {
-        step();
-      } finally {
-        steppingBack = false;
-      }
-    }
+    runStep(backStep());
     const settled = getScreen();
     noteSettled(settled);
     updateTitle(settled);
@@ -388,23 +327,15 @@ export function installWebHistory({
   function advanceUnwind() {
     while (unwindTarget) {
       const current = getScreen();
-      if (unwindTarget.remaining > 0 && asks()) {
-        return bounceUnwindGuard(unwindTarget);
-      }
-      if (unwindTarget.done(current) || unwindTarget.remaining <= 0) {
-        return finishUnwind(current, unwindTarget);
-      }
+      if (unwindTarget.remaining > 0 && asks()) return bounceUnwindGuard(unwindTarget);
+      if (unwindTarget.done(current) || unwindTarget.remaining <= 0) return finishUnwind(current, unwindTarget);
       if (unwindTarget.waitingForSync) return true;
       const step = backStep();
       if (!step) {
         const fallback = unwindTarget.fallbackRoute;
-        unwindTarget = null;
         evictAllFlows();
         if (fallback && isWebPublicRoute(fallback)) {
-          commitReplace(
-            { index: currentEntry.index, route: fallback, flowId: null, depth: 0, guard: false },
-            buildUrl(fallback)
-          );
+          commitReplace({ index: currentEntry.index, route: fallback, flowId: null, depth: 0, guard: false }, buildUrl(fallback));
           navigateTo(fallback, current);
         } else {
           noteSettled(current);
@@ -416,31 +347,14 @@ export function installWebHistory({
       const beforeMenu = current.menuOpen;
       syncedDuringStep = false;
       unwindTarget.remaining -= 1;
-      steppingBack = true;
-      handlingPop = true;
-      try {
-        step();
-      } finally {
-        steppingBack = false;
-        handlingPop = false;
-      }
+      runStep(step, { asPop: true });
       const after = getScreen();
-      // Handlers that mutate state.route synchronously and await render() still have the old
-      // Back button in the DOM; wait for render() -> setApp() -> sync() before the next step.
-      const domUpdatedSync =
-        syncedDuringStep ||
-        after.overlayCount !== beforeOverlay ||
-        after.menuOpen !== beforeMenu;
-      if (!domUpdatedSync) {
+      if (!syncedDuringStep && after.overlayCount === beforeOverlay && after.menuOpen === beforeMenu) {
         unwindTarget.waitingForSync = true;
         return true;
       }
-      if (unwindTarget.remaining > 0 && asks()) {
-        return bounceUnwindGuard(unwindTarget);
-      }
-      if (unwindTarget.done(after) || unwindTarget.remaining <= 0) {
-        return finishUnwind(after, unwindTarget);
-      }
+      if (unwindTarget.remaining > 0 && asks()) return bounceUnwindGuard(unwindTarget);
+      if (unwindTarget.done(after) || unwindTarget.remaining <= 0) return finishUnwind(after, unwindTarget);
     }
     return false;
   }
@@ -468,8 +382,7 @@ export function installWebHistory({
     }
     lastContext = screen.context;
 
-    // Review/Confirm -> Sent replaces history and evicts confirm flows so Back/Forward
-    // can never re-enter a completed review.
+    // Review/Confirm -> Sent replaces history and evicts confirm flows.
     if (screen.route === "sent" && CONFIRM_ROUTES.has(lastRoute)) {
       for (let i = flowStack.length - 1; i >= 0; i--) {
         if (flowStack[i].confirm) flowStack.splice(i, 1);
@@ -477,41 +390,29 @@ export function installWebHistory({
       pendingGuardBounce = null;
       const parent = publicParentRouteOf("sent", screen);
       const flowId = nextFlowId();
-      flowStack.push({ flowId, index: currentEntry.index, depth: 0, route: parent, key: screen.screenKey, context: screen.context, confirm: false });
+      flowStack.push(makeFlow(flowId, currentEntry.index, 0, parent, screen));
       commitReplace({ index: currentEntry.index, route: parent, flowId, depth: 0, guard: false }, buildUrl(parent));
       noteSettled(screen);
       return;
     }
 
-    // Locked screen waiting for password: preserve current URL and stamp state cleanly.
+    // Locked screen: keep URL and stamp state cleanly.
     if (isLockedView(screen)) {
       evictAllFlows();
       pendingGuardBounce = null;
       const parent = publicParentRouteOf(screen.route, screen);
       if (!readWebState(history.state) || currentEntry.flowId !== null || currentEntry.guard) {
-        commitReplace(
-          { index: currentEntry.index, route: parent, flowId: null, depth: 0, guard: false },
-          buildUrl(parent, { keepCurrentUrl: true })
-        );
+        commitReplace({ index: currentEntry.index, route: parent, flowId: null, depth: 0, guard: false }, buildUrl(parent, { keepCurrentUrl: true }));
       }
-      lastRoute = "locked";
-      lastScreenKey = screen.screenKey;
-      lastOverlayCount = screen.overlayCount;
-      lastMenuOpen = screen.menuOpen;
+      noteSettled({ ...screen, route: "locked" });
       return;
     }
 
     // Top-level bookmarkable route.
     if (isPublicTopScreen(screen)) {
       const bounce = pendingGuardBounce;
-      if (bounce && screen.route === lastRoute && screen.overlayCount === 0) {
-        // User clicked "Stay" on the discard dialog.
-        pendingGuardBounce = null;
-      }
+      if (bounce && screen.route === lastRoute && screen.overlayCount === 0) pendingGuardBounce = null;
 
-      // Leaving a pushed sub-flow or overlay back to a top-level route (same or different):
-      // pop the entire ephemeral depth back to depth 0 first; sync() advances after popstate
-      // if the destination differs from the base route.
       if (currentEntry.depth > 0) {
         evictAllFlows();
         const needFollowUp = (flowBaseRoute || currentEntry.route) !== screen.route;
@@ -522,29 +423,23 @@ export function installWebHistory({
       }
 
       evictAllFlows();
-      const leavingGuard = Boolean(bounce && screen.route !== lastRoute);
-      if (leavingGuard) {
+      if (bounce && screen.route !== lastRoute) {
         pendingGuardBounce = null;
         const delta = bounce.targetIndex - currentEntry.index;
         const isDirectGuard = currentEntry.guard && bounce.targetIndex === 0 && bounce.targetRoute === lastRoute;
-        const resumeDest = delta !== 0 && isWebPublicRoute(bounce.targetRoute) && !isDirectGuard;
-        if (resumeDest) {
+        if (delta !== 0 && isWebPublicRoute(bounce.targetRoute) && !isDirectGuard) {
           const navAfter = bounce.targetRoute !== screen.route ? bounce.targetRoute : null;
           if (goTo(delta, { navigateRoute: navAfter })) {
             noteSettled(getScreen());
             return;
           }
         }
-        commitReplace(
-          { index: currentEntry.index, route: screen.route, flowId: null, depth: 0, guard: false },
-          buildUrl(screen.route)
-        );
+        commitReplace({ index: currentEntry.index, route: screen.route, flowId: null, depth: 0, guard: false }, buildUrl(screen.route));
         noteSettled(screen);
         ensureAskGuard();
         return;
       }
 
-      // Preserve an active depth-0 `guard: true` entry while staying on the same route.
       if (currentEntry.guard && currentEntry.route === screen.route) {
         noteSettled(screen);
         return;
@@ -552,10 +447,9 @@ export function installWebHistory({
 
       const targetUrl = buildUrl(screen.route);
       const needsInit = !readWebState(history.state) || currentEntry.route === "";
-      const routeChanged = currentEntry.route !== screen.route || currentEntry.flowId !== null;
       if (needsInit) {
         commitReplace({ index: currentEntry.index, route: screen.route, flowId: null, depth: 0, guard: false }, targetUrl);
-      } else if (routeChanged) {
+      } else if (currentEntry.route !== screen.route || currentEntry.flowId !== null) {
         if (pressing() && currentEntry.route !== screen.route) {
           commitPush({ index: currentEntry.index + 1, route: screen.route, flowId: null, depth: 0, guard: false }, targetUrl);
         } else {
@@ -570,17 +464,14 @@ export function installWebHistory({
     // Ephemeral sub-flow, onboarding step, restore, menu, or dialog overlay.
     const parent = publicParentRouteOf(screen.route, screen);
     const targetUrl = buildUrl(parent);
-    const screenChanged = screen.screenKey !== lastScreenKey;
 
     if (screen.route === "onboard_welcome" && screen.overlayCount === 0 && !screen.menuOpen) {
       const prevDepth = currentEntry.depth;
       evictAllFlows();
       pendingGuardBounce = null;
-      if (prevDepth > 0 && goTo(-prevDepth)) {
-        noteSettled(screen);
-        return;
+      if (!(prevDepth > 0 && goTo(-prevDepth))) {
+        commitReplace({ index: currentEntry.index, route: "", flowId: null, depth: 0, guard: false }, buildUrl(""));
       }
-      commitReplace({ index: currentEntry.index, route: "", flowId: null, depth: 0, guard: false }, buildUrl(""));
       noteSettled(screen);
       return;
     }
@@ -589,27 +480,24 @@ export function installWebHistory({
       const flowId = nextFlowId();
       if (commitReplace({ index: currentEntry.index, route: parent, flowId, depth: 0, guard: false }, targetUrl)) {
         flowStack.length = 0;
-        flowStack.push({ flowId, index: currentEntry.index, depth: 0, route: parent, key: screen.screenKey, context: screen.context, confirm: CONFIRM_ROUTES.has(screen.route) });
+        flowStack.push(makeFlow(flowId, currentEntry.index, 0, parent, screen));
       }
       noteSettled(screen);
       return;
     }
 
-    if (screenChanged) {
+    if (screen.screenKey !== lastScreenKey) {
       const leavingGuard = Boolean(pendingGuardBounce && screen.route !== lastRoute && screen.overlayCount === 0);
       if (leavingGuard) pendingGuardBounce = null;
 
-      // In-app Back from a deeper sub-flow to an earlier live sub-flow on the stack: pop abandoned steps.
       const hitIdx = flowStack.findIndex((f) => f.key === screen.screenKey && f.context === screen.context);
       if (hitIdx >= 0 && hitIdx < flowStack.length - 1) {
         flowStack.length = hitIdx + 1;
         const target = flowStack[hitIdx];
         const delta = target.index - currentEntry.index;
-        if (delta < 0 && goTo(delta)) {
-          noteSettled(screen);
-          return;
+        if (!(delta < 0 && goTo(delta))) {
+          commitReplace({ index: currentEntry.index, route: target.route, flowId: target.flowId, depth: target.depth, guard: false }, targetUrl);
         }
-        commitReplace({ index: currentEntry.index, route: target.route, flowId: target.flowId, depth: target.depth, guard: false }, targetUrl);
         noteSettled(screen);
         return;
       }
@@ -619,17 +507,14 @@ export function installWebHistory({
         const nextIndex = currentEntry.index + 1;
         const nextDepth = currentEntry.depth + 1;
         if (commitPush({ index: nextIndex, route: parent, flowId, depth: nextDepth, guard: false }, targetUrl)) {
-          flowStack.push({ flowId, index: nextIndex, depth: nextDepth, route: parent, key: screen.screenKey, context: screen.context, confirm: CONFIRM_ROUTES.has(screen.route) });
+          flowStack.push(makeFlow(flowId, nextIndex, nextDepth, parent, screen));
         }
-      } else if ((currentEntry.depth === 0 || pendingGuardBounce) && (screen.overlayCount > 0 || screen.menuOpen)) {
-        // Non-pressing overlay/dialog on top of a depth-0 entry or guarded bounce
-        // (e.g. discard confirmation opened by guarded Back/Forward): keep entry & guard intact.
-      } else {
+      } else if (!((currentEntry.depth === 0 || pendingGuardBounce) && (screen.overlayCount > 0 || screen.menuOpen))) {
         const flowId = nextFlowId();
         const keepDepth = currentEntry.depth;
         if (commitReplace({ index: currentEntry.index, route: parent, flowId, depth: keepDepth, guard: false }, targetUrl)) {
-          const item = { flowId, index: currentEntry.index, depth: keepDepth, route: parent, key: screen.screenKey, context: screen.context, confirm: CONFIRM_ROUTES.has(screen.route) };
-          if (flowStack.length > 0) flowStack[flowStack.length - 1] = item;
+          const item = makeFlow(flowId, currentEntry.index, keepDepth, parent, screen);
+          if (flowStack.length) flowStack[flowStack.length - 1] = item;
           else flowStack.push(item);
         }
       }
@@ -639,8 +524,7 @@ export function installWebHistory({
   }
 
   function stepIn() {
-    const screen = getScreen();
-    updateTitle(screen);
+    updateTitle(getScreen());
     const activation = win.navigator?.userActivation;
     if (activation && !activation.hasBeenActive) return;
     afterPop = false;
@@ -652,82 +536,51 @@ export function installWebHistory({
   function onPopState(event) {
     const actual = readWebState(event?.state ?? history.state);
 
-    // Acknowledge our own self-issued history.go() before treating anything as user navigation.
     if (pendingGo) {
-      const expected = pendingGo.expectedIndex;
-      const shouldSync = pendingGo.needSync;
-      const keepPress = pendingGo.preservePressing;
-      const navRoute = pendingGo.navigateRoute;
+      const { expectedIndex, needSync, preservePressing, navigateRoute } = pendingGo;
       clearPendingGo();
-      if (actual && actual.index === expected) {
-        currentEntry = actual;
-        if (actual.depth === 0) flowBaseRoute = actual.route;
-        if (keepPress) {
+      if (actual?.index === expectedIndex) {
+        adoptEntry(actual);
+        if (preservePressing) {
           afterPop = false;
           lastInteractionAt = Date.now();
         }
-        if (navRoute && getScreen().route !== navRoute) {
-          navigateTo(navRoute, getScreen());
-        } else if (shouldSync) {
-          sync();
-        }
+        if (navigateRoute && getScreen().route !== navigateRoute) navigateTo(navigateRoute, getScreen());
+        else if (needSync) sync();
         return;
       }
     }
 
     const screen = getScreen();
     unwindTarget = null;
-    if (interactSyncTimer) {
-      clearTimeout(interactSyncTimer);
-      interactSyncTimer = null;
-    }
+    clearInteractTimer();
 
     const prev = currentEntry;
     const nextEntry = actual ?? { duskWeb: HISTORY_VERSION, index: 0, route: "home", flowId: null, depth: 0, guard: false };
     const delta = nextEntry.index - prev.index;
     const goingBack = delta < 0;
-
     afterPop = true;
     lastInteractionAt = 0;
 
-    // Bidirectional discard guard (`asks()` on Back OR Forward) and unpushed overlay/menu on Back:
-    // bounce browser back to `prev.index` without overwriting Forward history, then run `backStep()`.
+    // Bidirectional discard guard (`asks()` on Back/Forward) and unpushed overlay/menu on Back.
     if ((delta !== 0 && asks()) || (goingBack && prev.depth === 0 && !prev.flowId && (screen.overlayCount > 0 || screen.menuOpen))) {
-      if (asks()) {
-        pendingGuardBounce = { targetIndex: nextEntry.index, targetRoute: nextEntry.route };
-      }
-      // Browser is currently at nextEntry.index; bounce back by `-delta` to prev.index.
+      if (asks()) pendingGuardBounce = { targetIndex: nextEntry.index, targetRoute: nextEntry.route };
       currentEntry = nextEntry;
       goTo(-delta);
-      const step = backStep();
-      if (step) {
-        steppingBack = true;
-        try {
-          step();
-        } finally {
-          steppingBack = false;
-        }
-      }
+      runStep(backStep());
       return;
     }
 
-    currentEntry = nextEntry;
-    if (nextEntry.depth === 0) flowBaseRoute = nextEntry.route;
+    adoptEntry(nextEntry);
 
-    // Stepping back evicts every deeper ephemeral flow so Forward can never resurrect it;
-    // keep a local copy during unwind so a mid-unwind discard-guard bounce can restore flows
-    // at or below the bounced index.
     const evictedFlows = [];
     if (goingBack && prev.flowId) {
-      while (flowStack.length > 0 && flowStack[flowStack.length - 1].index > nextEntry.index) {
-        evictedFlows.push(flowStack.pop());
-      }
-      if (nextEntry.flowId === null) {
-        while (flowStack.length > 0) evictedFlows.push(flowStack.pop());
-      }
+      while (flowStack.length && flowStack[flowStack.length - 1].index > nextEntry.index) evictedFlows.push(flowStack.pop());
+      if (nextEntry.flowId === null) while (flowStack.length) evictedFlows.push(flowStack.pop());
     }
 
-    // Ephemeral flow destination: verify liveness; dead flows replace cleanly with parent route.
+    const stepsBack = prev.index - nextEntry.index;
+
     if (nextEntry.flowId) {
       const alive = findAliveFlow(nextEntry.flowId, screen);
       if (!alive) {
@@ -736,26 +589,14 @@ export function installWebHistory({
         navigateTo(safeRoute, screen);
         return;
       }
-      const stepsBack = prev.index - nextEntry.index;
       if (goingBack && stepsBack > 0 && backStep()) {
-        unwindTarget = {
-          remaining: stepsBack,
-          done: (s) => s.screenKey === alive.key,
-          fallbackRoute: nextEntry.route,
-          evictedFlows,
-        };
+        unwindTarget = { remaining: stepsBack, done: (s) => s.screenKey === alive.key, fallbackRoute: nextEntry.route, evictedFlows };
         advanceUnwind();
       }
       return;
     }
 
-    // Depth-0 destination (public route or no-vault onboarding root).
-    const stepsBack = prev.index - nextEntry.index;
     const destRoute = isWebPublicRoute(nextEntry.route) ? nextEntry.route : "home";
-
-    // Going back from ephemeral sub-steps/overlays (including same-route menus, cross-route
-    // multi-entry Back jumps over a menu/sub-flow, and no-vault onboarding): unwind skipped
-    // ephemeral layers via backStep() first so any exposed dirty form still triggers its guard.
     const unwindNoVault = goingBack && !screen.hasVault && stepsBack > 0 && screen.route !== "onboard_welcome" && Boolean(backStep());
     const unwindEphemeral =
       goingBack &&
@@ -781,21 +622,16 @@ export function installWebHistory({
       return;
     }
 
-    if (destRoute !== screen.route) {
-      navigateTo(destRoute, screen);
-    }
+    if (destRoute !== screen.route) navigateTo(destRoute, screen);
   }
 
   win.addEventListener?.("popstate", onPopState);
 
   function destroy() {
     clearPendingGo();
+    clearInteractTimer();
     unwindTarget = null;
     pendingGuardBounce = null;
-    if (interactSyncTimer) {
-      clearTimeout(interactSyncTimer);
-      interactSyncTimer = null;
-    }
     doc?.removeEventListener?.("click", onInteract, true);
     doc?.removeEventListener?.("keydown", onKeyInteract, true);
     doc?.removeEventListener?.("input", onInputInteract, true);

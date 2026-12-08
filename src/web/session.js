@@ -1,24 +1,18 @@
 // Standalone web multi-tab ownership lease, durable reset epoch, and cross-tab coordination.
 //
-// Enforces single-active-unlocked-tab ownership on the web target so two tabs
-// cannot concurrently sign, race Moonlight nonces, double-spend Phoenix notes,
-// or corrupt shared IndexedDB / WAITING_SENDS state.
-//
-// Design invariants:
+// Invariants:
 // - `tabId` is ephemeral in-memory only (Duplicate Tab clones sessionStorage, never memory).
 // - Authoritative state lives in `localStorage` under `STORAGE_KEYS.WEB_SESSION`,
 //   mutated only under `WALLET_LIFECYCLE_LOCK` (Web Locks API).
-// - BroadcastChannel carries only payload-free pokes; every decision re-reads
-//   authoritative storage.
-// - Ownership verification (`isCurrentOwner`) is 100% pure (side-effect-free) and
-//   lock-free so checking it before a storage event never suppresses `onRevoked`.
+// - BroadcastChannel carries payload-free pokes; every decision re-reads storage.
+// - `isCurrentOwner()` is pure (side-effect-free) and lock-free so fence checks
+//   never suppress `reconcile()` / `onRevoked()`.
 
 import { STORAGE_KEYS } from "../shared/storage.js";
 
 export const WEB_TABS_CHANNEL = "dusk-wallet:web-tabs";
 export const WEB_LIFECYCLE_LOCK_TIMEOUT_MS = 15_000;
 
-/** Fixed allowlisted user-facing notices for unlocked -> locked transitions. */
 export const WEB_LOCK_NOTICES = /*#__PURE__*/ Object.freeze({
   other_tab: "Locked because you unlocked your wallet in another tab.",
   manual_lock: "Locked in another tab.",
@@ -43,22 +37,18 @@ const WATCHED_STORAGE_KEYS = /*#__PURE__*/ new Set([
 function makeId() {
   try {
     if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
-  } catch {
-    // fallback
-  }
+  } catch {}
   return `tab-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
-// Fast synchronous 64-bit dual-FNV1a fingerprint of a string (contains no secret material).
+// Fast synchronous 64-bit dual-FNV1a fingerprint (never stores secret material).
 function hashString(str) {
   let h1 = 0x811c9dc5;
   let h2 = 0x84222325;
   for (let i = 0; i < str.length; i += 1) {
     const c = str.charCodeAt(i);
-    h1 ^= c;
-    h1 = Math.imul(h1, 0x01000193) >>> 0;
-    h2 ^= c ^ (i & 0xff);
-    h2 = Math.imul(h2, 0x01000193) >>> 0;
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c ^ (i & 0xff)), 0x01000193) >>> 0;
   }
   return `${str.length}:${h1.toString(16)}:${h2.toString(16)}`;
 }
@@ -71,94 +61,59 @@ function getLocalStorage() {
   }
 }
 
-/**
- * Compute a synchronous opaque fingerprint of raw vault & pending-reset storage entries.
- * Covers BOTH v2 and v1 vault keys plus `RESET_PENDING` (avoiding `loadVault()` v1-shadowing).
- * @returns {string}
- */
+function lsGet(key) {
+  const ls = getLocalStorage();
+  if (!ls) return undefined;
+  try {
+    return ls.getItem(key);
+  } catch {
+    return undefined;
+  }
+}
+
 export function computeVaultSignature() {
-  const ls = getLocalStorage();
-  if (!ls) return "unavailable";
-  try {
-    const v2 = ls.getItem(STORAGE_KEYS.VAULT_V2) ?? "";
-    const v1 = ls.getItem(STORAGE_KEYS.VAULT) ?? "";
-    const rp = ls.getItem(STORAGE_KEYS.RESET_PENDING) ?? "";
-    return `v2(${hashString(v2)})|v1(${hashString(v1)})|rp(${hashString(rp)})`;
-  } catch {
-    return "unavailable";
-  }
+  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
+  const v1 = lsGet(STORAGE_KEYS.VAULT);
+  const rp = lsGet(STORAGE_KEYS.RESET_PENDING);
+  if (v2 === undefined || v1 === undefined || rp === undefined) return "unavailable";
+  return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})|rp(${hashString(rp ?? "")})`;
 }
 
-/**
- * Check synchronously whether any raw vault entry currently exists in localStorage.
- * @returns {boolean}
- */
 export function hasRawVault() {
-  const ls = getLocalStorage();
-  if (!ls) return false;
-  try {
-    return Boolean(ls.getItem(STORAGE_KEYS.VAULT_V2) || ls.getItem(STORAGE_KEYS.VAULT));
-  } catch {
-    return false;
-  }
+  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
+  if (v2 === undefined) return false;
+  return Boolean(v2 || lsGet(STORAGE_KEYS.VAULT));
 }
-
-export function hasV1Vault() {
-  const ls = getLocalStorage();
-  if (!ls) return false;
-  try {
-    return Boolean(ls.getItem(STORAGE_KEYS.VAULT));
-  } catch {
-    return false;
-  }
-}
+export const hasV1Vault = () => Boolean(lsGet(STORAGE_KEYS.VAULT));
 
 function computeSettingsSignature() {
-  const ls = getLocalStorage();
-  if (!ls) return "unavailable";
-  try {
-    const rawSettings = ls.getItem(STORAGE_KEYS.SETTINGS) ?? "";
-    let normalizedSettings = rawSettings;
-    if (rawSettings) {
-      try {
-        const parsed = JSON.parse(rawSettings);
-        if (parsed && typeof parsed === "object" && "nodeChains" in parsed) {
-          const { nodeChains: _ignored, ...rest } = parsed;
-          normalizedSettings = JSON.stringify(rest);
-        }
-      } catch {
-        // Keep raw string if non-JSON.
+  const rawSettings = lsGet(STORAGE_KEYS.SETTINGS);
+  const sp = lsGet(STORAGE_KEYS.SEND_PASSWORD);
+  if (rawSettings === undefined || sp === undefined) return "unavailable";
+  let normalized = rawSettings ?? "";
+  if (normalized) {
+    try {
+      const parsed = JSON.parse(normalized);
+      if (parsed && typeof parsed === "object" && "nodeChains" in parsed) {
+        const { nodeChains: _ignored, ...rest } = parsed;
+        normalized = JSON.stringify(rest);
       }
-    }
-    const sp = ls.getItem(STORAGE_KEYS.SEND_PASSWORD) ?? "";
-    return `s(${hashString(normalizedSettings)})|sp(${hashString(sp)})`;
-  } catch {
-    return "unavailable";
+    } catch {}
   }
+  return `s(${hashString(normalized)})|sp(${hashString(sp ?? "")})`;
 }
 
 function computeWalletsSignature() {
-  const ls = getLocalStorage();
-  if (!ls) return "unavailable";
-  try {
-    const w = ls.getItem(STORAGE_KEYS.WALLETS) ?? "";
-    const an = ls.getItem(STORAGE_KEYS.ACCOUNT_NAMES) ?? "";
-    return `v(${computeVaultSignature()})|w(${hashString(w)})|an(${hashString(an)})|e(${readWebResetEpoch()})|h(${hasRawVault() ? 1 : 0})`;
-  } catch {
-    return "unavailable";
-  }
+  const w = lsGet(STORAGE_KEYS.WALLETS);
+  const an = lsGet(STORAGE_KEYS.ACCOUNT_NAMES);
+  if (w === undefined || an === undefined) return "unavailable";
+  return `v(${computeVaultSignature()})|w(${hashString(w ?? "")})|an(${hashString(an ?? "")})|e(${readWebResetEpoch()})|h(${hasRawVault() ? 1 : 0})`;
 }
 
-/**
- * Synchronously read the authoritative web session record from localStorage.
- * @returns {{ v: 1, epoch: number, resetEpoch: number, ownerTabId: string | null, sessionId: string | null, reason: string, vaultSig: string, at: number } | null}
- */
 export function readWebSessionRecord() {
-  const ls = getLocalStorage();
-  if (!ls) return null;
+  const raw = lsGet(STORAGE_KEYS.WEB_SESSION);
+  if (!raw) return null;
   try {
-    const raw = ls.getItem(STORAGE_KEYS.WEB_SESSION);
-    if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || parsed.v !== 1) return null;
     return {
@@ -176,59 +131,32 @@ export function readWebSessionRecord() {
   }
 }
 
-/**
- * Synchronously read the current durable reset epoch (used to fence drafts, payment links,
- * and restore intents across reset/restore).
- * @returns {number}
- */
 export function readWebResetEpoch() {
   const rec = readWebSessionRecord();
   if (rec) return rec.resetEpoch;
-  const ls = getLocalStorage();
-  if (!ls) return 0;
+  const raw = lsGet(STORAGE_KEYS.TXS_EPOCH);
+  if (!raw) return 0;
   try {
-    const raw = ls.getItem(STORAGE_KEYS.TXS_EPOCH);
-    const n = raw ? Number(JSON.parse(raw)) : 0;
+    const n = Number(JSON.parse(raw));
     return Number.isInteger(n) && n >= 0 ? n : 0;
   } catch {
     return 0;
   }
 }
 
-/**
- * Opaque public vault revision combining durable resetEpoch + raw vault signature.
- * Passed by destructive forms (e.g. Restore) so a stale tab cannot wipe a newer vault.
- * @returns {string}
- */
-export function currentWebVaultRevision() {
-  return `${readWebResetEpoch()}:${computeVaultSignature()}`;
-}
+export const currentWebVaultRevision = () => `${readWebResetEpoch()}:${computeVaultSignature()}`;
 
-/**
- * Require functioning cross-tab exclusion (Web Locks API) and accessible localStorage
- * before web create/restore/unlock. Fails closed rather than falling back to per-tab locks.
- */
 export function requireWebMultiTabCapabilities() {
   if (typeof globalThis.navigator?.locks?.request !== "function") {
     throw new Error("This browser does not support tab locking required for Dusk Wallet. Use an up-to-date browser.");
   }
-  const ls = getLocalStorage();
-  if (!ls) {
+  if (!getLocalStorage()) {
     throw new Error("Browser storage is unavailable. Allow site storage and try again.");
   }
 }
 
-/**
- * Create a per-tab web session coordinator.
- * @param {{
- *   onRevoked?: (reason: string) => void,
- *   onExternalChange?: (info: { key: string | null, hasVault: boolean, resetEpoch: number, reason: string, settingsChanged: boolean, walletsChanged: boolean }) => void,
- * }} [callbacks]
- */
 export function createWebSessionController({ onRevoked, onExternalChange } = {}) {
-  // Ephemeral in-memory tab identity — never persisted in sessionStorage.
   const tabId = makeId();
-
   let localSessionId = null;
   let localResetEpoch = 0;
   let localVaultSig = "";
@@ -238,17 +166,22 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
   let observedSettingsSig = computeSettingsSignature();
   let observedWalletsSig = computeWalletsSignature();
 
-  function syncObservedSigs() {
+  const syncObservedSigs = () => {
     observedSettingsSig = computeSettingsSignature();
     observedWalletsSig = computeWalletsSignature();
-  }
+  };
 
-  function writeAndVerify(record) {
+  const pokeOtherTabs = () => {
+    try {
+      channel?.postMessage({ type: "sync" });
+    } catch {}
+  };
+
+  function commitSession(record) {
     const ls = getLocalStorage();
     if (!ls) throw new Error("Browser storage is unavailable. Allow site storage and try again.");
-    const serialized = JSON.stringify(record);
     try {
-      ls.setItem(STORAGE_KEYS.WEB_SESSION, serialized);
+      ls.setItem(STORAGE_KEYS.WEB_SESSION, JSON.stringify(record));
     } catch {
       throw new Error("Could not save wallet session to browser storage. Free storage space or check privacy settings.");
     }
@@ -265,100 +198,47 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     return readBack;
   }
 
-  function pokeOtherTabs() {
-    try {
-      channel?.postMessage({ type: "sync" });
-    } catch {
-      // Storage event remains the authoritative fallback.
-    }
-  }
-
-  function lifecycleGen() {
-    return pageLifecycleGen;
-  }
-
-  /**
-   * Synchronous, lock-free, **pure** (side-effect-free) ownership check.
-   * Safe to call inside existing `WALLET_LIFECYCLE_LOCK` critical sections,
-   * preverify/propagate fences, and status reads without ever suppressing `reconcile()`.
-   * @param {string | null} [expectedSessionId]
-   * @returns {boolean}
-   */
   function isCurrentOwner(expectedSessionId = null) {
-    if (!localSessionId) return false;
-    if (expectedSessionId && expectedSessionId !== localSessionId) return false;
+    if (!localSessionId || (expectedSessionId && expectedSessionId !== localSessionId)) return false;
     const rec = readWebSessionRecord();
-    if (
-      !rec ||
-      rec.ownerTabId !== tabId ||
-      rec.sessionId !== localSessionId ||
-      rec.resetEpoch !== localResetEpoch
-    ) {
+    if (!rec || rec.ownerTabId !== tabId || rec.sessionId !== localSessionId || rec.resetEpoch !== localResetEpoch) {
       return false;
     }
-    // While the owner itself is writing VAULT_V2 inside WALLET_LIFECYCLE_LOCK,
-    // suspend the vault-signature check until refreshOwnerVaultSig updates it.
     if (!mutatingVault) {
       if (!hasRawVault()) return false;
       const sig = computeVaultSignature();
-      if (sig === "unavailable" || sig !== localVaultSig) {
-        return false;
-      }
+      if (sig === "unavailable" || sig !== localVaultSig) return false;
     }
     return true;
   }
 
-  /**
-   * Check whether `expectedSessionId` is still the authoritative session recorded in
-   * `localStorage` (used under WALLET_LIFECYCLE_LOCK when persisting an already-propagated
-   * transaction even if `pagehide` revoked in-memory keys after propagation).
-   */
   function isAuthoritativeOwner(expectedSessionId) {
-    if (!expectedSessionId) return false;
+    if (!expectedSessionId || !hasRawVault()) return false;
     const rec = readWebSessionRecord();
-    if (!rec || rec.ownerTabId !== tabId || rec.sessionId !== expectedSessionId) return false;
-    if (rec.resetEpoch !== localResetEpoch) return false;
-    if (!hasRawVault()) return false;
-    return true;
+    return Boolean(rec && rec.ownerTabId === tabId && rec.sessionId === expectedSessionId && rec.resetEpoch === localResetEpoch);
   }
 
-  function currentSessionId() {
-    return isCurrentOwner() ? localSessionId : null;
-  }
-
-  /**
-   * Claim exclusive ownership for this tab (must run inside `WALLET_LIFECYCLE_LOCK`,
-   * AFTER password verification / vault creation succeeds).
-   */
   function claim({ reason = "unlock", bumpReset = false, expectedLifecycleGen = null, expectedVaultSig = null } = {}) {
     requireWebMultiTabCapabilities();
-    if (expectedLifecycleGen !== null && expectedLifecycleGen !== pageLifecycleGen) {
-      throw new Error("Wallet locked");
-    }
-    if (!hasRawVault()) {
-      throw new Error("Wallet vault is missing or was cleared.");
-    }
-    const prev = readWebSessionRecord();
-    const baseResetEpoch = prev ? prev.resetEpoch : readWebResetEpoch();
-    const nextResetEpoch = baseResetEpoch + (bumpReset ? 1 : 0);
+    if (expectedLifecycleGen !== null && expectedLifecycleGen !== pageLifecycleGen) throw new Error("Wallet locked");
+    if (!hasRawVault()) throw new Error("Wallet vault is missing or was cleared.");
     const vaultSig = computeVaultSignature();
-    if (vaultSig === "unavailable") {
-      throw new Error("Browser storage is unavailable.");
-    }
+    if (vaultSig === "unavailable") throw new Error("Browser storage is unavailable.");
     if (expectedVaultSig !== null && vaultSig !== expectedVaultSig) {
       throw new Error("Your wallet changed in another tab. Refresh and try again.");
     }
+    const prev = readWebSessionRecord();
     const next = {
       v: 1,
       epoch: (prev?.epoch ?? 0) + 1,
-      resetEpoch: nextResetEpoch,
+      resetEpoch: (prev ? prev.resetEpoch : readWebResetEpoch()) + (bumpReset ? 1 : 0),
       ownerTabId: tabId,
       sessionId: makeId(),
       reason: String(reason || "unlock"),
       vaultSig,
       at: Date.now(),
     };
-    writeAndVerify(next);
+    commitSession(next);
     localSessionId = next.sessionId;
     localResetEpoch = next.resetEpoch;
     localVaultSig = next.vaultSig;
@@ -367,40 +247,18 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     return { sessionId: next.sessionId, resetEpoch: next.resetEpoch, epoch: next.epoch };
   }
 
-  /**
-   * Refresh the authoritative vault signature after an owner-performed vault mutation
-   * (add wallet, remove wallet, change password, or v1->v2 vault migration).
-   */
   function refreshOwnerVaultSig({ reason = "vault_changed" } = {}) {
     if (!localSessionId) return false;
     const prev = readWebSessionRecord();
-    if (!prev || prev.ownerTabId !== tabId || prev.sessionId !== localSessionId) {
-      return false;
-    }
     const vaultSig = computeVaultSignature();
-    if (vaultSig === "unavailable") return false;
-    const next = {
-      ...prev,
-      epoch: prev.epoch + 1,
-      reason: String(reason || "vault_changed"),
-      vaultSig,
-      at: Date.now(),
-    };
-    writeAndVerify(next);
+    if (!prev || prev.ownerTabId !== tabId || prev.sessionId !== localSessionId || vaultSig === "unavailable") return false;
+    commitSession({ ...prev, epoch: prev.epoch + 1, reason: String(reason || "vault_changed"), vaultSig, at: Date.now() });
     localVaultSig = vaultSig;
     syncObservedSigs();
     pokeOtherTabs();
     return true;
   }
 
-  /**
-   * Execute an owner vault mutation inside `WALLET_LIFECYCLE_LOCK` without allowing an
-   * overlapping read to treat the intermediate vault state as a foreign mutation.
-   * @template T
-   * @param {string} reason
-   * @param {() => Promise<T>} fn
-   * @returns {Promise<T>}
-   */
   async function withVaultMutation(reason, fn) {
     mutatingVault = true;
     try {
@@ -408,40 +266,28 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
       refreshOwnerVaultSig({ reason });
       return result;
     } finally {
-      // Refresh even if the vault partially changed before failing, then re-enable signature checks.
       try {
-        if (localSessionId && computeVaultSignature() !== localVaultSig) {
-          refreshOwnerVaultSig({ reason });
-        }
-      } catch {
-        // ignore
-      }
+        if (localSessionId && computeVaultSignature() !== localVaultSig) refreshOwnerVaultSig({ reason });
+      } catch {}
       mutatingVault = false;
     }
   }
 
-  /**
-   * Advance the durable reset epoch and clear ownership BEFORE the first destructive
-   * write of a reset or restore, invalidating every other tab immediately.
-   */
   function beginDestructiveReset({ reason = "reset", expectedLifecycleGen = null } = {}) {
     requireWebMultiTabCapabilities();
-    if (expectedLifecycleGen !== null && expectedLifecycleGen !== pageLifecycleGen) {
-      throw new Error("Wallet locked");
-    }
+    if (expectedLifecycleGen !== null && expectedLifecycleGen !== pageLifecycleGen) throw new Error("Wallet locked");
     const prev = readWebSessionRecord();
-    const baseResetEpoch = prev ? prev.resetEpoch : readWebResetEpoch();
     const next = {
       v: 1,
       epoch: (prev?.epoch ?? 0) + 1,
-      resetEpoch: baseResetEpoch + 1,
+      resetEpoch: (prev ? prev.resetEpoch : readWebResetEpoch()) + 1,
       ownerTabId: null,
       sessionId: null,
       reason: String(reason || "reset"),
       vaultSig: computeVaultSignature(),
       at: Date.now(),
     };
-    writeAndVerify(next);
+    commitSession(next);
     localSessionId = null;
     localResetEpoch = next.resetEpoch;
     localVaultSig = "";
@@ -450,21 +296,15 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     return next.resetEpoch;
   }
 
-  /**
-   * Release ownership ONLY if this tab is still the exact `(tabId, sessionId)` owner
-   * (so a losing tab or delayed timer can never revoke a newer winner).
-   */
   function release({ reason = "manual_lock" } = {}) {
     const heldSession = localSessionId;
     localSessionId = null;
     localVaultSig = "";
     if (!heldSession) return false;
     const prev = readWebSessionRecord();
-    if (!prev || prev.ownerTabId !== tabId || prev.sessionId !== heldSession) {
-      return false;
-    }
+    if (!prev || prev.ownerTabId !== tabId || prev.sessionId !== heldSession) return false;
     try {
-      const next = {
+      commitSession({
         ...prev,
         epoch: prev.epoch + 1,
         ownerTabId: null,
@@ -472,8 +312,7 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
         reason: String(reason || "manual_lock"),
         vaultSig: computeVaultSignature(),
         at: Date.now(),
-      };
-      writeAndVerify(next);
+      });
       syncObservedSigs();
       pokeOtherTabs();
       return true;
@@ -482,10 +321,6 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     }
   }
 
-  /**
-   * Local-only revocation on pagehide: clears local ownership and bumps `pageLifecycleGen`
-   * so an in-flight unlock/create/restore cannot reclaim after hide — ZERO localStorage writes.
-   */
   function revokeLocally() {
     pageLifecycleGen += 1;
     localSessionId = null;
@@ -493,36 +328,23 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
   }
 
   function classifyRevokeReason(rec) {
-    if (rec?.reason === "reset") return "reset";
-    if (rec?.reason === "restore") return "restore";
+    if (rec?.reason === "reset" || rec?.reason === "restore") return rec.reason;
     if (!hasRawVault()) return "storage_changed";
     if (rec?.ownerTabId && rec.ownerTabId !== tabId) return "other_tab";
-    if (rec?.reason === "manual_lock") return "manual_lock";
-    if (rec?.reason === "auto_lock") return "auto_lock";
+    if (rec?.reason === "manual_lock" || rec?.reason === "auto_lock") return rec.reason;
     return "storage_changed";
   }
 
-  /**
-   * Re-read authoritative storage and trigger revocation (exactly once per lost session)
-   * or external-change callbacks. Because `isCurrentOwner()` is pure, prior fence checks
-   * never suppress `onRevoked()`.
-   * @param {{ key?: string | null }} [hint]
-   */
   function reconcile({ key = null } = {}) {
     const hadLocalSession = Boolean(localSessionId);
     if (hadLocalSession && !isCurrentOwner()) {
-      const rec = readWebSessionRecord();
-      const reason = classifyRevokeReason(rec);
+      const reason = classifyRevokeReason(readWebSessionRecord());
       localSessionId = null;
       localVaultSig = "";
       syncObservedSigs();
       onRevoked?.(reason);
       return { revoked: true, reason };
     }
-    // While this tab remains the valid active owner, no other tab can legitimately mutate
-    // settings/wallets/vault without revoking this tab first (handled above). Keep our
-    // observed signatures synced without firing spurious external-change redraws for this
-    // tab's own background writes (keepWalletShown, rememberNodeChain, profile switches).
     if (hadLocalSession) {
       syncObservedSigs();
       return { revoked: false, reason: "" };
@@ -534,22 +356,16 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     observedSettingsSig = nextSettingsSig;
     observedWalletsSig = nextWalletsSig;
     if (settingsChanged || walletsChanged) {
-      const rec = readWebSessionRecord();
       onExternalChange?.({
         key,
         hasVault: hasRawVault(),
         resetEpoch: readWebResetEpoch(),
-        reason: rec?.reason ?? "",
+        reason: readWebSessionRecord()?.reason ?? "",
         settingsChanged,
         walletsChanged,
       });
     }
     return { revoked: false, reason: "" };
-  }
-
-  function notifyOtherTabs() {
-    syncObservedSigs();
-    pokeOtherTabs();
   }
 
   function handleStorageEvent(event) {
@@ -559,15 +375,10 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
       const key = event?.key ?? null;
       if (key !== null && !WATCHED_STORAGE_KEYS.has(key)) return;
       reconcile({ key });
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 
-  function handleChannelMessage() {
-    // Treat BroadcastChannel messages strictly as payload-free pokes: re-read authoritative storage.
-    reconcile({ key: STORAGE_KEYS.WEB_SESSION });
-  }
+  const handleChannelMessage = () => reconcile({ key: STORAGE_KEYS.WEB_SESSION });
 
   function start() {
     syncObservedSigs();
@@ -581,24 +392,18 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     }
     try {
       globalThis.window?.addEventListener?.("storage", handleStorageEvent);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 
   function destroy() {
     try {
       channel?.removeEventListener?.("message", handleChannelMessage);
       channel?.close?.();
-    } catch {
-      // ignore
-    }
+    } catch {}
     channel = null;
     try {
       globalThis.window?.removeEventListener?.("storage", handleStorageEvent);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 
   return {
@@ -606,7 +411,7 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     lockTimeoutMs: WEB_LIFECYCLE_LOCK_TIMEOUT_MS,
     start,
     destroy,
-    lifecycleGen,
+    lifecycleGen: () => pageLifecycleGen,
     claim,
     release,
     revokeLocally,
@@ -615,7 +420,7 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     beginDestructiveReset,
     isCurrentOwner,
     isAuthoritativeOwner,
-    currentSessionId,
+    currentSessionId: () => (isCurrentOwner() ? localSessionId : null),
     currentVaultRevision: currentWebVaultRevision,
     vaultSignature: computeVaultSignature,
     resetEpoch: readWebResetEpoch,
@@ -623,6 +428,9 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     hasV1Vault,
     requireCapabilities: requireWebMultiTabCapabilities,
     reconcile,
-    notifyOtherTabs,
+    notifyOtherTabs: () => {
+      syncObservedSigs();
+      pokeOtherTabs();
+    },
   };
 }

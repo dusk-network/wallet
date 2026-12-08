@@ -95,8 +95,9 @@ describe("standalone build:web config", () => {
     expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
     expect(csp).toContain("worker-src 'self'");
     expect(csp).toContain("img-src 'self' data: blob:");
-    expect(csp).toContain("http://[::1]:*");
-    expect(csp).toContain("ws://[::1]:*");
+    expect(csp).toContain("http://127.0.0.1:*");
+    expect(csp).toContain("ws://127.0.0.1:*");
+    expect(csp).not.toContain("[::1]");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp.match(/script-src[^;]+/)?.[0]).not.toContain("blob:");
     expect(csp.match(/worker-src[^;]+/)?.[0]).not.toContain("blob:");

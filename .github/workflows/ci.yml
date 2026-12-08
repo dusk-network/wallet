@@ -114,3 +114,7 @@ jobs:
       - name: Run approval and unlock renderer tests
         timeout-minutes: 4
         run: npm run e2e -- typed-data-preview.spec.js unlock-form.spec.js approval-windows.spec.js phone.spec.js --workers=1
+
+      - name: Run standalone web E2E tests
+        timeout-minutes: 4
+        run: npm run e2e:web -- --project=chromium
