@@ -231,14 +231,19 @@ async function readKept() {
   return kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
 }
 
-function changeKept(change) {
+function changeKept(change, { lock, fence } = {}) {
+  const run = (fn) => (typeof lock === "function" ? lock(fn) : fn());
   const next = writes.then(() =>
-    withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
-      const kept = await readKept();
-      const answer = change(kept);
-      await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
-      return answer;
-    })
+    run(() =>
+      withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+        if (fence && !fence()) return false;
+        const kept = await readKept();
+        if (fence && !fence()) return false;
+        const answer = change(kept);
+        await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
+        return answer;
+      })
+    )
   );
   writes = next.catch(() => {});
   return next;
@@ -249,10 +254,11 @@ const keep = (record) =>
     kept[record.sendId] = record;
   });
 
-const forget = (sendId) =>
+const forget = (sendId, opts) =>
   changeKept((kept) => {
     delete kept[sendId];
-  });
+    return true;
+  }, opts);
 
 // Forgotten, and the payment it took the place of (`prior`, sent again from
 // Home's Send it now) back in its place: it never went out either.
@@ -318,13 +324,14 @@ const wentAfter = new Map();
 export const sendsReadBegins = () => ++steps;
 
 // Kept as not sent: whatever was being handed over for it never went.
-const endKept = (sendId, ended, error = "") =>
+const endKept = (sendId, ended, error = "", opts) =>
   changeKept((kept) => {
-    if (!kept[sendId]) return;
+    if (!kept[sendId]) return false;
     // (`usedSince`: kept by an earlier version.)
     const { hash: _hash, nonce: _nonce, stopped: _stopped, usedSince: _usedSince, ...record } = kept[sendId];
     kept[sendId] = { ...record, ended, ...(error ? { error } : {}) };
-  });
+    return true;
+  }, opts);
 
 // ----------------------------------------------------------------------------
 // The queue
@@ -1148,32 +1155,35 @@ export async function followHandedOver(host, { every = 0, txEpoch } = {}) {
   lookingUp = (async () => {
     await writes;
     const epoch = txEpoch !== undefined ? txEpoch : await host.txEpoch?.().catch(() => undefined);
+    const session = typeof host.session === "function" ? host.session() : null;
+    const canCommit = () => (typeof host.canRecover === "function" ? host.canRecover(session) : true);
+    const commitOpts = { lock: host.withWriteLock, fence: canCommit };
     const kept = await readKept().catch(() => ({}));
     for (const record of Object.values(kept)) {
       if (!record?.hash || record.went || active(record.sendId)) continue;
       try {
-        if (typeof host.canRecover === "function" && !host.canRecover()) break;
+        if (!canCommit()) break;
         // Still being handed over: neither said not sent nor followed, till it's done.
         if (typeof host.underWay === "function" && (await Promise.resolve().then(() => host.underWay(record.sendId)).catch(() => false))) continue;
         if (!checkedOnNode(record) || !record.account || !record.nonce || typeof host.check !== "function") {
-          const followed = await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch });
+          const followed = await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch, ...(session !== null ? { session } : {}) });
           if (followed === false) break;
-          await forget(record.sendId);
+          if ((await forget(record.sendId, commitOpts)) === false) break;
           continue;
         }
         const { state } = (await host.check(record).catch(() => null)) ?? { state: "unknown" };
         if (active(record.sendId)) continue;
-        if (typeof host.canRecover === "function" && !host.canRecover()) break;
+        if (!canCommit()) break;
         if (state === "in") {
-          const followed = await host.follow({ record, hash: record.hash, txEpoch: epoch });
+          const followed = await host.follow({ record, hash: record.hash, txEpoch: epoch, ...(session !== null ? { session } : {}) });
           if (followed === false) break;
-          await forget(record.sendId);
+          if ((await forget(record.sendId, commitOpts)) === false) break;
         } else if (state === "absent") {
           await host.release?.(record.sendId).catch(() => {});
-          await endKept(record.sendId, record.stopped ?? "closed");
+          if ((await endKept(record.sendId, record.stopped ?? "closed", "", commitOpts)) === false) break;
         } else if (state === "replaced") {
           await host.release?.(record.sendId).catch(() => {});
-          await endKept(record.sendId, "failed", REPLACED_TEXT);
+          if ((await endKept(record.sendId, "failed", REPLACED_TEXT, commitOpts)) === false) break;
         } else {
           continue;
         }

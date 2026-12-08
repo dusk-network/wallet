@@ -107,6 +107,8 @@ export function installWebHistory({
   let lastContext = null;
   let lastRoute = "";
   let lastScreenKey = "";
+  let lastOverlayCount = 0;
+  let lastMenuOpen = false;
   // Top-level public route sitting underneath the currently pushed sub-flow stack
   // (e.g. "home" when opening Add wallet from the header menu on Home).
   let flowBaseRoute = currentEntry.depth === 0 ? currentEntry.route : "";
@@ -122,6 +124,10 @@ export function installWebHistory({
   let suppressTimer = null;
   let pendingSyncAfterSuppress = false;
   let preservePressingAfterSuppress = false;
+  let interactSyncTimer = null;
+  // Active multi-entry Back unwind target when jumping across multiple live sub-flow steps
+  // (e.g. Check phrase -> Recovery phrase -> Add wallet via history.go(-2)).
+  let unwindTarget = null;
   let steppingBack = false;
   // Set when a guarded Back (`asks()`) opened a confirmation dialog: if the user clicks
   // "Leave" / "Go back", the resulting transition replaces (or steps back) instead of
@@ -190,14 +196,34 @@ export function installWebHistory({
     }
   };
 
+  const scheduleInteractSync = () => {
+    if (interactSyncTimer) clearTimeout(interactSyncTimer);
+    interactSyncTimer = setTimeout(() => {
+      interactSyncTimer = null;
+      const screen = getScreen();
+      // Only sync here for DOM-only menu/dialog opens and dismissals on the same route;
+      // route transitions sync from setApp() once render() has painted the destination screen.
+      if (screen.route !== lastRoute) return;
+      if (screen.overlayCount === lastOverlayCount && screen.menuOpen === lastMenuOpen) return;
+      sync();
+    }, 0);
+  };
+
   const onInteract = () => {
     if (steppingBack) return;
+    unwindTarget = null;
     afterPop = false;
     lastInteractionAt = Date.now();
+    // Menus and askConfirm() dialogs mutate DOM outside setApp(); sync on the next tick
+    // so opening/dismissing them pushes/pops ephemeral history entries even on a fresh route.
+    scheduleInteractSync();
   };
 
   const onInputInteract = () => {
-    onInteract();
+    if (steppingBack) return;
+    unwindTarget = null;
+    afterPop = false;
+    lastInteractionAt = Date.now();
     // Schedule after the view's own input listener has updated `data-back-asks`.
     setTimeout(ensureAskGuardEntry, 0);
   };
@@ -232,6 +258,7 @@ export function installWebHistory({
   function evictAllFlows() {
     liveFlows.clear();
     flowStack.length = 0;
+    unwindTarget = null;
   }
 
   function evictConfirmFlows() {
@@ -288,10 +315,84 @@ export function installWebHistory({
     }
   }
 
+  function noteSettled(screen) {
+    lastRoute = screen.route;
+    lastScreenKey = screen.screenKey;
+    lastOverlayCount = screen.overlayCount;
+    lastMenuOpen = screen.menuOpen;
+  }
+
+  function advanceUnwind() {
+    while (unwindTarget) {
+      const current = getScreen();
+      if (current.screenKey === unwindTarget.key || unwindTarget.remaining <= 0) {
+        unwindTarget = null;
+        noteSettled(current);
+        updateTitle(current);
+        return true;
+      }
+      // If a previous async Back step has not finished rendering yet (an unrelated sync()
+      // fired before setApp() swapped screens), wait without double-invoking backStep().
+      if (unwindTarget.waitingFromKey && current.screenKey === unwindTarget.waitingFromKey) {
+        return true;
+      }
+      unwindTarget.waitingFromKey = "";
+      const step = backStep();
+      if (!step) {
+        // Cannot step back further through intermediate screen: fall back cleanly to parent route.
+        const fallback = isWebPublicRoute(unwindTarget.route) ? unwindTarget.route : "home";
+        unwindTarget = null;
+        evictAllFlows();
+        commitReplace(
+          { duskWeb: HISTORY_VERSION, index: currentIndex, route: fallback, flowId: null, depth: 0 },
+          buildUrl(fallback)
+        );
+        handlingPop = true;
+        try {
+          if (current.hasVault || fallback === "options") onNavigate(fallback);
+        } finally {
+          handlingPop = false;
+          const settled = getScreen();
+          noteSettled(settled);
+          updateTitle(settled);
+        }
+        return true;
+      }
+      const beforeKey = current.screenKey;
+      unwindTarget.remaining -= 1;
+      steppingBack = true;
+      handlingPop = true;
+      try {
+        step();
+      } finally {
+        steppingBack = false;
+        handlingPop = false;
+      }
+      const after = getScreen();
+      if (after.screenKey === unwindTarget.key || unwindTarget.remaining <= 0) {
+        unwindTarget = null;
+        noteSettled(after);
+        updateTitle(after);
+        return true;
+      }
+      // If the handler rendered asynchronously (screenKey has not changed yet), pause and let
+      // the next setApp() -> sync() invoke the subsequent Back handler once render finishes.
+      if (after.screenKey === beforeKey) {
+        unwindTarget.waitingFromKey = beforeKey;
+        return true;
+      }
+    }
+    return false;
+  }
+
   function sync() {
     const screen = getScreen();
     updateTitle(screen);
     if (handlingPop) return;
+    if (unwindTarget) {
+      advanceUnwind();
+      return;
+    }
     if (suppressPopTarget !== null) {
       pendingSyncAfterSuppress = true;
       return;
@@ -333,6 +434,8 @@ export function installWebHistory({
       );
       lastRoute = screen.route;
       lastScreenKey = screen.screenKey;
+      lastOverlayCount = screen.overlayCount;
+      lastMenuOpen = screen.menuOpen;
       return;
     }
 
@@ -350,6 +453,8 @@ export function installWebHistory({
       }
       lastRoute = "locked";
       lastScreenKey = screen.screenKey;
+      lastOverlayCount = screen.overlayCount;
+      lastMenuOpen = screen.menuOpen;
       return;
     }
 
@@ -401,8 +506,7 @@ export function installWebHistory({
           { thenSync: needFollowUp, preservePressing: needFollowUp && pressing() }
         );
         if (popped) {
-          lastRoute = screen.route;
-          lastScreenKey = screen.screenKey;
+          noteSettled(screen);
           return;
         }
         commitReplace(
@@ -424,6 +528,8 @@ export function installWebHistory({
       }
       lastRoute = screen.route;
       lastScreenKey = screen.screenKey;
+      lastOverlayCount = screen.overlayCount;
+      lastMenuOpen = screen.menuOpen;
       ensureAskGuardEntry();
       return;
     }
@@ -439,8 +545,7 @@ export function installWebHistory({
       evictAllFlows();
       pendingGuardLeave = false;
       if (prevDepth > 0 && popBack(prevDepth, { duskWeb: HISTORY_VERSION, index: currentIndex - prevDepth, route: "", flowId: null, depth: 0 })) {
-        lastRoute = screen.route;
-        lastScreenKey = screen.screenKey;
+        noteSettled(screen);
         return;
       }
       commitReplace(
@@ -449,6 +554,8 @@ export function installWebHistory({
       );
       lastRoute = screen.route;
       lastScreenKey = screen.screenKey;
+      lastOverlayCount = screen.overlayCount;
+      lastMenuOpen = screen.menuOpen;
       return;
     }
 
@@ -485,16 +592,14 @@ export function installWebHistory({
             depth: targetFlow.depth,
           })
         ) {
-          lastRoute = screen.route;
-          lastScreenKey = screen.screenKey;
+          noteSettled(screen);
           return;
         }
         commitReplace(
           { duskWeb: HISTORY_VERSION, index: currentIndex, route: targetFlow.route, flowId: targetFlow.flowId, depth: targetFlow.depth },
           targetUrl
         );
-        lastRoute = screen.route;
-        lastScreenKey = screen.screenKey;
+        noteSettled(screen);
         return;
       }
 
@@ -522,8 +627,7 @@ export function installWebHistory({
       }
     }
 
-    lastRoute = screen.route;
-    lastScreenKey = screen.screenKey;
+    noteSettled(screen);
   }
 
   function stepIn() {
@@ -562,6 +666,11 @@ export function installWebHistory({
     }
 
     const screen = getScreen();
+    unwindTarget = null;
+    if (interactSyncTimer) {
+      clearTimeout(interactSyncTimer);
+      interactSyncTimer = null;
+    }
     const prevIndex = currentIndex;
     const prevEntry = { ...currentEntry };
     const nextIndex = target ? target.index : 0;
@@ -632,31 +741,25 @@ export function installWebHistory({
         } finally {
           handlingPop = false;
           const settled = getScreen();
-          lastRoute = settled.route;
-          lastScreenKey = settled.screenKey;
+          noteSettled(settled);
           updateTitle(settled);
         }
         return;
       }
 
-      // Live flow reached via Back from a deeper sub-step: step back cleanly.
-      if (goingBack && prevEntry.flowId && backStep()) {
-        const step = backStep();
-        if (step) {
-          steppingBack = true;
-          handlingPop = true;
-          try {
-            step();
-          } finally {
-            steppingBack = false;
-            handlingPop = false;
-            const settled = getScreen();
-            lastRoute = settled.route;
-            lastScreenKey = settled.screenKey;
-            updateTitle(settled);
-          }
-          return;
-        }
+      // Live flow reached via Back from one or more deeper sub-steps: unwind every skipped
+      // step (synchronously or across async renders) until the target flow screen is visible.
+      const stepsBack = prevIndex - nextIndex;
+      const targetMeta = liveFlows.get(target.flowId);
+      if (goingBack && prevEntry.flowId && stepsBack > 0 && backStep()) {
+        unwindTarget = {
+          key: targetMeta?.key ?? "",
+          remaining: stepsBack,
+          route: target.route,
+          flowId: target.flowId,
+        };
+        advanceUnwind();
+        return;
       }
       return;
     }
@@ -679,8 +782,7 @@ export function installWebHistory({
           steppingBack = false;
           handlingPop = false;
           const settled = getScreen();
-          lastRoute = settled.route;
-          lastScreenKey = settled.screenKey;
+          noteSettled(settled);
           updateTitle(settled);
         }
         return;
@@ -711,6 +813,11 @@ export function installWebHistory({
 
   function destroy() {
     clearSuppress();
+    unwindTarget = null;
+    if (interactSyncTimer) {
+      clearTimeout(interactSyncTimer);
+      interactSyncTimer = null;
+    }
     doc?.removeEventListener?.("click", onInteract, true);
     doc?.removeEventListener?.("keydown", onKeyInteract, true);
     doc?.removeEventListener?.("input", onInputInteract, true);

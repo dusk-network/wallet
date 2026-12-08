@@ -457,11 +457,13 @@ const waitingHost = {
   chainNonce: (record) => accountNonce(record.nodeUrl, record.account),
   ownNonce: async (record) => lastOwnNonce({ profileIndex: Number(record.profileIndex) || 0 }).nonce,
   txEpoch: () => getTxEpoch(),
-  canRecover: () => !IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner()),
+  session: IS_WEB_BUILD ? () => webSession.currentSessionId() : undefined,
+  canRecover: (expectedSession = null) => !IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner(expectedSession)),
+  withWriteLock: IS_WEB_BUILD ? (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn) : undefined,
   // Handed to the node: kept as a sent one, from when it was made, and looked
   // up by its ID at once; `unclear`, as a send with no clear answer.
-  follow: async ({ record, hash, unclear = false, txEpoch }) => {
-    const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+  follow: async ({ record, hash, unclear = false, txEpoch, session = null }) => {
+    const originSession = IS_WEB_BUILD ? (session ?? webSession.currentSessionId()) : null;
     if (IS_WEB_BUILD && !originSession) return false;
     const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
     const epoch = txEpoch !== undefined ? txEpoch : await getTxEpoch();

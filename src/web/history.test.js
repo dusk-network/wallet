@@ -830,4 +830,108 @@ describe("web/history", () => {
 
     ctrl.destroy();
   });
+
+  it("syncs DOM-only menu/dialog opens and dismissals on click without setApp(), and unwinds multi-entry Back jumps onto live sub-flows across async renders", async () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/settings");
+    const screen = {
+      route: "options",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen}`;
+      },
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 15));
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => {
+        if (screen.menuOpen) {
+          return () => {
+            screen.menuOpen = false;
+          };
+        }
+        // Async Back handlers matching real app.js (control.click() -> await render() -> setApp() -> sync()).
+        if (screen.route === "wallet_add_confirm") {
+          return () => {
+            setTimeout(() => {
+              screen.route = "wallet_add_phrase";
+              ctrl.sync();
+            }, 5);
+          };
+        }
+        if (screen.route === "wallet_add_phrase") {
+          return () => {
+            setTimeout(() => {
+              screen.route = "wallet_add";
+              ctrl.sync();
+            }, 5);
+          };
+        }
+        if (screen.route === "wallet_add") {
+          return () => {
+            setTimeout(() => {
+              screen.route = "options";
+              ctrl.sync();
+            }, 5);
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    // 1. Freshly loaded route (cursor 0): opening a menu via DOM click WITHOUT calling ctrl.sync()
+    //    pushes an ephemeral entry so Browser Back closes the menu instead of leaving the wallet!
+    ctrl.sync();
+    expect(harness.cursor).toBe(0);
+    harness.click(() => {
+      screen.menuOpen = true;
+    });
+    await tick();
+    expect(harness.cursor).toBe(1);
+    expect(harness.win.history.state.flowId).toBeTruthy();
+
+    harness.back();
+    expect(harness.cursor).toBe(0);
+    expect(screen.menuOpen).toBe(false);
+
+    // Re-open menu without ctrl.sync() and dismiss in-app without ctrl.sync() -> pops back to cursor 0!
+    harness.click(() => {
+      screen.menuOpen = true;
+    });
+    await tick();
+    expect(harness.cursor).toBe(1);
+    harness.click(() => {
+      screen.menuOpen = false;
+    });
+    await tick();
+    expect(harness.cursor).toBe(0);
+
+    // 2. Multi-entry Back jump onto a LIVE sub-flow with ASYNC renders:
+    //    Settings(0) -> wallet_add(1) -> wallet_add_phrase(2) -> wallet_add_confirm(3), then history.go(-2)!
+    for (const step of ["wallet_add", "wallet_add_phrase", "wallet_add_confirm"]) {
+      harness.click(() => {
+        screen.route = step;
+        ctrl.sync();
+      });
+    }
+    expect(harness.cursor).toBe(3);
+
+    // Jump -2 directly to live wallet_add(1): MUST unwind BOTH Check phrase -> Recovery phrase -> Add wallet!
+    harness.win.history.go(-2);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("wallet_add");
+
+    ctrl.destroy();
+  });
 });
