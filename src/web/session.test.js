@@ -451,4 +451,25 @@ describe("web/session multi-tab ownership & storage fences", () => {
     const persisted = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS));
     expect(persisted["send-unclear-drop"]).toMatchObject({ hash: "0xhanded123", nonce: "9" });
   });
+
+  it("refuses claim() when no durable vault exists or when expectedVaultSig does not match", () => {
+    const ctrl = createWebSessionController();
+    globalThis.localStorage.clear();
+
+    // Empty storage: claim() MUST fail closed and never mark this tab as current owner.
+    expect(() => ctrl.claim({ reason: "unlock" })).toThrow(/vault is missing/i);
+    expect(ctrl.isCurrentOwner()).toBe(false);
+
+    // Seed vault, then mutate it before claim({ expectedVaultSig }): MUST fail closed.
+    globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify({ version: 2, wallets: [{ id: "w1" }] }));
+    const oldSig = ctrl.vaultSignature();
+    globalThis.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify({ version: 2, wallets: [{ id: "w2" }] }));
+    expect(() => ctrl.claim({ reason: "unlock", expectedVaultSig: oldSig })).toThrow(/changed in another tab/i);
+    expect(ctrl.isCurrentOwner()).toBe(false);
+
+    // Matching expectedVaultSig succeeds cleanly.
+    const curSig = ctrl.vaultSignature();
+    ctrl.claim({ reason: "unlock", expectedVaultSig: curSig });
+    expect(ctrl.isCurrentOwner()).toBe(true);
+  });
 });

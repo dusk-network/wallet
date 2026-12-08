@@ -103,6 +103,16 @@ export function hasRawVault() {
   }
 }
 
+export function hasV1Vault() {
+  const ls = getLocalStorage();
+  if (!ls) return false;
+  try {
+    return Boolean(ls.getItem(STORAGE_KEYS.VAULT));
+  } catch {
+    return false;
+  }
+}
+
 function computeSettingsSignature() {
   const ls = getLocalStorage();
   if (!ls) return "unavailable";
@@ -289,6 +299,7 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     // While the owner itself is writing VAULT_V2 inside WALLET_LIFECYCLE_LOCK,
     // suspend the vault-signature check until refreshOwnerVaultSig updates it.
     if (!mutatingVault) {
+      if (!hasRawVault()) return false;
       const sig = computeVaultSignature();
       if (sig === "unavailable" || sig !== localVaultSig) {
         return false;
@@ -319,10 +330,13 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
    * Claim exclusive ownership for this tab (must run inside `WALLET_LIFECYCLE_LOCK`,
    * AFTER password verification / vault creation succeeds).
    */
-  function claim({ reason = "unlock", bumpReset = false, expectedLifecycleGen = null } = {}) {
+  function claim({ reason = "unlock", bumpReset = false, expectedLifecycleGen = null, expectedVaultSig = null } = {}) {
     requireWebMultiTabCapabilities();
     if (expectedLifecycleGen !== null && expectedLifecycleGen !== pageLifecycleGen) {
       throw new Error("Wallet locked");
+    }
+    if (!hasRawVault()) {
+      throw new Error("Wallet vault is missing or was cleared.");
     }
     const prev = readWebSessionRecord();
     const baseResetEpoch = prev ? prev.resetEpoch : readWebResetEpoch();
@@ -330,6 +344,9 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     const vaultSig = computeVaultSignature();
     if (vaultSig === "unavailable") {
       throw new Error("Browser storage is unavailable.");
+    }
+    if (expectedVaultSig !== null && vaultSig !== expectedVaultSig) {
+      throw new Error("Your wallet changed in another tab. Refresh and try again.");
     }
     const next = {
       v: 1,
@@ -600,8 +617,10 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     isAuthoritativeOwner,
     currentSessionId,
     currentVaultRevision: currentWebVaultRevision,
+    vaultSignature: computeVaultSignature,
     resetEpoch: readWebResetEpoch,
     hasRawVault,
+    hasV1Vault,
     requireCapabilities: requireWebMultiTabCapabilities,
     reconcile,
     notifyOtherTabs,

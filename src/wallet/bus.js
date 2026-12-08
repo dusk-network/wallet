@@ -40,6 +40,8 @@ export async function send(message) {
   return await localBusMod.localSend(message);
 }
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 /**
  * Synchronous web pagehide teardown: revokes local tab ownership and wipes
  * in-memory secrets before the `pagehide` handler returns (no dynamic import
@@ -47,6 +49,6 @@ export async function send(message) {
  * non-web builds.
  */
 export function teardownWebPageSync() {
-  if (BACKEND === "extension") return;
+  if (!IS_WEB_BUILD || BACKEND === "extension") return;
   localBusMod?.teardownWebPageSync?.();
 }

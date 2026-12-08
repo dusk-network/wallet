@@ -209,4 +209,15 @@ describe("web/paymentLink", () => {
     clearWebPaymentLinkIntent(win3);
     expect(initWebPaymentLink({ win: win3, base: "/wallet/", resetEpoch: 0, now: t0 + 1000 })).toBeNull();
   });
+
+  it("ignores wrapped payment links outside the configured deploy base prefix", () => {
+    const wrapped = encodeURIComponent(`dusk:public-${VALID_NAME}?amount=2`);
+    expect(parseWebPaymentLink(`https://apps.dusk.network/other/?link=${wrapped}`, "/wallet/")).toBeNull();
+    expect(parseWebPaymentLink(`https://apps.dusk.network/wallet-extra/?link=${wrapped}`, "/wallet/")).toBeNull();
+    // Exact base root still parses cleanly.
+    expect(parseWebPaymentLink(`https://apps.dusk.network/wallet/?link=${wrapped}`, "/wallet/")).toMatchObject({
+      to: VALID_NAME,
+      amountDusk: "2",
+    });
+  });
 });

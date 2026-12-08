@@ -152,7 +152,7 @@ function dismissBodyOverlays() {
   }
 }
 
-function applyLockedOverviewPatch({ reason = "", fromOtherTab = false } = {}) {
+function applyLockedOverviewPatch({ reason = "", fromOtherTab = false, pageHide = false } = {}) {
   try {
     const wasUnlockedBefore = Boolean(state.overview?.isUnlocked);
     // Locked here or elsewhere: whatever began unlocked is for nothing now;
@@ -163,22 +163,25 @@ function applyLockedOverviewPatch({ reason = "", fromOtherTab = false } = {}) {
     acctMenu.close();
     cancelSendPassword();
     stopArrivalChecks();
-    // A wallet being added keeps nothing of its new phrase through a lock.
-    state.route = afterLock(state.route);
-    if (state.onboard?.adding) state.onboard = { mode: null, mnemonic: null, password: "", reveal: false };
+    // A wallet being added (or any onboarding/create screen on web pagehide) keeps nothing of its phrase/password.
+    state.route = pageHide && ONBOARD_ROUTES.has(state.route) ? "onboard_welcome" : afterLock(state.route);
+    if (state.onboard?.adding || pageHide) {
+      state.onboard = { mode: null, mnemonic: null, password: "", reveal: false };
+    }
     if (IS_WEB_BUILD) {
       renderGeneration += 1;
       invalidateOverviewReads();
       netMenu.close();
       dismissBodyOverlays();
-      // Wipe secret fields, kept forms, and unlocked DOM immediately before async refresh runs.
+      if (pageHide) state.addressBook = emptyAddressBook();
+      // Wipe secret fields, kept forms, and unlocked/onboarding DOM immediately before async refresh runs.
       try {
         for (const field of app?.querySelectorAll?.(SECRET_FIELDS) ?? []) field.value = "";
         if (keptForm) {
           wipeForm(keptForm);
           keptForm = null;
         }
-        if (wasUnlockedBefore && app) {
+        if ((wasUnlockedBefore || pageHide) && app) {
           app.innerHTML = "";
           mounted = null;
           document.body.dataset.walletReady = "false";
@@ -1568,7 +1571,7 @@ try {
     keepSendOpen(event);
     if (IS_WEB_BUILD) {
       teardownWebPageSync();
-      applyLockedOverviewPatch();
+      applyLockedOverviewPatch({ pageHide: true });
     }
   });
 } catch {

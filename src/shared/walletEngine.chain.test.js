@@ -806,7 +806,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     expect(String(sent.nonce)).toBe("1");
   });
 
-  it("reserves Phoenix nullifiers in IndexedDB BEFORE propagate hits the network, preserves on unclear error, and clears on explicit refusal", async () => {
+  it("does not permanently freeze Phoenix notes on ambiguous propagate errors, reserves on success, and fences against reset epoch", async () => {
     const store = await import("./shieldedStore.js");
     await addNode(HOSTILE, 2);
     await engine.unlockWithMnemonic(MNEMONIC);
@@ -830,18 +830,14 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
       return builder;
     };
 
-    // Stub Bookkeeper.prototype.as so unshield uses our deterministic builder through real network.execute -> propagate.
     const asSpy = vi.spyOn(Bookkeeper.prototype, "as").mockImplementation(() => ({
       unshield: () => makeMockBuilder("0xphoenix_unclear"),
     }));
 
-    let reservedBeforeResponse = [];
     const answers = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
       if (String(input).endsWith("/on/transactions/propagate")) {
-        // Inspect IndexedDB BEFORE the HTTP response returns (simulating tab close right after send!).
-        reservedBeforeResponse = await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_unclear");
-        throw new TypeError("Connection closed after propagate");
+        throw new TypeError("Connection closed before answer");
       }
       return answers(input, init);
     });
@@ -850,33 +846,36 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
       engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS })
     ).rejects.toThrow();
 
-    // Reservation was ALREADY in IndexedDB BEFORE propagate answered, and stays reserved on unclear error!
-    expect(reservedBeforeResponse).toEqual([nfHex]);
-    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_unclear")).toEqual([nfHex]);
+    // Ambiguous network error must NOT permanently freeze spendable Phoenix notes.
+    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_unclear")).toEqual([]);
+    const spendableHexes = [...(await store.getSpendableNotesMap(HOSTILE, walletId, 0)).keys()].map((k) =>
+      Array.from(k, (b) => b.toString(16).padStart(2, "0")).join("")
+    );
+    expect(spendableHexes).toContain(nfHex);
 
-    // Now simulate an explicit Rusk refusal (400 matching RUSK_REFUSAL -> sent: false): reservation must be cleared cleanly!
+    // On confirmed propagation, nullifiers are reserved; if a wallet reset bumped the
+    // durable shielded epoch during propagate, the stale reservation is aborted atomically.
     asSpy.mockImplementation(() => ({
-      unshield: () => makeMockBuilder("0xphoenix_refused"),
+      unshield: () => makeMockBuilder("0xphoenix_reset_race"),
     }));
-    let reservedBeforeRefusal = [];
     vi.stubGlobal("fetch", async (input, init) => {
       if (String(input).endsWith("/on/transactions/propagate")) {
-        reservedBeforeRefusal = await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_refused");
-        return new Response(
-          JSON.stringify({
-            error: `Invalid input: Tx ${"ab".repeat(32)} not accepted: this transaction is invalid Value spent larger than account holds`,
-          }),
-          { status: 400 }
-        );
+        await store.clearShieldedStore();
       }
       return answers(input, init);
     });
 
-    await expect(
-      engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS })
-    ).rejects.toThrow();
+    await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
+    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_reset_race")).toEqual([]);
 
-    expect(reservedBeforeRefusal).toEqual([nfHex]);
-    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_refused")).toEqual([]);
+    // Normal confirmed propagation reserves pending nullifiers.
+    await store.putNotesMap(HOSTILE, walletId, 0, new Map([[nf, new Uint8Array(632)]]));
+    asSpy.mockImplementation(() => ({
+      unshield: () => makeMockBuilder("0xphoenix_ok"),
+    }));
+    vi.stubGlobal("fetch", answers);
+
+    await engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS });
+    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_ok")).toEqual([nfHex]);
   });
 });

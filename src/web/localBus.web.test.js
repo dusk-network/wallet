@@ -99,7 +99,7 @@ vi.mock("../shared/txLifecycle.js", async () => {
   };
 });
 
-const vaultHooks = vi.hoisted(() => ({ beforeCheckResetPassword: null }));
+const vaultHooks = vi.hoisted(() => ({ beforeCheckResetPassword: null, afterUnlockVault: null }));
 vi.mock("../shared/vault.js", async () => {
   const actual = await vi.importActual("../shared/vault.js");
   return {
@@ -107,6 +107,11 @@ vi.mock("../shared/vault.js", async () => {
     checkResetPassword: async (...args) => {
       if (vaultHooks.beforeCheckResetPassword) await vaultHooks.beforeCheckResetPassword();
       return actual.checkResetPassword(...args);
+    },
+    unlockVault: async (...args) => {
+      const res = await actual.unlockVault(...args);
+      if (vaultHooks.afterUnlockVault) await vaultHooks.afterUnlockVault(res);
+      return res;
     },
   };
 });
@@ -435,10 +440,13 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION)).toBe(rawBefore);
     expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-live-other"].ended).toBeUndefined();
 
-    // Once a real unlock succeeds and claims ownership, abandoned un-handed waiting sends ARE ended cleanly.
+    // Once a real unlock succeeds and claims ownership, waitingSendsOf surfaces the inactive
+    // no-hash record as ended ("closed") without mutating/mislabeling shared storage.
     const realUnlock = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
     expect(realUnlock.ok).toBe(true);
-    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-live-other"].ended).toBe("locked");
+    const { waitingSendsOf } = await import("../shared/waitingSends.js");
+    const listed = await waitingSendsOf({ walletId, nodeUrl: "https://nodes.dusk.network" });
+    expect(listed.find((r) => r.sendId === "send-live-other")).toMatchObject({ ended: "closed", waiting: false });
   });
 
   it("seeds pending Moonlight nonces from BOTH TXS and handed-over WAITING_SENDS on unlock", async () => {
@@ -947,5 +955,178 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(restoreRes.error?.message).toMatch(/wallet locked/i);
     expect(readWebResetEpoch()).toBe(epochBefore);
     expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(vaultBefore);
+  });
+
+  it("refuses DUSK_UI_UNLOCK if localStorage is cleared mid-decrypt (never claims ownership on empty vault)", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
+    await localSend({ type: "DUSK_UI_LOCK" });
+
+    // Simulate external localStorage.clear() right after unlockVault() decrypts the vault.
+    vaultHooks.afterUnlockVault = () => {
+      env.localStorage.clear();
+    };
+    try {
+      const res = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+      expect(res.error?.message).toMatch(/vault is missing|cleared/i);
+      expect(engine.unlocked).toBe(false);
+      expect(readWebSessionRecord()).toBeNull();
+    } finally {
+      vaultHooks.afterUnlockVault = null;
+    }
+
+    // Legitimate v1 -> v2 migration during DUSK_UI_UNLOCK still succeeds and claims ownership cleanly!
+    const v1Fixtures = (await import("../shared/fixtures/vault-v1.json")).default;
+    env.localStorage.clear();
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(v1Fixtures.twelve.vault));
+    const migrated = await localSend({ type: "DUSK_UI_UNLOCK", password: v1Fixtures.twelve.password });
+    expect(migrated.ok).toBe(true);
+    expect(engine.unlocked).toBe(true);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeTruthy();
+    expect(readWebSessionRecord()?.sessionId).toBeTruthy();
+  });
+
+  it("scrubs first-wallet onboarding mnemonic DOM and state.onboard synchronously on pagehide", async () => {
+    const savedNavigator = globalThis.navigator;
+    const { installFakeDom } = await import("../ui/testing/fakeDom.js");
+    const dom = installFakeDom({ pathname: "/wallet/" });
+    dom.document.body.innerHTML = "";
+    const headerHost = dom.document.createElement("div");
+    headerHost.id = "header-actions";
+    const appHost = dom.document.createElement("div");
+    appHost.id = "app";
+    dom.document.body.append(headerHost, appHost);
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.document);
+    vi.stubGlobal("localStorage", env.localStorage);
+    vi.stubGlobal("navigator", savedNavigator);
+
+    await import("../ui/popup/app.js");
+    const { state } = await import("../ui/popup/state.js");
+
+    // First-wallet Create (hasVault === false, isUnlocked === false, adding unset):
+    // phrase words rendered in div elements and secrets in state.onboard.
+    state.overview = { hasVault: false, isUnlocked: false };
+    state.route = "onboard_create_phrase";
+    state.onboard = {
+      mode: "create",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "SuperSecretPassword1!",
+      reveal: true,
+    };
+    const wordEl = dom.document.createElement("div");
+    wordEl.className = "srp-word-text";
+    wordEl.textContent = "abandon";
+    appHost.appendChild(wordEl);
+
+    // Fire real production pagehide listener and assert SYNCHRONOUSLY.
+    dom.window.dispatchEvent(new Event("pagehide"));
+    expect(appHost.textContent).not.toContain("abandon");
+    expect(appHost.children.length).toBe(0);
+    expect(state.onboard.mnemonic).toBeNull();
+    expect(state.onboard.password).toBe("");
+    expect(state.route).toBe("onboard_welcome");
+  });
+
+  it("preserves WAITING_SENDS with hash/nonce if putTxMeta fails (e.g. quota error) after a successful send handover", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const created = await localSend({
+      type: "DUSK_UI_CREATE_WALLET",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "Password123!",
+    });
+    const walletId = created.accounts[0];
+    const sendId = "send-quota-preserve";
+    let handOverFn = null;
+    const engineMod = await import("../shared/walletEngine.js");
+    // Capture the real handOver hook registered by localBus via noteHandingOver -> WAITING_SENDS.
+    const setHookCalls = engineMod.setHandOverHook.mock.calls;
+    handOverFn = setHookCalls[setHookCalls.length - 1]?.[0];
+    expect(typeof handOverFn).toBe("function");
+
+    // Simulate storage quota failure ONLY when persisting TXS (putTxMeta), while WAITING_SENDS succeeds.
+    const origSetItem = env.localStorage.setItem.bind(env.localStorage);
+    env.localStorage.setItem = (k, v) => {
+      if (k === STORAGE_KEYS.TXS) throw new DOMException("Quota exceeded", "QuotaExceededError");
+      return origSetItem(k, v);
+    };
+    engine.sendTransaction.mockImplementationOnce(async () => {
+      await handOverFn({ sendId, hash: "0xquota_tx", nonce: "7" });
+      return { hash: "0xquota_tx", nonce: "7" };
+    });
+
+    try {
+      const res = await localSend({
+        type: "DUSK_UI_SEND_TX",
+        sendId,
+        walletId,
+        params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.result.hash).toBe("0xquota_tx");
+      // TXS write failed -> WAITING_SENDS MUST retain the record with hash + nonce!
+      const waiting = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS) || "{}");
+      expect(waiting[sendId]).toMatchObject({ hash: "0xquota_tx", nonce: "7" });
+    } finally {
+      env.localStorage.setItem = origSetItem;
+    }
+  });
+
+  it("blocks revoked tab DUSK_UI_DROP_UNSENT from deleting WAITING_SENDS while queued on WALLET_LIFECYCLE_LOCK", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
+    const created = await localSend({
+      type: "DUSK_UI_CREATE_WALLET",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "Password123!",
+    });
+    const walletId = created.accounts[0];
+    env.localStorage.setItem(
+      STORAGE_KEYS.WAITING_SENDS,
+      JSON.stringify({
+        "send-unsent-fence": {
+          sendId: "send-unsent-fence",
+          walletId,
+          nodeUrl: "https://nodes.dusk.network",
+          profileIndex: 0,
+          privacy: "public",
+          to: "alice.dusk",
+          lux: "1000000000",
+          feeLux: "1000000",
+          memo: "",
+          at: Date.now(),
+          ended: "closed",
+        },
+      })
+    );
+
+    // Hold WALLET_LIFECYCLE_LOCK while Tab A initiates DUSK_UI_DROP_UNSENT, then another tab steals ownership!
+    let releaseLock;
+    let enteredLock;
+    const atLock = new Promise((r) => (enteredLock = r));
+    const lockHold = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      enteredLock();
+      await new Promise((r) => (releaseLock = r));
+    });
+    await atLock;
+
+    const dropPromise = localSend({ type: "DUSK_UI_DROP_UNSENT", sendId: "send-unsent-fence" });
+    await new Promise((r) => setTimeout(r, 15));
+    // Tab B takes over ownership in localStorage before WALLET_LIFECYCLE_LOCK is released.
+    const cur = readWebSessionRecord();
+    env.localStorage.setItem(
+      STORAGE_KEYS.WEB_SESSION,
+      JSON.stringify({ ...cur, epoch: cur.epoch + 1, ownerTabId: "tab-other", sessionId: "sess-other" })
+    );
+    releaseLock();
+    await lockHold;
+
+    const res = await dropPromise;
+    expect(res.error?.message).toMatch(/wallet locked/i);
+    // Revoked tab MUST NOT have deleted WAITING_SENDS!
+    const kept = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS) || "{}");
+    expect(kept["send-unsent-fence"]).toBeTruthy();
   });
 });

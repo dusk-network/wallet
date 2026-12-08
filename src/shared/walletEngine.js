@@ -30,7 +30,6 @@ import { SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
 
 import {
   clearNotes,
-  clearPendingNullifiersForTx,
   countNotes,
   ensureShieldedMeta,
   getNotesMap,
@@ -733,6 +732,10 @@ export function setShieldedWriteFence(fn) {
   shieldedWriteFence = typeof fn === "function" ? fn : null;
 }
 
+// Check-then-write ownership fence evaluated before each shielded IDB chunk/meta
+// write (not inside the IDB transaction; cross-tab resets are separately fenced
+// atomically inside the transaction via expectedEpoch). A newly revoked tab can
+// at most land one already-computed chunk from the same vault epoch before aborting.
 function assertShieldedWriteAllowed() {
   if (!state.unlocked || (shieldedWriteFence && !shieldedWriteFence())) {
     throw new StaleShieldedEpochError();
@@ -1627,73 +1630,17 @@ function sayRefusalsPlainly(network) {
       }
       if (step !== "propagate" || !args[0] || typeof args[0] !== "object") return asked(...args);
       const bytes = args[0];
-      const handTo = async () => {
+      const handTo = () => {
         // Final pre-propagation ownership/lock fence (covers all txs, with or without sendId).
         if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
-          throw markSent(new Error("Wallet locked"), { sent: false });
+          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
         }
-        // Fast-path cancellation check before persisting any Phoenix reservation.
-        const gateId = gateOfBytes.get(bytes);
-        if (gateId && sendGates.get(gateId) === "cancelled") {
-          throw markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true });
-        }
-        // For Phoenix transactions, durably reserve spent nullifiers BEFORE propagation
-        // so closing or reloading the tab immediately after the node accepts the tx never
-        // loses the reservation (preventing a new tab from double-spending the same notes).
-        const phoenix = phoenixMetaOfBytes.get(bytes);
-        let reserved = false;
-        if (phoenix) {
-          const saved = await persistPendingNullifiersForTx(
-            { hash: phoenix.hash, nullifiers: phoenix.nullifiers },
-            phoenix.profileIndex,
-            phoenix.session
-          );
-          if (!saved) {
-            throw markSent(new Error("Wallet locked"), { sent: false });
-          }
-          // Re-verify ownership/lock and send gate after the IDB reservation await before hitting the network.
-          if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
-            await clearPendingNullifiersForTx(
-              phoenix.session.netKey,
-              phoenix.session.walletId,
-              phoenix.profileIndex,
-              phoenix.hash
-            ).catch(() => {});
-            throw markSent(new Error("Wallet locked"), { sent: false });
-          }
-          if (!handOver(bytes)) {
-            await clearPendingNullifiersForTx(
-              phoenix.session.netKey,
-              phoenix.session.walletId,
-              phoenix.profileIndex,
-              phoenix.hash
-            ).catch(() => {});
-            throw markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true });
-          }
-          phoenixPreReserved.add(bytes);
-          reserved = true;
-        } else if (!handOver(bytes)) {
-          // A send called off is refused here, before it reaches the node; one
-          // not called off can't be from here on.
-          throw markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true });
-        }
+        // A send called off is refused here, before it reaches the node; one
+        // not called off can't be from here on.
+        if (!handOver(bytes)) return Promise.reject(markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true }));
         // From here it may reach the node, whatever comes back.
         handedOver.add(bytes);
-        try {
-          return await asked(...args);
-        } catch (error) {
-          // Explicit node refusal (sent: false): nothing entered mempool/chain, so release reservation.
-          if (reserved && error?.data?.sent === false) {
-            await clearPendingNullifiersForTx(
-              phoenix.session.netKey,
-              phoenix.session.walletId,
-              phoenix.profileIndex,
-              phoenix.hash
-            ).catch(() => {});
-            phoenixPreReserved.delete(bytes);
-          }
-          throw error;
-        }
+        return asked(...args);
       };
       // A payment from Send is kept with its transaction's ID and nonce
       // first: never handed over without them.
@@ -1788,21 +1735,6 @@ const nonceOfBytes = new WeakMap();
 const nonceKeyOfBuilder = new WeakMap();
 const toldOfBuilders = new WeakSet();
 const toldOfBytes = new WeakSet();
-// Phoenix builder/bytes metadata for durable pre-propagation nullifier reservation.
-const phoenixMetaOfBuilder = new WeakMap();
-const phoenixMetaOfBytes = new WeakMap();
-const phoenixPreReserved = new WeakSet();
-
-async function executePhoenixTransaction(network, tx, profileIndex, session, sendId = "") {
-  if (tx && typeof tx === "object") {
-    phoenixMetaOfBuilder.set(tx, { profileIndex, session });
-  }
-  const result = await network.execute(sendId ? gated(tx, sendId) : tx);
-  if (!result?.buffer || !phoenixPreReserved.has(result.buffer)) {
-    await persistPendingNullifiersForTx(result, profileIndex, session);
-  }
-  return result;
-}
 
 // A public payment from Send handed over without a clear answer, by its
 // send's ID: the transaction made for it, as it is, to send again once should
@@ -1878,7 +1810,6 @@ function sayWhetherItWent(network) {
     const sendId = tx && typeof tx === "object" ? gateOfBuilder.get(tx) : undefined;
     const told = Boolean(sendId) && toldOfBuilders.has(tx);
     const nonceKey = sendId ? nonceKeyOfBuilder.get(tx) : undefined;
-    const phoenixMeta = tx && typeof tx === "object" ? phoenixMetaOfBuilder.get(tx) : undefined;
     if (build) {
       tx.build = async function (...args) {
         built = await build.apply(this, args);
@@ -1888,13 +1819,6 @@ function sayWhetherItWent(network) {
             hashOfBytes.set(built.buffer, String(built.hash ?? ""));
             if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
             if (told) toldOfBytes.add(built.buffer);
-          }
-          if (phoenixMeta && Array.isArray(built.nullifiers) && built.nullifiers.length && built.hash) {
-            phoenixMetaOfBytes.set(built.buffer, {
-              ...phoenixMeta,
-              hash: String(built.hash),
-              nullifiers: built.nullifiers,
-            });
           }
         }
         return built;
@@ -3628,7 +3552,8 @@ async function executeStakeTransaction(idx, params, makeTx) {
     const tx = await makeTx();
     await assertApprovalContext(params, idx);
     const session = walletSession();
-    const result = await executePhoenixTransaction(state.network, tx, idx, session);
+    const result = await state.network.execute(tx);
+    await persistPendingNullifiersForTx(result, idx, session);
     return { hash: result.hash, nullifiers: result.nullifiers };
   });
 }
@@ -3723,7 +3648,8 @@ export async function transfer(params) {
       await assertApprovalContext(params, idx);
 
       const session = walletSession();
-      const result = await executePhoenixTransaction(network, tx, idx, session, sendId);
+      const result = await network.execute(gated(tx, sendId));
+      await persistPendingNullifiersForTx(result, idx, session);
       return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
     });
   }
@@ -3843,7 +3769,8 @@ async function sendTransactionUnlocked(params) {
       await assertApprovalContext(params, idx);
 
       const session = walletSession();
-      const result = await executePhoenixTransaction(network, tx, idx, session);
+      const result = await network.execute(tx);
+      await persistPendingNullifiersForTx(result, idx, session);
       return { hash: result.hash, nullifiers: result.nullifiers };
     });
   }
@@ -4029,7 +3956,8 @@ async function sendTransactionUnlocked(params) {
         await assertApprovalContext(params, idx);
 
         const session = walletSession();
-        const result = await executePhoenixTransaction(network, tx, idx, session);
+        const result = await network.execute(tx);
+        await persistPendingNullifiersForTx(result, idx, session);
         return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
       });
     }

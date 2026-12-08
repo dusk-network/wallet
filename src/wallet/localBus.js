@@ -39,7 +39,7 @@ import { isPhone } from "../ui/lib/device.js";
 import { clearContacts, contactsStore, keepOnlyContactsOf, moveLegacyContacts } from "../shared/contactsStore.js";
 import { formatDusk } from "../shared/amount.js";
 import { shortAddress } from "../ui/lib/strings.js";
-import { cancelWaitingSend, checkedOnNode, dropLocalWaitingQueue, dropUnsent, endAbandonedWaitingSends, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, stopWaitingSends, waitingForNetwork, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
+import { cancelWaitingSend, checkedOnNode, dropLocalWaitingQueue, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, setWaitingWriteGuard, stopWaitingSends, waitingForNetwork, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
 import { withKeptBalances } from "../shared/keptBalances.js";
 import { TX_KIND } from "../shared/constants.js";
 import {
@@ -101,10 +101,20 @@ import { createWebSessionController } from "../web/session.js";
 // Build-time target guard so web multi-tab coordination tree-shakes cleanly out of Tauri/extension builds.
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
-function withLifecycleLock(fn) {
-  return IS_WEB_BUILD
+function withLifecycleLock(fn, { timeout = true } = {}) {
+  return IS_WEB_BUILD && timeout
     ? withStorageLock(WALLET_LIFECYCLE_LOCK, fn, { timeoutMs: webSession.lockTimeoutMs })
     : withStorageLock(WALLET_LIFECYCLE_LOCK, fn);
+}
+
+function runWebOwner(fn, { notify = false, expectedSessionId = null } = {}) {
+  if (!IS_WEB_BUILD) return fn();
+  return withLifecycleLock(async () => {
+    assertWebOwner(expectedSessionId);
+    const res = await fn();
+    if (notify) webSession.notifyOtherTabs();
+    return res;
+  });
 }
 
 let webRevokeDrain = Promise.resolve();
@@ -149,6 +159,10 @@ if (IS_WEB_BUILD && webSession) {
     // Independent txStore writers always acquire WALLET_LIFECYCLE_LOCK (with no 15s
     // interactive timeout); awaited nested writers that already hold WALLET_LIFECYCLE_LOCK
     // pass `lock: false` explicitly so unrelated concurrent writes can never skip locking.
+    lock: (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
+  });
+  setWaitingWriteGuard({
+    fence: () => webSession.isCurrentOwner(),
     lock: (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
   });
 }
@@ -459,7 +473,6 @@ const waitingHost = {
   txEpoch: () => getTxEpoch(),
   session: IS_WEB_BUILD ? () => webSession.currentSessionId() : undefined,
   canRecover: (expectedSession = null) => !IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner(expectedSession)),
-  withWriteLock: IS_WEB_BUILD ? (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn) : undefined,
   // Handed to the node: kept as a sent one, from when it was made, and looked
   // up by its ID at once; `unclear`, as a send with no clear answer.
   follow: async ({ record, hash, unclear = false, txEpoch, session = null }) => {
@@ -502,7 +515,8 @@ const waitingHost = {
 // be kept isn't handed over. Those being handed over as the app stopped are
 // looked up on the node.
 setHandOverHook(async ({ sendId, hash, nonce }) => {
-  if (!(await noteHandingOver(sendId, { hash, nonce }, waitingHost))) throw new Error("Not kept");
+  // Always invoked inside DUSK_UI_SEND_TX's WALLET_LIFECYCLE_LOCK attempt.
+  if (!(await noteHandingOver(sendId, { hash, nonce }, waitingHost, { lock: false }))) throw new Error("Not kept");
 });
 // On standalone web, only the lease-owning tab reconciles handed-over payments
 // (opening a second locked tab must never mark another tab's in-flight send "not sent").
@@ -521,7 +535,8 @@ tellWaitingForApp();
 // The wallet locks: a payment waiting for the network goes out only while its wallet is open.
 async function lockWallet() {
   clearSendPasswordTickets();
-  await stopWaitingSends("locked", waitingHost).catch(() => {});
+  // Always invoked inside WALLET_LIFECYCLE_LOCK (DUSK_UI_LOCK, lockIfIdle, Reset, Restore, removeWallet).
+  await stopWaitingSends("locked", waitingHost, { lock: false }).catch(() => {});
   lock();
   tellWaitingForApp();
 }
@@ -701,36 +716,32 @@ export async function localSend(message) {
     // Gone long enough without one: locked before anything is answered.
     await lockIfIdle().catch(() => {});
     if (message?.type === "DUSK_UI_SET_AUTO_LOCK") {
-      if (IS_WEB_BUILD) {
-        return await withLifecycleLock(async () => {
-          assertWebOwner();
+      return await runWebOwner(
+        async () => {
           const next = await setSettings({ autoLockTimeoutMinutes: normalizeAutoLock(message.autoLockTimeoutMinutes ?? 0) });
           lastActivity = Date.now();
-          webSession.notifyOtherTabs();
           return { ok: true, autoLockTimeoutMinutes: next.autoLockTimeoutMinutes };
-        });
-      }
-      const next = await setSettings({ autoLockTimeoutMinutes: normalizeAutoLock(message.autoLockTimeoutMinutes ?? 0) });
-      lastActivity = Date.now();
-      return { ok: true, autoLockTimeoutMinutes: next.autoLockTimeoutMinutes };
+        },
+        { notify: true }
+      );
     }
     // Fenced wallet-private writes from Settings/Receive on standalone web (profile names & payment requests).
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_ACCOUNT_NAME") {
-      return await withLifecycleLock(async () => {
-        assertWebOwner();
-        const status = engineStatus();
-        if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-        if (!String(message.walletId ?? "").trim()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet ID required");
-        assertScreenWallet(message, status);
-        const walletId = String(status.accounts?.[0] ?? "").trim();
-        const map = await setAccountName(walletId, Number(message.index) || 0, message.name);
-        webSession.notifyOtherTabs();
-        return { ok: true, result: map };
-      });
+      return await runWebOwner(
+        async () => {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          if (!String(message.walletId ?? "").trim()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet ID required");
+          assertScreenWallet(message, status);
+          const walletId = String(status.accounts?.[0] ?? "").trim();
+          const map = await setAccountName(walletId, Number(message.index) || 0, message.name);
+          return { ok: true, result: map };
+        },
+        { notify: true }
+      );
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_REMEMBER_REQUEST") {
-      return await withLifecycleLock(async () => {
-        assertWebOwner();
+      return await runWebOwner(async () => {
         const status = engineStatus();
         if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
         if (!String(message.walletId ?? "").trim()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet ID required");
@@ -746,36 +757,39 @@ export async function localSend(message) {
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_SEND_PASSWORD") {
       const originSession = webSession.currentSessionId();
       assertWebOwner(originSession);
-      return await withLifecycleLock(async () => {
-        assertWebOwner(originSession);
-        const status = engineStatus();
-        if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-        const limit = message.limitLux === null ? null : String(message.limitLux ?? "");
-        if (limit !== null && !/^\d+$/.test(limit)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That isn't an amount.");
-        await checkVaultPassword(message.password, status.walletKey);
-        assertWebOwner(originSession);
-        await setSendPasswordLimit(limit);
-        webSession.notifyOtherTabs();
-        return { ok: true };
-      });
+      return await runWebOwner(
+        async () => {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          const limit = message.limitLux === null ? null : String(message.limitLux ?? "");
+          if (limit !== null && !/^\d+$/.test(limit)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That isn't an amount.");
+          await checkVaultPassword(message.password, status.walletKey);
+          assertWebOwner(originSession);
+          await setSendPasswordLimit(limit);
+          return { ok: true };
+        },
+        { notify: true, expectedSessionId: originSession }
+      );
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SEND_PASSWORD_PROVE") {
       const originSession = webSession.currentSessionId();
       assertWebOwner(originSession);
-      return await withLifecycleLock(async () => {
-        assertWebOwner(originSession);
-        const res = await handleUiCommand(message, {
-          engineCall: localEngineCall,
-          ensureEngineConfigured,
-          getEngineStatus: engineStatus,
-        });
-        if (!webSession.isCurrentOwner(originSession)) {
-          clearSendPasswordTickets();
-          webSession.reconcile();
-          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-        }
-        return res;
-      });
+      return await runWebOwner(
+        async () => {
+          const res = await handleUiCommand(message, {
+            engineCall: localEngineCall,
+            ensureEngineConfigured,
+            getEngineStatus: engineStatus,
+          });
+          if (!webSession.isCurrentOwner(originSession)) {
+            clearSendPasswordTickets();
+            webSession.reconcile();
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          }
+          return res;
+        },
+        { expectedSessionId: originSession }
+      );
     }
     if (
       IS_WEB_BUILD &&
@@ -784,33 +798,33 @@ export async function localSend(message) {
         message?.type === "DUSK_UI_SET_HIDE_BALANCES" ||
         message?.type === "DUSK_UI_SET_LOCK_ON_LEAVE")
     ) {
-      return await withLifecycleLock(async () => {
-        assertWebOwner();
-        const res = await handleUiCommand(message, {
-          engineCall: localEngineCall,
-          ensureEngineConfigured,
-          getEngineStatus: engineStatus,
-        });
-        if (message?.type === "DUSK_UI_SET_HIDE_BALANCES") {
-          await Promise.all([tellWaitingForApp(), tellAppAmounts().catch(() => {})]);
-        }
-        webSession.notifyOtherTabs();
-        return res;
-      });
+      return await runWebOwner(
+        async () => {
+          const res = await handleUiCommand(message, {
+            engineCall: localEngineCall,
+            ensureEngineConfigured,
+            getEngineStatus: engineStatus,
+          });
+          if (message?.type === "DUSK_UI_SET_HIDE_BALANCES") {
+            await Promise.all([tellWaitingForApp(), tellAppAmounts().catch(() => {})]);
+          }
+          return res;
+        },
+        { notify: true }
+      );
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_CONTACTS") {
       assertWebOwner();
       // uiCommands.js acquires WALLET_LIFECYCLE_LOCK when op === "clear" or message.walletId is set;
       // only wrap here when neither is present to avoid re-entering non-reentrant Web Locks.
       if (message.op !== "list" && message.op !== "clear" && !message.walletId) {
-        return await withLifecycleLock(async () => {
-          assertWebOwner();
-          return await handleUiCommand(message, {
+        return await runWebOwner(() =>
+          handleUiCommand(message, {
             engineCall: localEngineCall,
             ensureEngineConfigured,
             getEngineStatus: engineStatus,
-          });
-        });
+          })
+        );
       }
     }
     const common = await handleUiCommand(message, {
@@ -844,7 +858,7 @@ export async function localSend(message) {
       },
       // Another wallet: what waited to go out on the one before doesn't.
       beforeSwitch: () => {
-        stopWaitingSends("switched", waitingHost).catch(() => {});
+        stopWaitingSends("switched", waitingHost, { lock: false }).catch(() => {});
       },
       afterSwitch: IS_WEB_BUILD
         ? async () => {
@@ -865,25 +879,48 @@ export async function localSend(message) {
       return await withLifecycleLock(async () => {
         if (engineStatus().isUnlocked) return { ok: true, accounts: getAccounts() };
         if (isUnlocked()) lock();
+        let preVaultSig = "";
+        let hadV1Before = false;
         if (IS_WEB_BUILD) {
           webSession.requireCapabilities();
           if (webSession.lifecycleGen() !== entryLifecycleGen) {
             throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
           }
+          if (!webSession.hasRawVault()) {
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "No wallet found");
+          }
+          preVaultSig = webSession.vaultSignature();
+          hadV1Before = webSession.hasV1Vault();
         }
         // Every wallet the password opens, the one unlocked last unlocked again.
         // Password verification runs BEFORE touching WEB_SESSION so a wrong password never revokes the owner tab.
         const { wallets } = await unlockVault(message.password);
-        if (IS_WEB_BUILD && webSession.lifecycleGen() !== entryLifecycleGen) {
-          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+        let expectedVaultSig = preVaultSig;
+        if (IS_WEB_BUILD) {
+          if (webSession.lifecycleGen() !== entryLifecycleGen) {
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          }
+          if (!webSession.hasRawVault()) {
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet vault is missing or was cleared.");
+          }
+          const postVaultSig = webSession.vaultSignature();
+          if (postVaultSig !== preVaultSig) {
+            // Only allow a signature change caused by this unlock's own v1 -> v2 migration.
+            if (!hadV1Before || webSession.hasV1Vault()) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
+            }
+            const migrated = await loadVault();
+            const migratedIds = new Set(Array.isArray(migrated?.wallets) ? migrated.wallets.map((w) => w?.id) : []);
+            if (!wallets.length || !wallets.every((w) => migratedIds.has(w?.id))) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
+            }
+            expectedVaultSig = postVaultSig;
+          }
         }
         lastActivity = Date.now();
         await ensureEngineConfigured();
         if (IS_WEB_BUILD) {
-          webSession.claim({ reason: "unlock", expectedLifecycleGen: entryLifecycleGen });
-          // Claimant settles any abandoned un-handed waiting sends AFTER claim succeeds
-          // so a failed claim never marks another live owner's queued sends as ended.
-          await endAbandonedWaitingSends("locked").catch(() => {});
+          webSession.claim({ reason: "unlock", expectedLifecycleGen: entryLifecycleGen, expectedVaultSig });
         }
         try {
           await unlockWallets({ wallets, walletKey: (await getWalletDirectory().catch(() => ({}))).active });
@@ -910,12 +947,15 @@ export async function localSend(message) {
     }
 
     if (message?.type === "DUSK_UI_LOCK") {
-      return await withLifecycleLock(async () => {
-        await lockWallet();
-        if (IS_WEB_BUILD) webSession.release({ reason: "manual_lock" });
-        if (isUnlocked()) throw new Error("Wallet lock did not complete");
-        return { ok: true };
-      });
+      return await withLifecycleLock(
+        async () => {
+          await lockWallet();
+          if (IS_WEB_BUILD) webSession.release({ reason: "manual_lock" });
+          if (isUnlocked()) throw new Error("Wallet lock did not complete");
+          return { ok: true };
+        },
+        { timeout: false }
+      );
     }
 
     if (message?.type === "DUSK_UI_RESET_WALLET") {
@@ -1328,16 +1368,13 @@ export async function localSend(message) {
     // Notices for money coming in (android/ArrivalJob.kt): turned on or off in
     // Settings, and the open wallet's token for their taps.
     if (message?.type === "DUSK_UI_SET_INCOMING_NOTICES") {
-      if (IS_WEB_BUILD) {
-        return await withLifecycleLock(async () => {
-          assertWebOwner();
+      return await runWebOwner(
+        async () => {
           const next = await setSettings({ incomingNotices: message.on === true });
-          webSession.notifyOtherTabs();
           return { ok: true, incomingNotices: next.incomingNotices !== false };
-        });
-      }
-      const next = await setSettings({ incomingNotices: message.on === true });
-      return { ok: true, incomingNotices: next.incomingNotices !== false };
+        },
+        { notify: true }
+      );
     }
     if (message?.type === "DUSK_UI_INCOMING_TOKEN") {
       const status = engineStatus();
@@ -1429,8 +1466,15 @@ export async function localSend(message) {
 
     // Don't send on a payment from Send that wasn't sent.
     if (message?.type === "DUSK_UI_DROP_UNSENT") {
-      assertWebOwner();
-      return { ok: true, result: { dropped: await dropUnsent(String(message.sendId ?? "")) } };
+      const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+      assertWebOwner(originSession);
+      const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+      const dropped = await dropUnsent(String(message.sendId ?? ""), fence ? { fence } : undefined);
+      if (IS_WEB_BUILD && !webSession.isCurrentOwner(originSession)) {
+        webSession.reconcile();
+        throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+      }
+      return { ok: true, result: { dropped } };
     }
 
     // Send it now, on a send of the wallet's own the node never had after a
@@ -1480,8 +1524,7 @@ export async function localSend(message) {
     // went after all (txReconcile.js). One another took the place of goes.
     if (message?.type === "DUSK_UI_DROP_TX") {
       const hash = String(message.hash ?? "");
-      const runDrop = async () => {
-        if (IS_WEB_BUILD) assertWebOwner();
+      return await runWebOwner(async () => {
         const meta = await getTxMeta(hash);
         if (IS_WEB_BUILD) {
           const status = engineStatus();
@@ -1498,8 +1541,7 @@ export async function localSend(message) {
         const dropped = meta?.status === "not_sent";
         if (dropped) await forgetTxs([hash], { lock: false });
         return { ok: true, result: { dropped } };
-      };
-      return IS_WEB_BUILD ? await withLifecycleLock(runDrop) : await runDrop();
+      });
     }
 
     // UI initiated transaction (from the wallet popup)
@@ -1547,15 +1589,15 @@ export async function localSend(message) {
         if (!hash) return tried;
         const nodeUrl = tried.nodeUrl || (await getSettings())?.nodeUrl || "";
         const record = submittedTxMeta(tried.baseParams, { walletId: String(tried.status.accounts?.[0] ?? ""), origin: "Wallet", nodeUrl, profileIndex: sendingProfile(tried.baseParams, tried.status), nullifiers: tried.result?.nullifiers, nonce: tried.result?.nonce }, walletSendFields(tried.baseParams, message));
-        await putTxMeta(hash, record, {
+        const persisted = await putTxMeta(hash, record, {
           epoch: tried.txEpoch,
           lock: false,
           useDefaultFence: !IS_WEB_BUILD,
           fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
-        }).catch(() => {});
-        return { ...tried, record };
+        }).catch(() => false);
+        return { ...tried, record, txPersisted: Boolean(persisted) };
       };
-      const attempt = ({ resend = false, found = null } = {}) => withLifecycleLock(async () => {
+      const attempt = ({ waited = false, resend = false, found = null } = {}) => withLifecycleLock(async () => {
         // Re-verify originating tab session inside the critical section on every attempt & retry.
         assertWebOwner(originSession);
         const status = engineStatus();
@@ -1597,23 +1639,33 @@ export async function localSend(message) {
             // A public one as it was signed: asked of the node by its nonce,
             // and sent again as it is where the node never had it (txReconcile.js).
             const signed = signedTxFields(handedOverTx({ hash }));
-            await putTxMeta(hash, unclearTxMeta(baseParams, sent, { ...walletSendFields(baseParams, message), ...signed }), {
+            const persisted = await putTxMeta(hash, unclearTxMeta(baseParams, sent, { ...walletSendFields(baseParams, message), ...signed }), {
               epoch: txEpoch,
               lock: false,
               useDefaultFence: !IS_WEB_BUILD,
               fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
-            }).catch(() => {});
+            }).catch(() => false);
+            if (!persisted) {
+              try {
+                error.data = { ...(error.data && typeof error.data === "object" ? error.data : {}), txPersisted: false };
+              } catch {
+                const wrapped = new Error(error?.message ?? String(error));
+                wrapped.data = { ...(error?.data && typeof error.data === "object" ? error.data : {}), txPersisted: false };
+                throw wrapped;
+              }
+            }
           }
           throw error;
         });
         return keptSent({ status, txEpoch, baseParams, result, nodeUrl });
-      });
+      }, { timeout: !waited });
       const { txEpoch, result, nodeUrl: sentOn, record } = sendId
         ? await sendWhenReachable({
             sendId,
             record: waitingRecordOf(message, await getSettings().then((settings) => ({ nodeUrl: settings.nodeUrl, profileIndex: Number(settings.selectedAccountIndex ?? 0) || 0 }))),
             attempt,
             host: waitingHost,
+            fence: IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined,
             // Sent again from Home's Send it now, in the place of the one Home said wasn't sent.
             replaces: typeof message.replaces === "string" && /^[\w-]{8,64}$/.test(message.replaces) ? message.replaces : "",
             // Gone out, or ended without: Android's notice of it waiting goes.

@@ -94,10 +94,6 @@ export function forgetRequestLink(win = globalThis.window ?? globalThis) {
   if (IS_WEB_BUILD) {
     clearWebPaymentLinkIntent(win);
     stripWebPaymentParams(win);
-    if (win && !linkGone.has(win)) {
-      linkGone.add(win);
-      win.addEventListener?.("popstate", () => stripWebPaymentParams(win));
-    }
     return;
   }
   // Whether the address on now had the link.

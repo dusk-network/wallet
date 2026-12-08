@@ -33,11 +33,10 @@ export async function getShieldedEpoch() {
   });
 }
 
-function checkEpochInTx(tx, expectedEpoch, onOk, onStale) {
-  if (!Number.isInteger(expectedEpoch)) {
-    onOk();
-    return;
-  }
+// Check the durable reset epoch as the first request in a readwrite transaction;
+// aborting on mismatch rolls back all operations queued in the same transaction.
+function checkEpochInTx(tx, expectedEpoch, onStale) {
+  if (!Number.isInteger(expectedEpoch)) return;
   const req = tx.objectStore(STORE_META).get(RESET_EPOCH_KEY);
   req.onsuccess = () => {
     const current = Number(req.result?.epoch ?? 0) || 0;
@@ -46,9 +45,7 @@ function checkEpochInTx(tx, expectedEpoch, onOk, onStale) {
       try {
         tx.abort();
       } catch {}
-      return;
     }
-    onOk();
   };
 }
 
@@ -172,35 +169,27 @@ export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPa
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write meta"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(
-      tx,
-      expectedEpoch,
-      () => {
-        const metaStore = tx.objectStore(STORE_META);
-        const req = metaStore.get(key);
-        req.onsuccess = () => {
-          const prev = req.result || {
-            ownerKey: key,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-          };
-          written = {
-            ...prev,
-            ...metaPatch,
-            ownerKey: key,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-            updatedAt: Date.now(),
-          };
-          metaStore.put(written);
-        };
-      },
-      () => {
-        staleEpoch = true;
-      }
-    );
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    const metaStore = tx.objectStore(STORE_META);
+    const req = metaStore.get(key);
+    req.onsuccess = () => {
+      const prev = req.result || {
+        ownerKey: key,
+        networkKey: String(networkKey),
+        walletId: String(walletId || ""),
+        profileIndex: Number(profileIndex),
+      };
+      written = {
+        ...prev,
+        ...metaPatch,
+        ownerKey: key,
+        networkKey: String(networkKey),
+        walletId: String(walletId || ""),
+        profileIndex: Number(profileIndex),
+        updatedAt: Date.now(),
+      };
+      metaStore.put(written);
+    };
   });
 
   return written;
@@ -232,23 +221,15 @@ export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0,
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to create meta"));
-    checkEpochInTx(
-      tx,
-      expectedEpoch,
-      () => {
-        // Recheck within the write transaction: a sync may have committed since
-        // the initial lookup. Never replace its cursor/anchor with defaults.
-        const store = tx.objectStore(STORE_META);
-        const request = store.get(created.ownerKey);
-        request.onsuccess = () => {
-          cur = request.result;
-          if (!cur) store.put(created);
-        };
-      },
-      () => {
-        staleEpoch = true;
-      }
-    );
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    // Recheck within the write transaction: a sync may have committed since
+    // the initial lookup. Never replace its cursor/anchor with defaults.
+    const store = tx.objectStore(STORE_META);
+    const request = store.get(created.ownerKey);
+    request.onsuccess = () => {
+      cur = request.result;
+      if (!cur) store.put(created);
+    };
   });
   return cur || created;
 }
@@ -280,25 +261,17 @@ export async function clearNotes(networkKey, walletId, profileIndex = 0, { signa
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to clear shielded cache"));
     abortWithSignal(tx, signal);
-    checkEpochInTx(
-      tx,
-      expectedEpoch,
-      () => {
-        if (resetMeta) tx.objectStore(STORE_META).delete(ok);
-        for (const name of stores) {
-          const req = tx.objectStore(name).index("byOwner").openCursor(IDBKeyRange.only(ok));
-          req.onsuccess = () => {
-            const cursor = req.result;
-            if (!cursor) return;
-            cursor.delete();
-            cursor.continue();
-          };
-        }
-      },
-      () => {
-        staleEpoch = true;
-      }
-    );
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+    if (resetMeta) tx.objectStore(STORE_META).delete(ok);
+    for (const name of stores) {
+      const req = tx.objectStore(name).index("byOwner").openCursor(IDBKeyRange.only(ok));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+    }
   });
 }
 
@@ -338,48 +311,43 @@ export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, 
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write notes"));
     abortWithSignal(tx, signal);
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
 
-    const writeAll = () => {
-      const writeNotes = () => {
-        const store = tx.objectStore(STORE_NOTES);
-        for (const e of entries) {
-          store.put({
-            id: noteId(ok, e.keyHex),
-            ownerKey: ok,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-            noteKey: e.keyHex,
-            noteValue: e.buf,
-            updatedAt: Date.now(),
-          });
-        }
-      };
-
-      if (syncMeta) {
-        const metaStore = tx.objectStore(STORE_META);
-        const req = metaStore.get(ok);
-        req.onsuccess = () => {
-          const previousMeta = req.result || null;
-          metaStore.put({
-            ...previousMeta,
-            ...syncMeta,
-            ownerKey: ok,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-            updatedAt: Date.now(),
-          });
-          writeNotes();
-        };
-      } else {
-        writeNotes();
+    const writeNotes = () => {
+      const store = tx.objectStore(STORE_NOTES);
+      for (const e of entries) {
+        store.put({
+          id: noteId(ok, e.keyHex),
+          ownerKey: ok,
+          networkKey: String(networkKey),
+          walletId: String(walletId || ""),
+          profileIndex: Number(profileIndex),
+          noteKey: e.keyHex,
+          noteValue: e.buf,
+          updatedAt: Date.now(),
+        });
       }
     };
 
-    checkEpochInTx(tx, expectedEpoch, writeAll, () => {
-      staleEpoch = true;
-    });
+    if (syncMeta) {
+      const metaStore = tx.objectStore(STORE_META);
+      const req = metaStore.get(ok);
+      req.onsuccess = () => {
+        const previousMeta = req.result || null;
+        metaStore.put({
+          ...previousMeta,
+          ...syncMeta,
+          ownerKey: ok,
+          networkKey: String(networkKey),
+          walletId: String(walletId || ""),
+          profileIndex: Number(profileIndex),
+          updatedAt: Date.now(),
+        });
+        writeNotes();
+      };
+    } else {
+      writeNotes();
+    }
   });
 
   return entries.length;
@@ -618,18 +586,9 @@ export async function putPendingNullifiers(networkKey, walletId, profileIndex, n
       tx.oncomplete = () => resolve(true);
       tx.onerror = tx.onabort = () =>
         reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to write pending"));
-
-      checkEpochInTx(
-        tx,
-        expectedEpoch,
-        () => {
-          const store = tx.objectStore(STORE_PENDING);
-          for (const r of rows) store.put(r);
-        },
-        () => {
-          staleEpoch = true;
-        }
-      );
+      checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
+      const store = tx.objectStore(STORE_PENDING);
+      for (const r of rows) store.put(r);
     });
   } catch (err) {
     if (err instanceof StaleShieldedEpochError) return 0;
@@ -733,49 +692,42 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to mark spent"));
     abortWithSignal(tx, signal);
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
 
-    checkEpochInTx(
-      tx,
-      expectedEpoch,
-      () => {
-        const notes = tx.objectStore(STORE_NOTES);
-        const spent = tx.objectStore(STORE_SPENT);
-        const pending = tx.objectStore(STORE_PENDING);
+    const notes = tx.objectStore(STORE_NOTES);
+    const spent = tx.objectStore(STORE_SPENT);
+    const pending = tx.objectStore(STORE_PENDING);
 
-        for (const hex of hexes) {
-          const id = makeId(ok, hex);
-          const req = notes.get(id);
-          req.onsuccess = () => {
-            const row = req.result;
-            if (row) {
-              spent.put({
-                id,
-                ownerKey: ok,
-                networkKey: String(networkKey),
-                walletId: String(walletId || ""),
-                profileIndex: Number(profileIndex),
-                nullifier: hex,
-                noteKey: row.noteKey,
-                noteValue: row.noteValue,
-                spentAt: Date.now(),
-              });
-              notes.delete(id);
-            }
-            // Always clear pending reservation if present.
-            pending.delete(id);
-          };
-          req.onerror = () => {
-            // still clear pending best-effort
-            try {
-              pending.delete(id);
-            } catch {}
-          };
+    for (const hex of hexes) {
+      const id = makeId(ok, hex);
+      const req = notes.get(id);
+      req.onsuccess = () => {
+        const row = req.result;
+        if (row) {
+          spent.put({
+            id,
+            ownerKey: ok,
+            networkKey: String(networkKey),
+            walletId: String(walletId || ""),
+            profileIndex: Number(profileIndex),
+            nullifier: hex,
+            noteKey: row.noteKey,
+            noteValue: row.noteValue,
+            spentAt: Date.now(),
+          });
+          notes.delete(id);
         }
-      },
-      () => {
-        staleEpoch = true;
-      }
-    );
+        // Always clear pending reservation if present.
+        pending.delete(id);
+      };
+      req.onerror = () => {
+        if (staleEpoch) return;
+        // still clear pending best-effort
+        try {
+          pending.delete(id);
+        } catch {}
+      };
+    }
   });
 
   return hexes.length;
@@ -810,39 +762,31 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
     tx.onerror = tx.onabort = () =>
       reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error("Failed to unspend"));
     abortWithSignal(tx, signal);
+    checkEpochInTx(tx, expectedEpoch, () => { staleEpoch = true; });
 
-    checkEpochInTx(
-      tx,
-      expectedEpoch,
-      () => {
-        const spent = tx.objectStore(STORE_SPENT);
-        const notes = tx.objectStore(STORE_NOTES);
+    const spent = tx.objectStore(STORE_SPENT);
+    const notes = tx.objectStore(STORE_NOTES);
 
-        for (const hex of hexes) {
-          const id = makeId(ok, hex);
-          const req = spent.get(id);
-          req.onsuccess = () => {
-            const row = req.result;
-            if (row) {
-              notes.put({
-                id,
-                ownerKey: ok,
-                networkKey: String(networkKey),
-                walletId: String(walletId || ""),
-                profileIndex: Number(profileIndex),
-                noteKey: row.noteKey ?? hex,
-                noteValue: row.noteValue,
-                updatedAt: Date.now(),
-              });
-              spent.delete(id);
-            }
-          };
+    for (const hex of hexes) {
+      const id = makeId(ok, hex);
+      const req = spent.get(id);
+      req.onsuccess = () => {
+        const row = req.result;
+        if (row) {
+          notes.put({
+            id,
+            ownerKey: ok,
+            networkKey: String(networkKey),
+            walletId: String(walletId || ""),
+            profileIndex: Number(profileIndex),
+            noteKey: row.noteKey ?? hex,
+            noteValue: row.noteValue,
+            updatedAt: Date.now(),
+          });
+          spent.delete(id);
         }
-      },
-      () => {
-        staleEpoch = true;
-      }
-    );
+      };
+    }
   });
 
   return hexes.length;

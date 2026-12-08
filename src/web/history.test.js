@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { installWebHistory } from "./history.js";
 
-function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/") {
+function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/", { asyncPopstate = false } = {}) {
   const entries = [{ state: null, url: new URL(initialUrl).href }];
   let cursor = 0;
   const popListeners = new Set();
   const docListeners = new Map();
+  const pendingPops = [];
   let userActive = false;
+  let throwOnPush = false;
 
   const win = {
     document: {
@@ -51,6 +53,7 @@ function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/") {
         return entries.length;
       },
       pushState(state, _title, nextUrl) {
+        if (throwOnPush) throw new DOMException("History push blocked", "SecurityError");
         const resolved = new URL(nextUrl ?? entries[cursor].url, entries[cursor].url).href;
         entries.splice(cursor + 1);
         entries.push({ state, url: resolved });
@@ -63,9 +66,16 @@ function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/") {
       go(delta) {
         const next = cursor + delta;
         if (next < 0 || next >= entries.length) return;
-        cursor = next;
-        const ev = { state: entries[cursor].state };
-        for (const fn of [...popListeners]) fn(ev);
+        const deliver = () => {
+          cursor = next;
+          const ev = { state: entries[cursor].state };
+          for (const fn of [...popListeners]) fn(ev);
+        };
+        if (asyncPopstate) {
+          pendingPops.push(deliver);
+        } else {
+          deliver();
+        }
       },
     },
     addEventListener(type, fn) {
@@ -81,6 +91,18 @@ function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/") {
     entries,
     get cursor() {
       return cursor;
+    },
+    setThrowOnPush(flag) {
+      throwOnPush = Boolean(flag);
+    },
+    flushPopstate() {
+      while (pendingPops.length) pendingPops.shift()();
+    },
+    flushNextPopstate() {
+      if (pendingPops.length) pendingPops.shift()();
+    },
+    get pendingPopCount() {
+      return pendingPops.length;
     },
     click(fn) {
       userActive = true;
@@ -356,14 +378,23 @@ describe("web/history", () => {
     expect(harness.cursor).toBe(1);
     expect(screen.route).toBe("send");
 
-    // Typing enables asks() guard -> pressing Back invokes confirm handler, stays on cursor 1,
-    // and keeps Forward entry ("options") at index 2 intact!
+    // Typing enables asks() guard -> pressing Back OR Forward invokes confirm handler,
+    // stays on cursor 1, and keeps Forward entry ("options") at index 2 intact!
     asksFlag = true;
     harness.back();
     expect(backClicked).toHaveBeenCalledTimes(1);
     expect(harness.cursor).toBe(1);
     expect(screen.route).toBe("send");
     expect(harness.entries).toHaveLength(3);
+
+    // Forward while asks() is true MUST also trigger the discard guard (never bypass it!).
+    harness.forward();
+    expect(backClicked).toHaveBeenCalledTimes(2);
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("send");
+
+    // Once the form is no longer dirty, Forward advances cleanly to "options".
+    asksFlag = false;
     harness.forward();
     expect(screen.route).toBe("options");
     expect(harness.cursor).toBe(2);
@@ -1071,5 +1102,272 @@ describe("web/history", () => {
     expect(discardConfirm).toHaveBeenCalledTimes(2);
     expect(hB.cursor).toBe(1);
     cB.destroy();
+  });
+
+  it("handles 400ms delayed async popstate on sub-flow Finish without duplicating entries or bouncing back", async () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/settings", { asyncPopstate: true });
+    const navigated = [];
+    const screen = {
+      route: "options",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => null,
+      onNavigate: (next) => {
+        navigated.push(next);
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+    ctrl.sync();
+
+    // Settings (0) -> Add wallet (1) -> Recovery phrase (2)
+    harness.click(() => {
+      screen.route = "wallet_add";
+      ctrl.sync();
+    });
+    harness.click(() => {
+      screen.route = "wallet_add_phrase";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(3);
+    expect(harness.cursor).toBe(2);
+
+    // Finish -> Home issues history.go(-2); browser delays popstate by 400ms (past old 300ms timer!).
+    harness.click(() => {
+      screen.route = "home";
+      ctrl.sync();
+    });
+    expect(harness.pendingPopCount).toBe(1);
+    // Intermediate background redraw while popstate is still pending must NOT push prematurely.
+    ctrl.sync();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(harness.entries).toHaveLength(3);
+    expect(navigated).toEqual([]);
+
+    // Browser finally delivers popstate at 400ms -> settles to Settings (0) and pushes Home (1)!
+    harness.flushPopstate();
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("home");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+    expect(navigated).toEqual([]);
+    ctrl.destroy();
+  });
+
+  it("handles Leave after guarded Back without duplicating Home, unwinds no-vault onboarding & same-route multi-entry Back, and ignores failed pushState", async () => {
+    // 1. Home -> Send -> type -> Back -> Leave to Home pops back to index 0 (no duplicate [Home, Home]).
+    const h1 = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    let dirty1 = false;
+    const s1 = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const c1 = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => s1,
+      backStep: () =>
+        s1.route === "send"
+          ? () => {
+              s1.overlayCount = 1;
+            }
+          : null,
+      asks: () => s1.route === "send" && dirty1 && s1.overlayCount === 0,
+      onNavigate: (next) => {
+        s1.route = next;
+        c1.sync();
+      },
+      win: h1.win,
+    });
+    c1.sync();
+    h1.click(() => {
+      s1.route = "send";
+      c1.sync();
+    });
+    dirty1 = true;
+    h1.back();
+    expect(h1.cursor).toBe(1);
+    expect(s1.overlayCount).toBe(1);
+    // Confirm Leave -> returns to Home cleanly at index 0 (NO duplicate Home entry at index 1!).
+    h1.click(() => {
+      dirty1 = false;
+      s1.overlayCount = 0;
+      s1.route = "home";
+      c1.sync();
+    });
+    expect(h1.cursor).toBe(0);
+    expect(h1.entries[0].state.route).toBe("home");
+    c1.destroy();
+
+    // 2. Rejected pushState on direct-entry Send must NOT advance internal state as if guarded.
+    const h2 = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    let dirty2 = false;
+    const s2 = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 2 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const c2 = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => s2,
+      backStep: () => null,
+      asks: () => dirty2,
+      onNavigate: () => {},
+      win: h2.win,
+    });
+    c2.sync();
+    h2.setThrowOnPush(true);
+    h2.input(() => {
+      dirty2 = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(h2.entries).toHaveLength(1);
+    expect(h2.win.history.state.guard).toBeUndefined();
+    // Once pushState works again, typing installs the guard properly.
+    h2.setThrowOnPush(false);
+    h2.input(() => {});
+    await new Promise((r) => setTimeout(r, 15));
+    expect(h2.entries).toHaveLength(2);
+    expect(h2.win.history.state.guard).toBe(true);
+    c2.destroy();
+
+    // 3. No-vault onboarding multi-entry go(-2) from phrase step unwinds cleanly to onboard_welcome.
+    const h3 = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const s3 = {
+      route: "onboard_welcome",
+      hasVault: false,
+      isUnlocked: false,
+      context: { id: 3 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const c3 = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => s3,
+      backStep: () => {
+        if (s3.route === "onboard_create_phrase") {
+          return () => {
+            s3.route = "onboard_create_password";
+            c3.sync();
+          };
+        }
+        if (s3.route === "onboard_create_password") {
+          return () => {
+            s3.route = "onboard_welcome";
+            c3.sync();
+          };
+        }
+        return null;
+      },
+      onNavigate: () => {},
+      win: h3.win,
+    });
+    c3.sync();
+    h3.click(() => {
+      s3.route = "onboard_create_password";
+      c3.sync();
+    });
+    h3.click(() => {
+      s3.route = "onboard_create_phrase";
+      c3.sync();
+    });
+    expect(h3.cursor).toBe(2);
+    h3.win.history.go(-2);
+    expect(h3.cursor).toBe(0);
+    expect(s3.route).toBe("onboard_welcome");
+    c3.destroy();
+
+    // 4. Same-route sub-screen + menu (Stake -> Native -> menu) go(-2) unwinds both back to Stake overview.
+    const h4 = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const s4 = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 4 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      subScreen: false,
+      get screenKey() {
+        return `${this.route}|${this.subScreen ? "native" : "overview"}|${this.menuOpen}`;
+      },
+    };
+    const c4 = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => s4,
+      backStep: () => {
+        if (s4.menuOpen) {
+          return () => {
+            s4.menuOpen = false;
+          };
+        }
+        if (s4.route === "stake" && s4.subScreen) {
+          return () => {
+            s4.subScreen = false;
+            c4.sync();
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        s4.route = next;
+        c4.sync();
+      },
+      win: h4.win,
+    });
+    c4.sync();
+    h4.click(() => {
+      s4.route = "stake";
+      c4.sync();
+    });
+    h4.click(() => {
+      s4.subScreen = true;
+      c4.sync();
+    });
+    h4.click(() => {
+      s4.menuOpen = true;
+      c4.sync();
+    });
+    expect(h4.cursor).toBe(3);
+    h4.win.history.go(-2);
+    expect(h4.cursor).toBe(1);
+    expect(s4.route).toBe("stake");
+    expect(s4.menuOpen).toBe(false);
+    expect(s4.subScreen).toBe(false);
+    c4.destroy();
   });
 });

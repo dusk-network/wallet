@@ -84,6 +84,13 @@ export function parseWebPaymentLink(href, base = "/") {
   if (linkValues.length === 0 && directCount === 0) return null;
 
   const normBase = normalizeBasePath(base);
+  const baseNoSlash = basePathNoTrailingSlash(normBase);
+  const underBase =
+    normBase === "/"
+      ? url.pathname.startsWith("/")
+      : url.pathname === baseNoSlash || url.pathname.startsWith(normBase);
+  if (!underBase) return null;
+
   const route = routeFromPathname(url.pathname, normBase);
   const relPath = url.pathname.startsWith(normBase)
     ? url.pathname.slice(normBase.length).replace(/\/+$/, "")
