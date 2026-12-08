@@ -120,8 +120,9 @@ async function settle(a, state) {
   if (epoch === undefined) return;
   const shown = state?.sent?.hash && drop.includes(state.sent.hash) ? own.find((tx) => tx.hash === state.sent.hash) : null;
   if (shown) noteTxStatus(state.sent, shown);
-  await forgetTxs(drop, { epoch });
-  for (const { hash } of keep) await patchTxMeta(hash, { settled: true }, { epoch });
+  const fence = () => state.activity === a && !a.stale;
+  await forgetTxs(drop, { epoch, fence });
+  for (const { hash } of keep) await patchTxMeta(hash, { settled: true }, { epoch, fence });
 }
 
 // Names kept from a check in the last ten minutes, as sites get them: of the
@@ -248,6 +249,7 @@ async function run(a, state, render) {
   // Another wallet's now: nothing more for this one.
   if (state.activity !== a || a.stale) return;
   await reload(a).catch(() => {});
+  if (state.activity !== a || a.stale) return;
   await settle(a, state).catch(() => {});
   redraw(state, render);
   if (await checkNames(a).catch(() => false)) redraw(state, render);

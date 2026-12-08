@@ -59,6 +59,17 @@ export function keptBalances(before, next, now = Date.now()) {
   return kept;
 }
 
+let overviewGeneration = 0;
+
+/**
+ * Advance the overview generation so any in-flight `refreshOverview()` reply
+ * started before a lock or context invalidation is discarded instead of repainting stale state.
+ */
+export function invalidateOverviewReads() {
+  overviewGeneration += 1;
+  return overviewGeneration;
+}
+
 export async function refreshOverview(send, { force = false } = {}) {
   const origin = await getActiveOrigin();
   const originChanged = origin !== state.lastOrigin;
@@ -67,7 +78,13 @@ export async function refreshOverview(send, { force = false } = {}) {
     return false;
   }
 
-  state.overview = keptBalances(state.overview, await send({ type: "DUSK_UI_OVERVIEW", origin, route: state.route }));
+  const gen = overviewGeneration;
+  const fresh = await send({ type: "DUSK_UI_OVERVIEW", origin, route: state.route });
+  // Discard stale reply if a lock or context switch happened while awaiting.
+  if (gen !== overviewGeneration) {
+    return false;
+  }
+  state.overview = keptBalances(state.overview, fresh);
   // The node's network, by the chain ID it gave, for what the popup knows only by the node.
   noteChainId(state.overview?.nodeUrl, state.overview?.chainId);
   if (typeof state.hideBalances === "boolean" && state.overview) {

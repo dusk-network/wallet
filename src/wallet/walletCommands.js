@@ -111,6 +111,8 @@ export function handleWalletCommand(message, host) {
     if (!status?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
     const keys = (Array.isArray(status.wallets) ? status.wallets : []).map((w) => w.key);
     const held = (key) => keys.includes(key);
+    const runVaultMutation = (reason, fn) =>
+      typeof host.withVaultMutation === "function" ? host.withVaultMutation(reason, fn) : fn();
 
     if (type === "DUSK_UI_SWITCH_WALLET") {
       const walletKey = String(message.walletKey ?? "");
@@ -125,7 +127,7 @@ export function handleWalletCommand(message, host) {
       // A phrase that isn't one is refused before the vault is touched.
       await host.engineCall("engine_walletId", { mnemonic }, { timeoutMs: UNLOCK_TIMEOUT_MS });
       // Under the password the wallets here were unlocked with.
-      const wallet = await addVaultWallet(mnemonic, password, { held: keys });
+      const wallet = await runVaultMutation("add_wallet", () => addVaultWallet(mnemonic, password, { held: keys }));
       // The vault holds it: the engine keeps it too, then switches to it, at its first profile.
       let switched;
       try {
@@ -159,7 +161,7 @@ export function handleWalletCommand(message, host) {
       const walletId = String(accounts[0] ?? kept?.[walletKey]?.walletId ?? "");
       // The vault first: the password must open the wallet it removes, and a
       // wrong one changes nothing.
-      await removeVaultWallet(walletKey, String(message.password ?? ""));
+      await runVaultMutation("remove_wallet", () => removeVaultWallet(walletKey, String(message.password ?? "")));
       if (active) {
         const next = status.wallets.find((w) => w.key !== walletKey);
         try {
@@ -190,7 +192,7 @@ export function handleWalletCommand(message, host) {
     // DUSK_UI_CHANGE_PASSWORD: every phrase sealed again under the new one.
     const newPassword = String(message.newPassword ?? "");
     if (newPassword.length < 8) throw rpcError(ERROR_CODES.INVALID_PARAMS, "Use at least 8 characters.");
-    await changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys });
+    await runVaultMutation("password_changed", () => changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys }));
     return { ok: true };
   });
 }

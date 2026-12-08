@@ -1,8 +1,11 @@
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
+import webConfigFactory, {
+  isAllowedBuiltWebAsset,
   isAllowedWebAsset,
   normalizeWebBase,
   stubTauriPlugin,
@@ -10,6 +13,7 @@ import {
   WEB_SECURITY_HEADERS,
 } from "../vite.web.config.js";
 import { assetUrl } from "./platform/assets.js";
+import { WEB_PUBLIC_ROUTES } from "./web/routes.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -135,5 +139,131 @@ describe("standalone build:web config", () => {
 
     vi.stubEnv("BASE_URL", "/");
     expect(assetUrl("wallet_core-1.7.1.wasm")).toBe("https://apps.dusk.network/wallet_core-1.7.1.wasm");
+  });
+
+  it("rewrites only exact allowlisted web routes in dev/preview middleware across /, /wallet/, and /apps/wallet/ while 404ing disallowed paths", async () => {
+    for (const base of ["/", "/wallet/", "/apps/wallet/"]) {
+      vi.stubEnv("DUSK_WEB_BASE", base);
+      const cfg = webConfigFactory();
+      const plugin = cfg.plugins.find((p) => p?.name === "dusk-web-html-assets");
+      expect(plugin).toBeTruthy();
+
+      // Test dev middleware route rewrites.
+      let devMw;
+      plugin.configureServer({ middlewares: { use: (fn) => { devMw = fn; } } });
+      expect(typeof devMw).toBe("function");
+
+      for (const entry of WEB_PUBLIC_ROUTES) {
+        for (const suffix of ["", "/"]) {
+          const req = { method: "GET", url: `${base}${entry.path}${suffix}?to=alice.dusk` };
+          const next = vi.fn();
+          devMw(req, { setHeader: vi.fn(), end: vi.fn() }, next);
+          expect(next).toHaveBeenCalledTimes(1);
+          expect(req.url).toBe(`${base}index.html?to=alice.dusk`);
+        }
+        // HEAD also rewrites cleanly.
+        const headReq = { method: "HEAD", url: `${base}${entry.path}` };
+        const headNext = vi.fn();
+        devMw(headReq, { setHeader: vi.fn(), end: vi.fn() }, headNext);
+        expect(headReq.url).toBe(`${base}index.html`);
+      }
+
+      // Disallowed methods, encoded, case-variant, extra-segment, and extension files are NOT rewritten.
+      for (const [method, badUrl] of [
+        ["POST", `${base}dashboard/send`],
+        ["GET", `${base}%64ashboard`],
+        ["GET", `${base}dashboard/SEND`],
+        ["GET", `${base}dashboard/send/extra`],
+        ["GET", `${base}dashboard/confirm`],
+        ["GET", `${base}manifest.json`],
+        ["GET", `${base}popup.html`],
+        ["GET", `${base}nope.wasm`],
+      ]) {
+        const req = { method, url: badUrl };
+        const next = vi.fn();
+        devMw(req, { setHeader: vi.fn(), end: vi.fn() }, next);
+        expect(req.url, `${method} ${badUrl}`).toBe(badUrl);
+        expect(next).toHaveBeenCalledTimes(1);
+      }
+
+      // Test writeBundle emits static per-route index.html copies for every public route.
+      const outDir = mkdtempSync(path.join(tmpdir(), "dusk-web-bundle-"));
+      try {
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(path.join(outDir, "index.html"), "<!doctype html><html><body>ok</body></html>");
+        plugin.writeBundle({ dir: outDir });
+        for (const entry of WEB_PUBLIC_ROUTES) {
+          const copy = path.join(outDir, entry.path, "index.html");
+          expect(await readFile(copy, "utf8")).toContain("<body>ok</body>");
+        }
+        expect(existsSync(path.join(outDir, "manifest.json"))).toBe(false);
+        expect(existsSync(path.join(outDir, "popup.html"))).toBe(false);
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("enforces exact route & asset allowlists in configurePreviewServer with security headers on both 200 and 404", () => {
+    expect(isAllowedBuiltWebAsset("index.js")).toBe(true);
+    expect(isAllowedBuiltWebAsset("chunks/app-Ab12_3.js")).toBe(true);
+    expect(isAllowedBuiltWebAsset("ui.css")).toBe(true);
+    expect(isAllowedBuiltWebAsset("dashboard/send/index.html")).toBe(false);
+    expect(isAllowedBuiltWebAsset("chunks/app.js.map")).toBe(false);
+    expect(isAllowedBuiltWebAsset("%64ashboard")).toBe(false);
+
+    vi.stubEnv("DUSK_WEB_BASE", "/wallet/");
+    const cfg = webConfigFactory();
+    const plugin = cfg.plugins.find((p) => p?.name === "dusk-web-html-assets");
+
+    let previewMw;
+    plugin.configurePreviewServer({ middlewares: { use: (fn) => { previewMw = fn; } } });
+    expect(typeof previewMw).toBe("function");
+
+    const invoke = (method, url) => {
+      const headers = {};
+      let body = null;
+      const res = {
+        statusCode: 0,
+        setHeader: (k, v) => { headers[k] = v; },
+        end: (chunk) => { body = chunk; },
+      };
+      const next = vi.fn();
+      previewMw({ method, url }, res, next);
+      return { res, headers, body, next };
+    };
+
+    // Allowed static/built assets delegate cleanly to Vite's static server.
+    for (const assetUrlPath of [
+      "/wallet/index.js",
+      "/wallet/chunks/app-B7W9s4i1.js",
+      "/wallet/ui.css",
+      "/wallet/wallet_core-1.7.1.wasm",
+      "/wallet/icons/dusk-32.png",
+    ]) {
+      const { next, res } = invoke("GET", assetUrlPath);
+      expect(next, assetUrlPath).toHaveBeenCalledTimes(1);
+      expect(res.statusCode, assetUrlPath).toBe(0);
+    }
+
+    // Disallowed/non-canonical paths return explicit 404 with WEB_SECURITY_HEADERS and NEVER call next().
+    for (const badPath of [
+      "/wallet/dashboard/send/index.html",
+      "/wallet/dashboard/send//",
+      "/wallet/%64ashboard",
+      "/wallet/dashboard/SEND",
+      "/wallet/index.html",
+      "/wallet/manifest.json",
+      "/wallet/popup.html",
+      "/wallet/chunks/app.js.map",
+      "/outside",
+    ]) {
+      const { res, headers, next } = invoke("GET", badPath);
+      expect(next, badPath).not.toHaveBeenCalled();
+      expect(res.statusCode, badPath).toBe(404);
+      expect(headers["X-Frame-Options"], badPath).toBe("DENY");
+      expect(headers["Cross-Origin-Opener-Policy"], badPath).toBe("same-origin");
+      expect(headers["Content-Security-Policy"], badPath).toContain("frame-ancestors 'none'");
+    }
   });
 });

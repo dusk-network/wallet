@@ -123,6 +123,11 @@ const waits = (asked) => rpcError(ERROR_CODES.USER_REJECTED, SEND_PASSWORD_WAITS
 const TICKET_MS = 2 * 60_000;
 const tickets = new Map();
 
+/** Forget every in-memory send-password ticket (e.g. on lock or cross-tab revocation). */
+export function clearSendPasswordTickets() {
+  tickets.clear();
+}
+
 /**
  * Checks the password against the vault, for the wallet that's open, and gives a
  * ticket for the send it was given for.

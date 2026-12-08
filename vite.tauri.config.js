@@ -14,6 +14,7 @@ export default defineConfig({
   },
   define: {
     __DUSK_BACKEND__: JSON.stringify("local"),
+    __DUSK_TARGET__: JSON.stringify("tauri"),
   },
   build: {
     outDir: "dist-tauri",

@@ -33,6 +33,8 @@ import { watchIncomingAgain } from "../incoming.js";
 import { switchContext } from "../context.js";
 import { siteDetailsEl, siteLastUsedEl } from "./siteRecord.js";
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 // Settings: the wallets, the profile, security, connected sites, contacts and
 // the network, then Advanced (custom fee, Delete all contacts), Reset wallet
 // on its own, and About: the version, and the terms of use and privacy policy.
@@ -350,7 +352,14 @@ export function optionsView(ov, { state, actions } = {}) {
               const before = saved;
               saved = label;
               try {
-                const map = await setAccountName(walletId, i, value);
+                let map;
+                if (IS_WEB_BUILD && actions?.send) {
+                  const res = await actions.send({ type: "DUSK_UI_SET_ACCOUNT_NAME", index: i, name: value, walletId });
+                  if (res?.error) throw new Error(res.error.message ?? "Couldn't save name");
+                  map = res?.result;
+                } else {
+                  map = await setAccountName(walletId, i, value);
+                }
                 if (drafts[i] === value) delete drafts[i];
                 const names =
                   map && typeof map === "object" ? { ...map } : { ...(state.overview?.accountNames ?? {}), [String(i)]: label };

@@ -748,3 +748,135 @@ describe("messages, sign-ins and typed data", () => {
     expect((await asks[name]()).signature).toMatch(/^(0x)?[0-9a-f]+$/);
   });
 });
+
+describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
+  it("blocks before preverify and propagate when prePropagateFence returns false (zero signed bytes leave the wallet)", async () => {
+    await addNode(HOSTILE, 2);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const seenUrls = [];
+    const answers = node.fetch;
+    vi.stubGlobal("fetch", async (input, init) => {
+      seenUrls.push(String(input));
+      return answers(input, init);
+    });
+
+    engine.setPrePropagateFence(() => false);
+    try {
+      await expect(engine.sendTransaction(KINDS["a public transfer"]())).rejects.toThrow("Wallet locked");
+    } finally {
+      engine.setPrePropagateFence(null);
+    }
+    expect(seenUrls.some((u) => u.endsWith("/on/transactions/preverify"))).toBe(false);
+    expect(seenUrls.some((u) => u.endsWith("/on/transactions/propagate"))).toBe(false);
+  });
+
+  it("seedMoonlightNonces skips unsent records and registers unknown records in uncertainNonces so absent nonces settle free", async () => {
+    await addNode(HOSTILE, 2);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const walletId = engine.getAccounts()[0];
+    const answers = node.fetch;
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) {
+        return new Response(JSON.stringify({ tx: null, mempoolTx: null, mempoolTxs: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/on\/account:[^/]+\/status$/.test(url)) {
+        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return answers(input, init);
+    });
+
+    // An unsent record must NOT advance lastOwnNonce.
+    engine.seedMoonlightNonces([
+      { hash: "0xunsent", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unsent", nonce: "7" },
+    ]);
+    expect(engine.lastOwnNonce({ profileIndex: 0 })).toEqual({ nonce: null });
+
+    // An unknown record seeds nonce 1 and registers in uncertainNonces so settleUncertainNonce
+    // checks the node (GraphQL -> absent, account nonce 0) and frees it instead of jumping to 2.
+    engine.seedMoonlightNonces([
+      { hash: "0xmissing", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+    ]);
+    expect(engine.lastOwnNonce({ profileIndex: 0 })).toEqual({ nonce: "1" });
+    const sent = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(sent.nonce)).toBe("1");
+  });
+
+  it("reserves Phoenix nullifiers in IndexedDB BEFORE propagate hits the network, preserves on unclear error, and clears on explicit refusal", async () => {
+    const store = await import("./shieldedStore.js");
+    await addNode(HOSTILE, 2);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const walletId = engine.getAccounts()[0];
+    const nf = new Uint8Array(32).fill(0x5a);
+    const nfHex = "5a".repeat(32);
+    await store.putNotesMap(HOSTILE, walletId, 0, new Map([[nf, new Uint8Array(632)]]));
+
+    const makeMockBuilder = (hashHex) => {
+      const built = {
+        buffer: new Uint8Array([1, 2, 3, 4]),
+        hash: hashHex,
+        nullifiers: [nf],
+      };
+      const builder = {
+        gas: () => builder,
+        memo: () => builder,
+        obfuscated: () => builder,
+        build: async () => built,
+      };
+      return builder;
+    };
+
+    // Stub Bookkeeper.prototype.as so unshield uses our deterministic builder through real network.execute -> propagate.
+    const asSpy = vi.spyOn(Bookkeeper.prototype, "as").mockImplementation(() => ({
+      unshield: () => makeMockBuilder("0xphoenix_unclear"),
+    }));
+
+    let reservedBeforeResponse = [];
+    const answers = node.fetch;
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/on/transactions/propagate")) {
+        // Inspect IndexedDB BEFORE the HTTP response returns (simulating tab close right after send!).
+        reservedBeforeResponse = await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_unclear");
+        throw new TypeError("Connection closed after propagate");
+      }
+      return answers(input, init);
+    });
+
+    await expect(
+      engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS })
+    ).rejects.toThrow();
+
+    // Reservation was ALREADY in IndexedDB BEFORE propagate answered, and stays reserved on unclear error!
+    expect(reservedBeforeResponse).toEqual([nfHex]);
+    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_unclear")).toEqual([nfHex]);
+
+    // Now simulate an explicit Rusk refusal (400 matching RUSK_REFUSAL -> sent: false): reservation must be cleared cleanly!
+    asSpy.mockImplementation(() => ({
+      unshield: () => makeMockBuilder("0xphoenix_refused"),
+    }));
+    let reservedBeforeRefusal = [];
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/on/transactions/propagate")) {
+        reservedBeforeRefusal = await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_refused");
+        return new Response(
+          JSON.stringify({
+            error: `Invalid input: Tx ${"ab".repeat(32)} not accepted: this transaction is invalid Value spent larger than account holds`,
+          }),
+          { status: 400 }
+        );
+      }
+      return answers(input, init);
+    });
+
+    await expect(
+      engine.sendTransaction({ kind: "unshield", amount: "1000", gas: GAS })
+    ).rejects.toThrow();
+
+    expect(reservedBeforeRefusal).toEqual([nfHex]);
+    expect(await store.getPendingNullifiersForTx(HOSTILE, walletId, 0, "0xphoenix_refused")).toEqual([]);
+  });
+});

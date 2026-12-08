@@ -1,0 +1,731 @@
+import { describe, expect, it, vi } from "vitest";
+import { installWebHistory } from "./history.js";
+
+function makeBrowserHarness(initialUrl = "https://apps.dusk.network/wallet/") {
+  const entries = [{ state: null, url: new URL(initialUrl).href }];
+  let cursor = 0;
+  const popListeners = new Set();
+  const docListeners = new Map();
+  let userActive = false;
+
+  const win = {
+    document: {
+      title: "Dusk Wallet",
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+    },
+    navigator: {
+      userActivation: {
+        get isActive() {
+          return userActive;
+        },
+        get hasBeenActive() {
+          return true;
+        },
+      },
+    },
+    location: {
+      get href() {
+        return entries[cursor].url;
+      },
+      get pathname() {
+        return new URL(entries[cursor].url).pathname;
+      },
+      get search() {
+        return new URL(entries[cursor].url).search;
+      },
+      get hash() {
+        return new URL(entries[cursor].url).hash;
+      },
+    },
+    history: {
+      get state() {
+        return entries[cursor].state;
+      },
+      get length() {
+        return entries.length;
+      },
+      pushState(state, _title, nextUrl) {
+        const resolved = new URL(nextUrl ?? entries[cursor].url, entries[cursor].url).href;
+        entries.splice(cursor + 1);
+        entries.push({ state, url: resolved });
+        cursor = entries.length - 1;
+      },
+      replaceState(state, _title, nextUrl) {
+        const resolved = new URL(nextUrl ?? entries[cursor].url, entries[cursor].url).href;
+        entries[cursor] = { state, url: resolved };
+      },
+      go(delta) {
+        const next = cursor + delta;
+        if (next < 0 || next >= entries.length) return;
+        cursor = next;
+        const ev = { state: entries[cursor].state };
+        for (const fn of [...popListeners]) fn(ev);
+      },
+    },
+    addEventListener(type, fn) {
+      if (type === "popstate") popListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "popstate") popListeners.delete(fn);
+    },
+  };
+
+  return {
+    win,
+    entries,
+    get cursor() {
+      return cursor;
+    },
+    click(fn) {
+      userActive = true;
+      for (const listener of docListeners.get("click") ?? []) listener({});
+      try {
+        fn();
+      } finally {
+        userActive = false;
+      }
+    },
+    input(fn) {
+      userActive = true;
+      for (const listener of docListeners.get("input") ?? []) listener({});
+      try {
+        fn();
+      } finally {
+        userActive = false;
+      }
+    },
+    back() {
+      win.history.go(-1);
+    },
+    forward() {
+      win.history.go(1);
+    },
+  };
+}
+
+describe("web/history", () => {
+  it("pushes clean bookmarkable URLs on user navigation and supports Back + Forward across top-level tabs", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen}`;
+      },
+    };
+
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => null,
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    // Initial boot normalizes `/` -> `/wallet/dashboard` via replaceState (no extra entry).
+    ctrl.sync();
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+    expect(harness.win.document.title).toBe("Dashboard · Dusk Wallet");
+    expect(harness.entries).toHaveLength(1);
+
+    // User clicks Activity -> pushes `/wallet/dashboard/transactions`.
+    harness.click(() => {
+      screen.route = "activity";
+      ctrl.sync();
+    });
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/transactions");
+    expect(harness.win.document.title).toBe("Activity · Dusk Wallet");
+    expect(harness.entries).toHaveLength(2);
+
+    // User clicks Send -> pushes `/wallet/dashboard/send`.
+    harness.click(() => {
+      screen.route = "send";
+      ctrl.sync();
+    });
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/send");
+    expect(harness.win.document.title).toBe("Send · Dusk Wallet");
+    expect(harness.entries).toHaveLength(3);
+
+    // History state contains only minimal metadata (never drafts or secrets).
+    expect(Object.keys(harness.win.history.state).sort()).toEqual(["depth", "duskWeb", "flowId", "index", "route"]);
+
+    // Browser Back -> Activity -> Back -> Dashboard -> Forward -> Activity -> Forward -> Send.
+    harness.back();
+    expect(screen.route).toBe("activity");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/transactions");
+
+    harness.back();
+    expect(screen.route).toBe("home");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    harness.forward();
+    expect(screen.route).toBe("activity");
+
+    harness.forward();
+    expect(screen.route).toBe("send");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/send");
+
+    ctrl.destroy();
+  });
+
+  it("replaces confirm -> sent and refuses to resurrect dead confirm/review flows on Forward or after lock", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    const navigated = [];
+    const screen = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => (screen.route === "confirm" ? () => { screen.route = "send"; ctrl.sync(); } : null),
+      onNavigate: (next) => {
+        navigated.push(next);
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    ctrl.sync();
+    // Send -> Confirm pushes ephemeral flowId at `/wallet/dashboard/send`.
+    harness.click(() => {
+      screen.route = "confirm";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.win.history.state.flowId).toBeTruthy();
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/send");
+
+    // Confirm -> Sent uses replaceState (length stays 2!) and kills confirm flowId.
+    const confirmFlowId = harness.win.history.state.flowId;
+    harness.click(() => {
+      screen.route = "sent";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.win.history.state.flowId).not.toBe(confirmFlowId);
+
+    // Navigating from Sent -> Activity pushes entry 3 (while Sent's flowId is evicted).
+    harness.click(() => {
+      screen.route = "activity";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(3);
+
+    // Pressing Back onto the dead Sent flow replaces it cleanly with parent ("home"), never Confirm!
+    harness.back();
+    expect(screen.route).toBe("home");
+    expect(harness.win.history.state.flowId).toBeNull();
+    expect(navigated).not.toContain("confirm");
+
+    ctrl.destroy();
+  });
+
+  it("refuses Forward onto a dead confirm entry after lock or across page reloads (distinct loadPrefix)", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    const navigated = [];
+    const screen = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+
+    let ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => (screen.route === "confirm" ? () => { screen.route = "send"; ctrl.sync(); } : null),
+      onNavigate: (next) => {
+        navigated.push(next);
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    ctrl.sync();
+    // Send -> Confirm pushes an ephemeral confirm entry at index 1.
+    harness.click(() => {
+      screen.route = "confirm";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(2);
+    const oldFlowId = harness.win.history.state.flowId;
+    expect(oldFlowId).toBeTruthy();
+
+    // Step Back to Send (index 0); Confirm remains in the Forward slot (index 1).
+    harness.back();
+    expect(screen.route).toBe("send");
+    expect(harness.cursor).toBe(0);
+
+    // Simulate a page reload (new installWebHistory instance with a new random loadPrefix).
+    ctrl.destroy();
+    ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => null,
+      onNavigate: (next) => {
+        navigated.push(next);
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+    ctrl.sync();
+
+    // Forward onto the pre-reload confirm entry MUST NOT resurrect confirm!
+    harness.forward();
+    expect(screen.route).toBe("send");
+    expect(harness.win.history.state.flowId).toBeNull();
+    expect(navigated).not.toContain("confirm");
+
+    ctrl.destroy();
+  });
+
+  it("keeps guarded asks() screen in place on Back, preserves Forward stack, and handles direct-entry Send Leave without duplicate home entry", async () => {
+    // Part A: Back on asks() stays in place AND preserves an existing Forward stack entry!
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const backClicked = vi.fn();
+    let asksFlag = false;
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => (screen.route === "send" ? backClicked : null),
+      asks: () => asksFlag,
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    ctrl.sync();
+    harness.click(() => {
+      screen.route = "send";
+      ctrl.sync();
+    });
+    harness.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    // Stack: [home (0), send (1), options (2)]. Step back to send (1).
+    harness.back();
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("send");
+
+    // Typing enables asks() guard -> pressing Back invokes confirm handler, stays on cursor 1,
+    // and keeps Forward entry ("options") at index 2 intact!
+    asksFlag = true;
+    harness.back();
+    expect(backClicked).toHaveBeenCalledTimes(1);
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("send");
+    expect(harness.entries).toHaveLength(3);
+    harness.forward();
+    expect(screen.route).toBe("options");
+    expect(harness.cursor).toBe(2);
+    ctrl.destroy();
+
+    // Part B: Direct entry at /dashboard/send (index 0) installs guard on typing, asks on Back,
+    // and replaces (rather than pushing duplicate home) when the user confirms Leave.
+    const direct = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    let directAsks = false;
+    const directScreen = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 2 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const directLeave = vi.fn(() => {
+      directAsks = false;
+      directScreen.route = "home";
+      directCtrl.sync();
+    });
+    const directCtrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => directScreen,
+      backStep: () => (directScreen.route === "send" ? directLeave : null),
+      asks: () => directAsks,
+      onNavigate: (next) => {
+        directScreen.route = next;
+        directCtrl.sync();
+      },
+      win: direct.win,
+    });
+    directCtrl.sync();
+    expect(direct.entries).toHaveLength(1);
+
+    // User types into directly-opened Send -> input listener installs guard entry so Back fires popstate!
+    direct.input(() => {
+      directAsks = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(direct.entries).toHaveLength(2);
+    expect(direct.cursor).toBe(1);
+
+    // Back triggers confirm -> user confirms Leave -> navigates to home cleanly via replaceState.
+    direct.back();
+    expect(directLeave).toHaveBeenCalledTimes(1);
+    expect(directScreen.route).toBe("home");
+    expect(direct.win.location.pathname).toBe("/wallet/dashboard");
+    expect(direct.entries).toHaveLength(2);
+
+    directCtrl.destroy();
+  });
+
+  it("retains click gesture across async render delays so pushState still records browser history", async () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => null,
+      onNavigate: (next) => {
+        screen.route = next;
+      },
+      win: harness.win,
+    });
+    ctrl.sync();
+    expect(harness.entries).toHaveLength(1);
+
+    // Click occurs now, but async overview refresh finishes 25ms later (after setTimeout(0) would have fired).
+    harness.click(() => {});
+    await new Promise((r) => setTimeout(r, 25));
+    screen.route = "send";
+    ctrl.sync();
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard/send");
+
+    // Subsequent programmatic redraw without a new user click uses replaceState (no extra entry).
+    screen.route = "home";
+    ctrl.sync();
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    ctrl.destroy();
+  });
+
+  it("evicts sub-flow B when stepping Back to sub-flow A so Forward replaces cleanly with parent instead of desyncing", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/settings");
+    const screen = {
+      route: "options",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => {
+        if (screen.route === "wallet_add_phrase") {
+          return () => {
+            screen.route = "wallet_add";
+            ctrl.sync();
+          };
+        }
+        if (screen.route === "wallet_add") {
+          return () => {
+            screen.route = "options";
+            ctrl.sync();
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    ctrl.sync();
+    // Options (0) -> Sub-flow A (1) -> Sub-flow B (2).
+    harness.click(() => {
+      screen.route = "wallet_add";
+      ctrl.sync();
+    });
+    harness.click(() => {
+      screen.route = "wallet_add_phrase";
+      ctrl.sync();
+    });
+    expect(harness.entries).toHaveLength(3);
+    expect(harness.win.history.state.flowId).toBeTruthy();
+
+    // Step Back from B -> A: UI steps back to A and B's flowId is evicted!
+    harness.back();
+    expect(screen.route).toBe("wallet_add");
+    expect(harness.cursor).toBe(1);
+
+    // Pressing Forward onto evicted B MUST replace it cleanly with parent ("options")
+    // and navigate screen to "options" (zero history/screen desync!).
+    harness.forward();
+    expect(harness.cursor).toBe(2);
+    expect(screen.route).toBe("options");
+    expect(harness.win.history.state.flowId).toBeNull();
+    expect(harness.win.location.pathname).toBe("/wallet/settings");
+
+    ctrl.destroy();
+  });
+
+  it("pops pushed sub-flow and dialog entries on in-app Back/Cancel so Browser Back never goes dead", () => {
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => {
+        if (screen.overlayCount > 0) {
+          return () => {
+            screen.overlayCount = 0;
+            ctrl.sync();
+          };
+        }
+        if (screen.route === "wallet_add_phrase") {
+          return () => {
+            screen.route = "wallet_add";
+            ctrl.sync();
+          };
+        }
+        if (screen.route === "wallet_add" || screen.route === "change_password") {
+          return () => {
+            screen.route = "options";
+            ctrl.sync();
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    // Home (0) -> Settings (1)
+    ctrl.sync();
+    harness.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+
+    // Settings -> Change password -> in-app ← Back -> Settings: pops cleanly back to cursor 1!
+    harness.click(() => {
+      screen.route = "change_password";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    harness.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+
+    // Open & close two dialogs in-app -> still cleanly at cursor 1!
+    for (let i = 0; i < 2; i++) {
+      harness.click(() => {
+        screen.overlayCount = 1;
+        ctrl.sync();
+      });
+      expect(harness.cursor).toBe(2);
+      harness.click(() => {
+        screen.overlayCount = 0;
+        ctrl.sync();
+      });
+      expect(harness.cursor).toBe(1);
+    }
+
+    // Nested sub-flows: Settings(1) -> wallet_add(2) -> wallet_add_phrase(3)
+    // -> in-app Back -> wallet_add(2) -> in-app Back -> Settings(1)!
+    harness.click(() => {
+      screen.route = "wallet_add";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    harness.click(() => {
+      screen.route = "wallet_add_phrase";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(3);
+    harness.click(() => {
+      screen.route = "wallet_add";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(2);
+    harness.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+
+    // A SINGLE Browser Back from Settings MUST leave straight to Home (0) — zero dead presses!
+    harness.back();
+    expect(harness.cursor).toBe(0);
+    expect(screen.route).toBe("home");
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    ctrl.destroy();
+  });
+
+  it("pops pushed sub-flows cleanly when leaving to a different top-level route (Home -> Add wallet -> Back -> Home, and Settings -> Add wallet -> phrase -> Finish -> Home)", async () => {
+    // Also test with an ASYNC history.go() harness matching real browser timing!
+    const harness = makeBrowserHarness("https://apps.dusk.network/wallet/");
+    const origGo = harness.win.history.go;
+    harness.win.history.go = (delta) => {
+      setTimeout(() => origGo(delta), 0);
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 15));
+
+    const screen = {
+      route: "home",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const ctrl = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => screen,
+      backStep: () => null,
+      onNavigate: (next) => {
+        screen.route = next;
+        ctrl.sync();
+      },
+      win: harness.win,
+    });
+
+    // Repro 1: Home(0) -> wallet_add(1, parent="options") -> in-app Back -> Home:
+    // MUST pop back cleanly to cursor 0 (NO duplicate [home, >home] entry!).
+    ctrl.sync();
+    expect(harness.cursor).toBe(0);
+    harness.click(() => {
+      screen.route = "wallet_add";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+    harness.click(() => {
+      screen.route = "home";
+      ctrl.sync();
+    });
+    await tick();
+    expect(harness.cursor).toBe(0);
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    // Repro 2: Home(0) -> Settings(1) -> wallet_add(2) -> wallet_add_phrase(3) -> wallet_add_confirm(4) -> Finish (home):
+    // MUST pop all 3 sub-flow entries back to Settings(1) and then push Home(2) cleanly -> [home(0), options(1), >home(2)]!
+    harness.click(() => {
+      screen.route = "options";
+      ctrl.sync();
+    });
+    expect(harness.cursor).toBe(1);
+    for (const step of ["wallet_add", "wallet_add_phrase", "wallet_add_confirm"]) {
+      harness.click(() => {
+        screen.route = step;
+        ctrl.sync();
+      });
+    }
+    expect(harness.cursor).toBe(4);
+    harness.click(() => {
+      screen.route = "home";
+      ctrl.sync();
+    });
+    await tick();
+    expect(harness.cursor).toBe(2);
+    expect(harness.entries.map((e) => e.state?.route)).toEqual(["home", "options", "home"]);
+    expect(harness.win.location.pathname).toBe("/wallet/dashboard");
+
+    // A SINGLE Browser Back goes straight to Settings(1), and the next to Home(0) — zero dead presses!
+    harness.back();
+    await tick();
+    expect(harness.cursor).toBe(1);
+    expect(screen.route).toBe("options");
+    harness.back();
+    await tick();
+    expect(harness.cursor).toBe(0);
+    expect(screen.route).toBe("home");
+
+    ctrl.destroy();
+  });
+});

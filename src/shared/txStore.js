@@ -3,6 +3,32 @@ import { withStorageLock } from "./storageLock.js";
 
 const mutate = (fn) => withStorageLock(STORAGE_KEYS.TXS, fn);
 
+let defaultWriteFence = null;
+let defaultWriteLock = null;
+
+/**
+ * Register a runtime-wide fail-closed write guard (used on standalone web so EVERY
+ * txStore mutation — whether from localBus, txReconcile, activity.js, or txDetails.js —
+ * is automatically fenced by active tab ownership and coordinated with WALLET_LIFECYCLE_LOCK).
+ * @param {{ fence?: (() => boolean) | null, lock?: ((fn: () => Promise<any>) => Promise<any>) | null }} [guard]
+ */
+export function setTxWriteGuard({ fence = null, lock = null } = {}) {
+  defaultWriteFence = typeof fence === "function" ? fence : null;
+  defaultWriteLock = typeof lock === "function" ? lock : null;
+}
+
+function writeAllowed(fence, { useDefaultFence = true } = {}) {
+  if (useDefaultFence && defaultWriteFence && !defaultWriteFence()) return false;
+  if (fence && !fence()) return false;
+  return true;
+}
+
+function withWriteLock(lock, fn) {
+  if (lock === false) return fn();
+  const effectiveLock = typeof lock === "function" ? lock : defaultWriteLock;
+  return effectiveLock ? effectiveLock(fn) : fn();
+}
+
 // How many times a wallet reset cleared the store. A send or watcher reads it
 // when its work begins (getTxEpoch) and passes it with its writes: after a
 // reset since, they are dropped, so nothing of the old wallet comes back.
@@ -104,23 +130,27 @@ function prune(store, protectedHash = "", limit = 50) {
  * @param {TxMeta} meta
  * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
  */
-export async function putTxMeta(hash, meta, { epoch } = {}) {
+export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFence = true } = {}) {
   if (!hash) return;
-  return mutate(async () => {
-    if (await stale(epoch)) return;
-    const current = await getAll();
-    if (isForgotten(current[hash])) return;
-    const next = { ...meta, ...current[hash] };
-    const terminal = next.status === "executed" || next.status === "failed";
-    const shielded = next.privacy === "shielded" ||
-      (Array.isArray(next.pendingNullifiers) && next.pendingNullifiers.length > 0);
-    if (terminal && next.executedAt != null && shielded) {
-      next.reservationStatus = "spent";
-      next.reservationUpdatedAt = next.executedAt;
-    }
-    current[hash] = next;
-    await setAll(prune(current, hash));
-  });
+  return withWriteLock(lock, () =>
+    mutate(async () => {
+      if (await stale(epoch)) return;
+      if (!writeAllowed(fence, { useDefaultFence })) return;
+      const current = await getAll();
+      if (!writeAllowed(fence, { useDefaultFence })) return;
+      if (isForgotten(current[hash])) return;
+      const next = { ...meta, ...current[hash] };
+      const terminal = next.status === "executed" || next.status === "failed";
+      const shielded = next.privacy === "shielded" ||
+        (Array.isArray(next.pendingNullifiers) && next.pendingNullifiers.length > 0);
+      if (terminal && next.executedAt != null && shielded) {
+        next.reservationStatus = "spent";
+        next.reservationUpdatedAt = next.executedAt;
+      }
+      current[hash] = next;
+      await setAll(prune(current, hash));
+    })
+  );
 }
 
 // What hears a send settle, executed or failed, from on its way: however the
@@ -144,46 +174,50 @@ export function onTxSettled(fn) {
  * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
  * @returns {Promise<TxMeta | null | undefined>} the record as written; nothing where nothing was
  */
-export async function patchTxMeta(hash, patch, { epoch } = {}) {
+export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock } = {}) {
   if (!hash) return;
   let settled = null;
   let written = null;
-  await mutate(async () => {
-    if (await stale(epoch)) return;
-    const current = await getAll();
-    if (isForgotten(current[hash])) return;
-    const prev = current[hash] ?? {};
-    const terminal = prev.status === "executed" || prev.status === "failed";
-    const weaker = patch.status && patch.status !== "executed" && patch.status !== "failed";
-    const clearsRemoval = patch.status && !["unknown", "removed", "unsent", "not_sent"].includes(patch.status);
-    let nextPatch = clearsRemoval
-      ? { ...patch, recoveryReason: undefined, removedAt: undefined }
-      : patch;
-    // Don't send never marks one that went already.
-    if (terminal && "dontSendAt" in nextPatch) {
-      const { dontSendAt: _late, ...rest } = nextPatch;
-      nextPatch = rest;
-    }
-    current[hash] = terminal && weaker
-      ? { ...prev, lastCheckedAt: patch.lastCheckedAt ?? prev.lastCheckedAt }
-      : { ...prev, ...nextPatch };
-    // A send kept as it was signed, to go again as it is (txRecord.js
-    // signedTxFields), keeps it only while it may still go so.
-    if (current[hash].signedTx && !["unknown", "unsent"].includes(current[hash].status)) delete current[hash].signedTx;
-    const settles = !terminal && (current[hash].status === "executed" || current[hash].status === "failed");
-    // One chosen not to be sent (Don't send, `dontSendAt`) whose outcome comes
-    // now went after all: listed again, as Sent, and said so (`wentAfterAll`),
-    // as the record is when its outcome's written, whatever was read before
-    // (Astra's: Don't send as it was looked up, and its block's answer kept it
-    // out of every list with nothing said).
-    if (settles && current[hash].dontSendAt) {
-      delete current[hash].dontSendAt;
-      current[hash].wentAfterAll = Date.now();
-    }
-    await setAll(prune(current, hash));
-    written = current[hash];
-    if (settles) settled = current[hash];
-  });
+  await withWriteLock(writeLock, () =>
+    mutate(async () => {
+      if (await stale(epoch)) return;
+      if (!writeAllowed(fence)) return;
+      const current = await getAll();
+      if (!writeAllowed(fence)) return;
+      if (isForgotten(current[hash])) return;
+      const prev = current[hash] ?? {};
+      const terminal = prev.status === "executed" || prev.status === "failed";
+      const weaker = patch.status && patch.status !== "executed" && patch.status !== "failed";
+      const clearsRemoval = patch.status && !["unknown", "removed", "unsent", "not_sent"].includes(patch.status);
+      let nextPatch = clearsRemoval
+        ? { ...patch, recoveryReason: undefined, removedAt: undefined }
+        : patch;
+      // Don't send never marks one that went already.
+      if (terminal && "dontSendAt" in nextPatch) {
+        const { dontSendAt: _late, ...rest } = nextPatch;
+        nextPatch = rest;
+      }
+      current[hash] = terminal && weaker
+        ? { ...prev, lastCheckedAt: patch.lastCheckedAt ?? prev.lastCheckedAt }
+        : { ...prev, ...nextPatch };
+      // A send kept as it was signed, to go again as it is (txRecord.js
+      // signedTxFields), keeps it only while it may still go so.
+      if (current[hash].signedTx && !["unknown", "unsent"].includes(current[hash].status)) delete current[hash].signedTx;
+      const settles = !terminal && (current[hash].status === "executed" || current[hash].status === "failed");
+      // One chosen not to be sent (Don't send, `dontSendAt`) whose outcome comes
+      // now went after all: listed again, as Sent, and said so (`wentAfterAll`),
+      // as the record is when its outcome's written, whatever was read before
+      // (Astra's: Don't send as it was looked up, and its block's answer kept it
+      // out of every list with nothing said).
+      if (settles && current[hash].dontSendAt) {
+        delete current[hash].dontSendAt;
+        current[hash].wentAfterAll = Date.now();
+      }
+      await setAll(prune(current, hash));
+      written = current[hash];
+      if (settles) settled = current[hash];
+    })
+  );
   if (!settled) return written;
   for (const fn of settledListeners) {
     try {
@@ -201,14 +235,18 @@ export async function patchTxMeta(hash, patch, { epoch } = {}) {
  * @param {string[]} hashes
  * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
  */
-export async function forgetTxs(hashes, { epoch } = {}) {
+export async function forgetTxs(hashes, { epoch, fence, lock: writeLock } = {}) {
   if (!hashes.length) return;
-  return mutate(async () => {
-    if (await stale(epoch)) return;
-    const current = await getAll();
-    for (const hash of hashes) current[hash] = { forgotten: true };
-    await setAll(prune(current));
-  });
+  return withWriteLock(writeLock, () =>
+    mutate(async () => {
+      if (await stale(epoch)) return;
+      if (!writeAllowed(fence)) return;
+      const current = await getAll();
+      if (!writeAllowed(fence)) return;
+      for (const hash of hashes) current[hash] = { forgotten: true };
+      await setAll(prune(current));
+    })
+  );
 }
 
 /**
@@ -221,7 +259,9 @@ export async function adoptLegacyTxs(walletId) {
   const id = String(walletId ?? "").trim();
   if (!id) return 0;
   return mutate(async () => {
+    if (!writeAllowed()) return 0;
     const current = await getAll();
+    if (!writeAllowed()) return 0;
     const legacy = Object.entries(current).filter(([, meta]) => !meta?.walletId && !isForgotten(meta) && meta?.submittedAt != null);
     if (!legacy.length) return 0;
     for (const [hash, meta] of legacy) current[hash] = { ...meta, walletId: id };

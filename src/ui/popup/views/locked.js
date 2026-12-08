@@ -39,7 +39,27 @@ export function lockedView({ state, actions } = {}) {
       pwd.removeAttribute("aria-describedby");
     }
   };
-  pwd.addEventListener("input", () => showError(""));
+  // Non-error status note for cross-tab lock/revocation (e.g. unlocked or locked in another tab).
+  const lockNotice = h("p", {
+    class: "auth-note",
+    role: "status",
+    "data-lock-notice": "",
+    text: state?.lockNotice || "",
+    hidden: !state?.lockNotice,
+  });
+  const updateNotice = (text) => {
+    const next = String(text ?? "");
+    lockNotice.textContent = next;
+    lockNotice.hidden = !next;
+  };
+
+  pwd.addEventListener("input", () => {
+    showError("");
+    if (state?.lockNotice) {
+      state.lockNotice = "";
+      updateNotice("");
+    }
+  });
 
   // The button says "Unlocking…" meanwhile, and nothing else needs to.
 
@@ -138,6 +158,8 @@ export function lockedView({ state, actions } = {}) {
         }
         throw new Error(res.error.message ?? "Unlock failed");
       }
+      if (state) state.lockNotice = "";
+      updateNotice("");
       state.needsRefresh = true;
       // Fingerprint unlock went off by itself: on again with the password just
       // typed, where the phone has a fingerprint and the person says so; else off.
@@ -171,13 +193,17 @@ export function lockedView({ state, actions } = {}) {
     text: "Unlock",
     onclick: () => unlockWith(pwd.value),
   });
-  return [
-    h("div", { class: "auth-page" }, [
-      h("div", { class: "row" }, [pwd, errLine]),
-      btn,
-      fingerBtn,
-      fingerNote,
-      forgot,
-    ]),
-  ];
+  return Object.assign(
+    [
+      h("div", { class: "auth-page" }, [
+        lockNotice,
+        h("div", { class: "row" }, [pwd, errLine]),
+        btn,
+        fingerBtn,
+        fingerNote,
+        forgot,
+      ]),
+    ],
+    { updateNotice }
+  );
 }

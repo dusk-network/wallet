@@ -36,7 +36,7 @@ import { REQUEST_DRAFT_KEY, SEND_DRAFT_KEY as KEY } from "../../shared/sendDraft
 // (`carried`), with the recipient they're for (`carriedTo`); that it's one
 // kept on purpose (`kept`); and a paste refused, still in To as it was, with
 // why (`refusedText`, `refusedProblem`, `refusedChainId`), which stands.
-const FIELDS = ["to", "duskName", "nameChoices", "amountDusk", "memo", "gas", "requestChainId", "filledFrom", "filledIn", "linkAt", "linkTaken", "carried", "carriedTo", "kept", "refusedText", "refusedProblem", "refusedChainId"];
+const FIELDS = ["to", "duskName", "nameChoices", "amountDusk", "memo", "gas", "requestChainId", "filledFrom", "filledIn", "linkAt", "linkTaken", "intentId", "carried", "carriedTo", "kept", "refusedText", "refusedProblem", "refusedChainId"];
 
 let held = null;
 // What the extension's session store held as this page opened (loadKeptSend).
@@ -45,10 +45,14 @@ let sessionRead = null;
 const inExtension = () => !isTauriRuntime() && isExtensionRuntime();
 
 /**
- * Who a draft is for: the wallet (its first account), the profile and the node.
+ * Who a draft is for: the wallet (its first account), the profile and the node
+ * (plus durable reset epoch on web so a reset or same-phrase restore never resurrects an old draft).
  * @param {object} ov - the overview the form was drawn from
  */
-export const sendDraftOwner = (ov) => [ov?.accounts?.[0] ?? "", Number(ov?.selectedAccountIndex ?? 0) || 0, ov?.nodeUrl ?? ""].join(" ");
+export const sendDraftOwner = (ov) => {
+  const base = [ov?.accounts?.[0] ?? "", Number(ov?.selectedAccountIndex ?? 0) || 0, ov?.nodeUrl ?? ""].join(" ");
+  return Number.isInteger(ov?.resetEpoch) ? `${base} #${ov.resetEpoch}` : base;
+};
 
 const phrase = (value) => typeof value === "string" && validateMnemonic(value.trim().toLowerCase().split(/\s+/).join(" "), wordlist);
 

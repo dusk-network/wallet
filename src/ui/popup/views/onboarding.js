@@ -23,6 +23,8 @@ import { chainLabel, makePaymentLink } from "@dusk-network/app-core/payment-link
 import { clockText } from "../../lib/time.js";
 import { readRequestLink } from "../../lib/requestLink.js";
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 function generateMnemonic12() {
   const entropy = new Uint8Array(16);
   crypto.getRandomValues(entropy);
@@ -686,6 +688,12 @@ function networkChoice(ov, actions, state) {
 // in Add wallet, the line that says which wallet the phrase becomes;
 // `network`, what's asked first: Import wallet's network.
 function phraseForm({ state, actions, title, lead = "", landing = null, network = null, passwordLabel, verb, busyVerb, type, onBack, adding = false }) {
+  // On standalone web, capture the vault revision when Restore opens so a stale locked tab
+  // cannot overwrite a wallet added/restored in another tab meanwhile.
+  let restoreVaultRevision = "";
+  if (IS_WEB_BUILD && type === "DUSK_UI_RESTORE_WALLET") {
+    restoreVaultRevision = typeof state?.overview?.vaultRevision === "string" ? state.overview.vaultRevision : "";
+  }
   const mnemonicInput = createMnemonicInput({
     wordCount: 12,
     allowWordCountToggle: true,
@@ -774,7 +782,9 @@ function phraseForm({ state, actions, title, lead = "", landing = null, network 
         if (password == null) return;
 
         setBusy(true);
-        const res = await actions?.send?.({ type, mnemonic: m, password });
+        const payload = { type, mnemonic: m, password };
+        if (IS_WEB_BUILD && restoreVaultRevision) payload.expectedVaultRevision = restoreVaultRevision;
+        const res = await actions?.send?.(payload);
         if (adding) fields.pwd.value = "";
         if (res?.error) throw new Error(res.error.message ?? `Couldn't ${verb.toLowerCase()}`);
 

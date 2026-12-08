@@ -10,6 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - Added standalone web build target (`npm run build:web`, `npm run dev:web`, `npm run preview:web`, `vite.web.config.js`) with configurable `DUSK_WEB_BASE` subpath support, explicit web runtime asset filtering (excluding extension manifests, HTML shells, and prod sourcemaps), `@tauri-apps/*` bundle stubbing, strict CSP/COOP preview headers, and web anti-framing protection (#235).
+- Added standalone web multi-tab safety (`src/web/session.js`, `localBus.js`), enforcing single-active-tab unlocked ownership via Web Locks + `localStorage` lease epoch + `BroadcastChannel`/`storage` coordination, cross-tab revocation notices, durable reset-epoch fencing for IndexedDB shielded writes and `WAITING_SENDS`, stale-Restore and stale-Reset vault revision checks, pre-propagation Phoenix nullifier reservation, and Moonlight pending-nonce handoff (#235).
+- Added standalone web URL routing, browser Back/Forward history (`src/web/routes.js`, `src/web/history.js`), static per-route `index.html` copies in `dist-web/`, and direct + wrapped payment-link support (`src/web/paymentLink.js`, `/dashboard/send?to=...` and `?link=dusk:...`) with immediate parameter stripping and tab-local intent expiry (#235).
 
 ### Security
 

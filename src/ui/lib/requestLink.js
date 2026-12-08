@@ -2,6 +2,9 @@ import { linkAmount, pastedDuskNames, readPastedLink, readPaymentLink } from "@d
 
 import { chainIdFromNodeUrl } from "../../shared/chain.js";
 import { chainIdForNode } from "../../shared/nodeNetwork.js";
+import { clearWebPaymentLinkIntent, stripWebPaymentParams } from "../../web/paymentLink.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
 /**
  * The chain the wallet signs for on a node, by which a request is its network's or not.
@@ -88,6 +91,15 @@ const linkGone = new WeakSet();
  * @param {Window} [win] - the page
  */
 export function forgetRequestLink(win = globalThis.window ?? globalThis) {
+  if (IS_WEB_BUILD) {
+    clearWebPaymentLinkIntent(win);
+    stripWebPaymentParams(win);
+    if (win && !linkGone.has(win)) {
+      linkGone.add(win);
+      win.addEventListener?.("popstate", () => stripWebPaymentParams(win));
+    }
+    return;
+  }
   // Whether the address on now had the link.
   const strip = () => {
     try {
