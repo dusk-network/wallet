@@ -1,14 +1,21 @@
 // Standalone web payment-link envelope resolution, tab-local intent persistence,
 // and case-insensitive URL parameter cleanup.
 
+import { looksAlike } from "@dusk-network/app-core/names";
 import { LINK_UNREADABLE, linkAmount, readPaymentLink } from "@dusk-network/app-core/payment-links";
-import { basePathNoTrailingSlash, normalizeBasePath, pathnameForWebRoute, routeFromPathname } from "./routes.js";
+import { basePathNoTrailingSlash, normalizeBasePath, pathnameForWebRoute } from "./routes.js";
 
 export const WEB_LINK_INTENT_KEY = "dusk_web_link_intent_v1";
 export const WEB_LINK_WAITS_MS = 10 * 60_000;
 
+const PLAIN_NAME = /^[\x21-\x7e]*$/;
+const ALL_PAYMENT_PARAMS = ["link", "route", "to", "amount", "amountLux", "memo", "label", "network"];
 const DIRECT_FIELDS = /*#__PURE__*/ new Set(["to", "amount", "amountlux", "memo", "label", "network"]);
 const STRIP_PARAMS = /*#__PURE__*/ new Set(["link", "route", "to", "amount", "amountlux", "memo", "label", "network"]);
+
+function isHiddenFieldName(name) {
+  return !PLAIN_NAME.test(name) || (!STRIP_PARAMS.has(name.toLowerCase()) && ALL_PAYMENT_PARAMS.some((field) => looksAlike(name, field)));
+}
 
 function newIntentId() {
   try {
@@ -54,31 +61,38 @@ export function parseWebPaymentLink(href, base = "/") {
 
   const linkValues = [];
   let directCount = 0;
+  let hasHiddenField = false;
   for (const [name, value] of url.searchParams.entries()) {
+    if (isHiddenFieldName(name)) {
+      hasHiddenField = true;
+      continue;
+    }
     const lower = name.toLowerCase();
     if (lower === "link") linkValues.push(value);
     else if (DIRECT_FIELDS.has(lower)) directCount += 1;
   }
-  if (!linkValues.length && !directCount) return null;
+  if (!linkValues.length && !directCount && !hasHiddenField) return null;
 
   const normBase = normalizeBasePath(base);
   const baseNoSlash = basePathNoTrailingSlash(normBase);
   const underBase = normBase === "/" ? url.pathname.startsWith("/") : url.pathname === baseNoSlash || url.pathname.startsWith(normBase);
   if (!underBase) return null;
 
-  const relPath = url.pathname.startsWith(normBase) ? url.pathname.slice(normBase.length).replace(/\/+$/, "") : "";
-  const isSendPath = relPath === "dashboard/send";
+  const isRootPath = url.pathname === normBase || url.pathname === baseNoSlash;
+  const sendPath = pathnameForWebRoute("send", normBase);
+  const isSendPath = url.pathname === sendPath || url.pathname === `${sendPath}/`;
   const walletUrl = `${url.origin}${baseNoSlash}`;
 
-  // Mixed wrapped + direct fields (could carry two different recipients/amounts): refuse.
-  if (linkValues.length && directCount) return draftFromRead(null, url.href);
+  // Mixed wrapped + direct/disguised fields (could carry two different recipients/amounts): refuse.
+  if (linkValues.length && (directCount || hasHiddenField)) return draftFromRead(null, url.href);
 
   if (linkValues.length) {
-    const rawLink = linkValues.length === 1 && (relPath === "" || isSendPath) ? String(linkValues[0] ?? "").trim() : "";
+    const rawLink = linkValues.length === 1 && (isRootPath || isSendPath) ? String(linkValues[0] ?? "").trim() : "";
     return draftFromRead(rawLink ? readPaymentLink(rawLink, { walletUrl }) : null, url.href);
   }
 
-  if (!isSendPath && routeFromPathname(url.pathname, normBase) !== "send") return null;
+  if (!isSendPath) return null;
+  if (hasHiddenField) return draftFromRead(null, url.href);
   return draftFromRead(readPaymentLink(url.href, { walletUrl }), url.href);
 }
 
@@ -90,7 +104,7 @@ export function stripWebPaymentParams(win = globalThis.window) {
     const kept = new URLSearchParams();
     let removed = false;
     for (const [name, value] of new URLSearchParams(loc.search ?? "").entries()) {
-      if (STRIP_PARAMS.has(name.toLowerCase())) removed = true;
+      if (STRIP_PARAMS.has(name.toLowerCase()) || isHiddenFieldName(name)) removed = true;
       else kept.append(name, value);
     }
     if (!removed) return false;
@@ -134,7 +148,9 @@ export function initWebPaymentLink({ win = globalThis.window, base = "/", resetE
     const draft = { ...parsed, intentId, linkAt };
     try {
       win?.sessionStorage?.setItem(WEB_LINK_INTENT_KEY, JSON.stringify({ intentId, resetEpoch, linkAt, linkUrl: parsed.linkUrl, draft }));
-    } catch {}
+    } catch {
+      clearWebPaymentLinkIntent(win);
+    }
     stripWebPaymentParams(win);
     return draft;
   }
@@ -144,10 +160,17 @@ export function initWebPaymentLink({ win = globalThis.window, base = "/", resetE
     clearWebPaymentLinkIntent(win);
     return null;
   }
-  // Only rehydrate on the send route or base root; never hijack an explicitly typed route.
+  // Only rehydrate on the send route or base root when no payment params are present;
+  // never hijack an explicitly typed route or restore an older intent on an unsupported-path payment link.
   try {
-    const pathname = new URL(href || "https://wallet.invalid/").pathname;
-    const stripped = pathname.length > 1 ? pathname.replace(/\/$/, "") : pathname;
+    const url = new URL(href || "https://wallet.invalid/");
+    for (const name of url.searchParams.keys()) {
+      if (STRIP_PARAMS.has(name.toLowerCase()) || isHiddenFieldName(name)) {
+        clearWebPaymentLinkIntent(win);
+        return null;
+      }
+    }
+    const stripped = url.pathname.length > 1 ? url.pathname.replace(/\/$/, "") : url.pathname;
     const normBase = normalizeBasePath(base);
     if (stripped !== pathnameForWebRoute("send", normBase) && stripped !== (basePathNoTrailingSlash(normBase) || "/")) {
       return null;

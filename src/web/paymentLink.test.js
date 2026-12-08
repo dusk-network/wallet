@@ -106,6 +106,14 @@ describe("web/paymentLink", () => {
     expect(mixedValid?.to).toBe("");
     expect(mixedValid?.refusedProblem).toBe(LINK_UNREADABLE);
 
+    // Mixed envelope with a VALID ?link= AND disguised ?%20to= MUST also be refused!
+    const mixedDisguised = parseWebPaymentLink(
+      `http://127.0.0.1:4173/wallet/?link=${encodeURIComponent("dusk:public-bob.dusk?amount=2")}&%20to=${VALID_NAME}`,
+      "/wallet/"
+    );
+    expect(mixedDisguised?.to).toBe("");
+    expect(mixedDisguised?.refusedProblem).toBe(LINK_UNREADABLE);
+
     // Mixed envelope: ?link=garbage&to=alice.dusk MUST also be refused, never accepted as alice.dusk!
     const mixed = parseWebPaymentLink(
       `http://127.0.0.1:4173/wallet/dashboard/send?link=garbage&to=${VALID_NAME}`,
@@ -219,5 +227,110 @@ describe("web/paymentLink", () => {
       to: VALID_NAME,
       amountDusk: "2",
     });
+  });
+
+  it("never restores an older stored intent on unsupported-path or disguised-field payment links", () => {
+    const t0 = 1_700_000_000_000;
+    const seedOldIntent = (base = "/wallet/") => {
+      const prefix = base === "/" ? "https://wallet.dusk.network/" : "https://apps.dusk.network/wallet/";
+      const win = makeFakeWindow(`${prefix}dashboard/send?to=${VALID_NAME}&amount=99&keep=1#frag`);
+      const seeded = initWebPaymentLink({ win, base, resetEpoch: 0, now: t0 });
+      expect(seeded).toMatchObject({ to: VALID_NAME, amountDusk: "99", linkAt: t0 });
+      return { win, prefix };
+    };
+
+    // Positive control: reloading with unrelated query (?keep=1#frag) still restores Alice with original linkAt.
+    for (const base of ["/wallet/", "/"]) {
+      const { win, prefix } = seedOldIntent(base);
+      expect(win.location.href).toBe(`${prefix}dashboard/send?keep=1#frag`);
+      expect(initWebPaymentLink({ win, base, resetEpoch: 0, now: t0 + 1000 })).toMatchObject({
+        to: VALID_NAME,
+        amountDusk: "99",
+        linkAt: t0,
+      });
+    }
+
+    // Unsupported-path canonical payment links and disguised field names on root: must clear Alice and return null.
+    const unsupportedCases = [
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/?to=bob.dusk&amount=5" },
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/?TO=bob.dusk&AMOUNT=5" },
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/?route=send" },
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/dashboard?to=bob.dusk&amount=5" },
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/settings?to=bob.dusk&amount=5" },
+      { base: "/wallet/", href: "https://apps.dusk.network/wallet/dashboard/send//?to=bob.dusk&amount=5" },
+      { base: "/wallet/", href: `https://apps.dusk.network/other/?link=${encodeURIComponent("dusk:public-bob.dusk?amount=5")}` },
+      { base: "/", href: "https://wallet.dusk.network/?to=bob.dusk&amount=5" },
+      { base: "/", href: "https://wallet.dusk.network/?%20to=bob.dusk" },
+      { base: "/", href: "https://wallet.dusk.network/?t\uff4f=bob.dusk" },
+      { base: "/", href: "https://wallet.dusk.network/?t\u200bo=bob.dusk" },
+      { base: "/", href: "https://wallet.dusk.network/?amountIux=5" },
+      { base: "/", href: `https://wallet.dusk.network/?lin\u212A=${encodeURIComponent("dusk:public-bob.dusk")}` },
+      { base: "/", href: `https://wallet.dusk.network/?Iink=${encodeURIComponent("dusk:public-bob.dusk?amount=5")}` },
+      { base: "/", href: "https://wallet.dusk.network/?r0ute=send" },
+    ];
+
+    for (const { base, href } of unsupportedCases) {
+      const { win, prefix } = seedOldIntent(base);
+      const nextWin = { ...win, location: new URL(href) };
+      expect(initWebPaymentLink({ win: nextWin, base, resetEpoch: 0, now: t0 + 1000 })).toBeNull();
+      expect(win.sessionStorage.getItem(WEB_LINK_INTENT_KEY)).toBeNull();
+      // Subsequent clean reload on root or Send must not resurrect Alice.
+      const reloadRoot = { ...win, location: new URL(prefix) };
+      expect(initWebPaymentLink({ win: reloadRoot, base, resetEpoch: 0, now: t0 + 2000 })).toBeNull();
+      const reloadSend = { ...win, location: new URL(`${prefix}dashboard/send`) };
+      expect(initWebPaymentLink({ win: reloadSend, base, resetEpoch: 0, now: t0 + 2000 })).toBeNull();
+    }
+
+    // Disguised field names on /dashboard/send (including Kelvin-sign linK and ASCII lookalikes Iink/r0ute):
+    // refused as unreadable, strips disguised param while keeping ?keep=1#frag, never returns Alice or Bob.
+    for (const disguisedQuery of [
+      "%20to=bob.dusk",
+      "t\uff4f=bob.dusk",
+      "t\u200bo=bob.dusk",
+      "amountIux=5",
+      `lin\u212A=${encodeURIComponent("dusk:public-bob.dusk")}`,
+      `Iink=${encodeURIComponent("dusk:public-bob.dusk?amount=5")}`,
+      "r0ute=send",
+    ]) {
+      const { win } = seedOldIntent("/");
+      const nextWin = makeFakeWindow(`https://wallet.dusk.network/dashboard/send?${disguisedQuery}&keep=1#frag`);
+      nextWin.sessionStorage = win.sessionStorage;
+      const res = initWebPaymentLink({ win: nextWin, base: "/", resetEpoch: 0, now: t0 + 1000 });
+      expect(res).toMatchObject({ to: "", amountDusk: "", refusedProblem: LINK_UNREADABLE });
+      expect(nextWin.location.href).toBe("https://wallet.dusk.network/dashboard/send?keep=1#frag");
+      // Clean reload after refusal must not resurrect Alice.
+      const reloadSend = { ...nextWin, location: new URL("https://wallet.dusk.network/dashboard/send") };
+      const reloaded = initWebPaymentLink({ win: reloadSend, base: "/", resetEpoch: 0, now: t0 + 2000 });
+      expect(reloaded?.to).not.toBe(VALID_NAME);
+      expect(reloaded?.refusedProblem).toBe(LINK_UNREADABLE);
+    }
+
+    // Double trailing slashes do not match the single-slash route allowlist and must not accept wrapped links.
+    for (const doubleSlashHref of [
+      `https://apps.dusk.network/wallet//?link=${encodeURIComponent("dusk:public-bob.dusk")}`,
+      `https://apps.dusk.network/wallet/dashboard/send//?link=${encodeURIComponent("dusk:public-bob.dusk")}`,
+    ]) {
+      const res = parseWebPaymentLink(doubleSlashHref, "/wallet/");
+      expect(res).toMatchObject({ to: "", refusedProblem: LINK_UNREADABLE });
+    }
+
+    // If sessionStorage.setItem throws on a new link, clear the older stored intent so reload cannot resurrect it.
+    const { win: winQuota } = seedOldIntent("/wallet/");
+    const throwingWin = {
+      ...winQuota,
+      location: new URL("https://apps.dusk.network/wallet/dashboard/send?to=bob.dusk&amount=5"),
+      sessionStorage: {
+        getItem: (k) => winQuota.sessionStorage.getItem(k),
+        setItem: () => {
+          throw new Error("QuotaExceededError");
+        },
+        removeItem: (k) => winQuota.sessionStorage.removeItem(k),
+      },
+    };
+    expect(initWebPaymentLink({ win: throwingWin, base: "/wallet/", resetEpoch: 0, now: t0 + 1000 })).toMatchObject({
+      to: "bob.dusk",
+      amountDusk: "5",
+    });
+    expect(winQuota.sessionStorage.getItem(WEB_LINK_INTENT_KEY)).toBeNull();
   });
 });
