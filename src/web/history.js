@@ -128,6 +128,7 @@ export function installWebHistory({
   // Active multi-entry Back unwind target when jumping across multiple live sub-flow steps
   // (e.g. Check phrase -> Recovery phrase -> Add wallet via history.go(-2)).
   let unwindTarget = null;
+  let syncedDuringStep = false;
   let steppingBack = false;
   // Set when a guarded Back (`asks()`) opened a confirmation dialog: if the user clicks
   // "Leave" / "Go back", the resulting transition replaces (or steps back) instead of
@@ -189,6 +190,8 @@ export function installWebHistory({
       const parent = publicParentRouteOf(screen.route, screen);
       const flowId = nextFlowId();
       liveFlows.set(flowId, { route: screen.route, context: screen.context, key: screen.screenKey, guard: true });
+      flowStack.length = 0;
+      flowStack.push({ flowId, route: parent, key: screen.screenKey, index: currentIndex + 1, depth: 1, guard: true });
       commitPush(
         { duskWeb: HISTORY_VERSION, index: currentIndex + 1, route: parent, flowId, depth: 1 },
         buildUrl(parent, { keepCurrentUrl: true })
@@ -331,12 +334,11 @@ export function installWebHistory({
         updateTitle(current);
         return true;
       }
-      // If a previous async Back step has not finished rendering yet (an unrelated sync()
-      // fired before setApp() swapped screens), wait without double-invoking backStep().
-      if (unwindTarget.waitingFromKey && current.screenKey === unwindTarget.waitingFromKey) {
+      // If a previous async Back step has not finished mounting its new DOM yet, wait for
+      // setApp() -> sync() before invoking the next Back handler.
+      if (unwindTarget.waitingForSync) {
         return true;
       }
-      unwindTarget.waitingFromKey = "";
       const step = backStep();
       if (!step) {
         // Cannot step back further through intermediate screen: fall back cleanly to parent route.
@@ -358,7 +360,9 @@ export function installWebHistory({
         }
         return true;
       }
-      const beforeKey = current.screenKey;
+      const beforeOverlay = current.overlayCount;
+      const beforeMenu = current.menuOpen;
+      syncedDuringStep = false;
       unwindTarget.remaining -= 1;
       steppingBack = true;
       handlingPop = true;
@@ -369,16 +373,22 @@ export function installWebHistory({
         handlingPop = false;
       }
       const after = getScreen();
+      // Only treat the Back step as synchronously rendered if setApp() -> sync() actually ran
+      // inside step() or a DOM-only overlay/menu closed synchronously. Handlers that mutate
+      // state.route synchronously and await render() still have the OLD Back button mounted in DOM,
+      // so we MUST wait for render() -> setApp() -> sync() before invoking the next Back handler.
+      const domUpdatedSync =
+        syncedDuringStep ||
+        after.overlayCount !== beforeOverlay ||
+        after.menuOpen !== beforeMenu;
+      if (!domUpdatedSync) {
+        unwindTarget.waitingForSync = true;
+        return true;
+      }
       if (after.screenKey === unwindTarget.key || unwindTarget.remaining <= 0) {
         unwindTarget = null;
         noteSettled(after);
         updateTitle(after);
-        return true;
-      }
-      // If the handler rendered asynchronously (screenKey has not changed yet), pause and let
-      // the next setApp() -> sync() invoke the subsequent Back handler once render finishes.
-      if (after.screenKey === beforeKey) {
-        unwindTarget.waitingFromKey = beforeKey;
         return true;
       }
     }
@@ -388,8 +398,12 @@ export function installWebHistory({
   function sync() {
     const screen = getScreen();
     updateTitle(screen);
-    if (handlingPop) return;
+    if (handlingPop) {
+      syncedDuringStep = true;
+      return;
+    }
     if (unwindTarget) {
+      unwindTarget.waitingForSync = false;
       advanceUnwind();
       return;
     }
@@ -470,9 +484,38 @@ export function installWebHistory({
       // Keep an active same-document `asks()` guard entry intact while still on that route with `asks()`.
       const currentMeta = currentEntry.flowId ? liveFlows.get(currentEntry.flowId) : null;
       if (currentMeta?.guard && currentMeta.route === screen.route && asks()) {
-        lastRoute = screen.route;
-        lastScreenKey = screen.screenKey;
+        noteSettled(screen);
         return;
+      }
+
+      // If dismissing an overlay/menu pushed ON TOP of an active depth-1 `asks()` discard guard
+      // for this same route, pop ONLY the entries above the guard so Browser Back still triggers
+      // the discard confirmation instead of leaving the document.
+      const baseGuard = flowStack[0];
+      if (
+        baseGuard?.guard &&
+        baseGuard.route === screen.route &&
+        isFlowAlive(baseGuard.flowId, screen) &&
+        asks() &&
+        currentEntry.depth > baseGuard.depth
+      ) {
+        for (let i = 1; i < flowStack.length; i++) {
+          liveFlows.delete(flowStack[i].flowId);
+        }
+        flowStack.length = 1;
+        const stepsToGuard = currentEntry.depth - baseGuard.depth;
+        if (
+          popBack(stepsToGuard, {
+            duskWeb: HISTORY_VERSION,
+            index: baseGuard.index,
+            route: baseGuard.route,
+            flowId: baseGuard.flowId,
+            depth: baseGuard.depth,
+          })
+        ) {
+          noteSettled(screen);
+          return;
+        }
       }
 
       evictAllFlows();

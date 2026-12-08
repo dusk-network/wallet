@@ -233,8 +233,11 @@ async function readKept() {
 
 function changeKept(change, { lock, fence } = {}) {
   const run = (fn) => (typeof lock === "function" ? lock(fn) : fn());
-  const next = writes.then(() =>
-    run(() =>
+  // Acquire any outer lifecycle lock BEFORE joining the local `writes` queue so
+  // callers holding WALLET_LIFECYCLE_LOCK (e.g. Reset/Restore -> clearWaitingSends)
+  // can never deadlock waiting on a queued writer that is waiting for that same lock.
+  return run(() => {
+    const next = writes.then(() =>
       withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
         if (fence && !fence()) return false;
         const kept = await readKept();
@@ -243,10 +246,10 @@ function changeKept(change, { lock, fence } = {}) {
         await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
         return answer;
       })
-    )
-  );
-  writes = next.catch(() => {});
-  return next;
+    );
+    writes = next.catch(() => {});
+    return next;
+  });
 }
 
 const keep = (record) =>

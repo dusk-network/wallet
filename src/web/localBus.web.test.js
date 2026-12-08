@@ -791,6 +791,83 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.TXS) || "{}")["0xhandedrace"]).toBeUndefined();
   });
 
+  it("does NOT deadlock when followHandedOver queues a guarded WAITING_SENDS write while DUSK_UI_RESET_WALLET holds WALLET_LIFECYCLE_LOCK", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const created = await localSend({
+      type: "DUSK_UI_CREATE_WALLET",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "Password123!",
+    });
+    const walletId = created.accounts[0];
+    await localSend({ type: "DUSK_UI_LOCK" });
+
+    const sendId = "send-deadlock-check";
+    env.localStorage.setItem(
+      STORAGE_KEYS.WAITING_SENDS,
+      JSON.stringify({
+        [sendId]: {
+          sendId,
+          walletId,
+          nodeUrl: "https://nodes.dusk.network",
+          profileIndex: 0,
+          account: walletId,
+          privacy: "public",
+          to: "alice.dusk",
+          lux: "1000000000",
+          feeLux: "10000000",
+          memo: "",
+          at: Date.now(),
+          hash: "0xdeadlockcheck",
+          nonce: "15",
+        },
+      })
+    );
+
+    // Pause handedOverState("absent") so we can fire endKept(..., { lock: WALLET_LIFECYCLE_LOCK })
+    // right while DUSK_UI_RESET_WALLET is holding WALLET_LIFECYCLE_LOCK inside checkResetPassword!
+    let finishCheck;
+    handedOverStateMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCheck = () => resolve({ state: "absent" });
+        })
+    );
+    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    await vi.waitFor(() => expect(handedOverStateMock).toHaveBeenCalledTimes(1));
+
+    const rev = currentWebVaultRevision();
+    let enteredResetCheck;
+    let resumeResetCheck;
+    const atResetCheck = new Promise((r) => (enteredResetCheck = r));
+    vaultHooks.beforeCheckResetPassword = () =>
+      new Promise((resolve) => {
+        enteredResetCheck();
+        resumeResetCheck = resolve;
+      });
+
+    // DUSK_UI_RESET_WALLET acquires WALLET_LIFECYCLE_LOCK and pauses in checkResetPassword.
+    const resetPromise = localSend({
+      type: "DUSK_UI_RESET_WALLET",
+      password: "Password123!",
+      expectedVaultRevision: rev,
+    });
+    await atResetCheck;
+
+    // Now followHandedOver resolves "absent" and attempts guarded endKept() while Reset holds WALLET_LIFECYCLE_LOCK!
+    finishCheck();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Resume Reset -> clearWaitingSends() MUST NOT deadlock behind endKept()!
+    resumeResetCheck();
+    const resetRes = await Promise.race([
+      resetPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("DEADLOCK: Reset hung waiting on waitingSends writes!")), 2000)),
+    ]);
+    expect(resetRes.ok).toBe(true);
+    expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+    expect(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS)).toBeNull();
+  });
+
   it("aborts DUSK_UI_RESET_WALLET when pagehide fires DURING checkResetPassword (after first gen check), preserving resetEpoch and vault", async () => {
     const { send, teardownWebPageSync } = await import("../wallet/bus.js");
     await send({

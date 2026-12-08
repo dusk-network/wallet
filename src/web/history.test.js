@@ -934,4 +934,128 @@ describe("web/history", () => {
 
     ctrl.destroy();
   });
+
+  it("waits for async DOM mount when Back handler mutates route synchronously, and preserves direct-entry Send discard guard across menu open/dismiss", async () => {
+    // Part A: Onboarding Back handler mutates screen.route synchronously while OLD Back button
+    // stays mounted until async render finishes and calls ctrl.sync().
+    const hA = makeBrowserHarness("https://apps.dusk.network/wallet/settings");
+    const sA = {
+      route: "options",
+      mountedRoute: "options",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}`;
+      },
+    };
+    const cA = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sA,
+      // Mirrors real app.js: backStep() inspects the currently MOUNTED DOM button!
+      backStep: () => {
+        const mounted = sA.mountedRoute;
+        if (mounted === "wallet_add_confirm") {
+          return () => {
+            sA.route = "wallet_add_phrase"; // Synchronous state mutation before async render!
+            setTimeout(() => {
+              sA.mountedRoute = "wallet_add_phrase";
+              cA.sync();
+            }, 5);
+          };
+        }
+        if (mounted === "wallet_add_phrase") {
+          return () => {
+            sA.route = "wallet_add";
+            setTimeout(() => {
+              sA.mountedRoute = "wallet_add";
+              cA.sync();
+            }, 5);
+          };
+        }
+        return null;
+      },
+      onNavigate: (next) => {
+        sA.route = next;
+        sA.mountedRoute = next;
+        cA.sync();
+      },
+      win: hA.win,
+    });
+    cA.sync();
+    for (const step of ["wallet_add", "wallet_add_phrase", "wallet_add_confirm"]) {
+      hA.click(() => {
+        sA.route = step;
+        sA.mountedRoute = step;
+        cA.sync();
+      });
+    }
+    expect(hA.cursor).toBe(3);
+    hA.win.history.go(-2);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(hA.cursor).toBe(1);
+    expect(sA.route).toBe("wallet_add");
+    expect(sA.mountedRoute).toBe("wallet_add");
+    cA.destroy();
+
+    // Part B: Direct-entry Send with typed data (depth-1 discard guard): opening and dismissing a menu
+    // MUST pop ONLY the menu and keep the depth-1 discard guard intact so Browser Back still asks!
+    const hB = makeBrowserHarness("https://apps.dusk.network/wallet/dashboard/send");
+    let hasTyped = false;
+    const discardConfirm = vi.fn();
+    const sB = {
+      route: "send",
+      hasVault: true,
+      isUnlocked: true,
+      context: { id: 1 },
+      waitingLink: false,
+      overlayCount: 0,
+      menuOpen: false,
+      get screenKey() {
+        return `${this.route}|${this.overlayCount}|${this.menuOpen}`;
+      },
+    };
+    const cB = installWebHistory({
+      base: "/wallet/",
+      getScreen: () => sB,
+      backStep: () => (sB.menuOpen ? () => { sB.menuOpen = false; } : discardConfirm),
+      asks: () => !sB.menuOpen && sB.overlayCount === 0 && hasTyped,
+      onNavigate: (next) => {
+        sB.route = next;
+        cB.sync();
+      },
+      win: hB.win,
+    });
+    cB.sync();
+    expect(hB.cursor).toBe(0);
+
+    // Typing installs depth-1 discard guard at cursor 1.
+    hB.input(() => {
+      hasTyped = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(hB.cursor).toBe(1);
+
+    // Opening menu pushes cursor 2; dismissing menu pops ONLY back to cursor 1 (guard preserved!).
+    hB.click(() => {
+      sB.menuOpen = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(hB.cursor).toBe(2);
+
+    hB.click(() => {
+      sB.menuOpen = false;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(hB.cursor).toBe(1);
+
+    // Browser Back now MUST still fire discardConfirm instead of leaving the document!
+    hB.back();
+    expect(discardConfirm).toHaveBeenCalledTimes(1);
+    expect(hB.cursor).toBe(1);
+    cB.destroy();
+  });
 });
