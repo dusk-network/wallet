@@ -1813,13 +1813,11 @@ function sayWhetherItWent(network) {
     if (build) {
       tx.build = async function (...args) {
         built = await build.apply(this, args);
-        if (built?.buffer && typeof built.buffer === "object") {
-          if (sendId) {
-            gateOfBytes.set(built.buffer, sendId);
-            hashOfBytes.set(built.buffer, String(built.hash ?? ""));
-            if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
-            if (told) toldOfBytes.add(built.buffer);
-          }
+        if (sendId && built?.buffer && typeof built.buffer === "object") {
+          gateOfBytes.set(built.buffer, sendId);
+          hashOfBytes.set(built.buffer, String(built.hash ?? ""));
+          if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
+          if (told) toldOfBytes.add(built.buffer);
         }
         return built;
       };

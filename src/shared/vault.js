@@ -255,7 +255,12 @@ async function writeV2(next, { previous, changed = [], gone = [] }) {
 // same phrase), then v2 read back and opened with the password, and only then
 // v1 removed. Returns the wallet that holds the phrase.
 async function moveV1(v1, mnemonic, keys, opened) {
-  const v2 = await readV2();
+  const { v1: currentV1, v2 } = await readStored();
+  if (!currentV1 || !sameRecord(currentV1, v1)) {
+    const err = new Error(NO_VAULT);
+    err.staleVault = true;
+    throw err;
+  }
   if (v2 !== null && !isVaultV2(v2)) throw new Error(UNSUPPORTED);
   const wallets = v2?.wallets ?? [];
   const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
@@ -299,7 +304,9 @@ async function openVault(password) {
     let moved;
     try {
       moved = await moveV1(v1, fromV1, keys, opened);
-    } catch {
+    } catch (err) {
+      // Never resurrect a v1 vault that was cleared or replaced while decrypting.
+      if (err?.staleVault) throw err;
       // v1 stays, and opens this time as it did before: the next unlock moves it.
       v1Left = true;
       moved = { id: await v1WalletId(v1), n: nextNumber([...wallets, ...opened]) };

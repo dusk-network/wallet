@@ -211,7 +211,7 @@ async function switchTo(walletKey, index, host, status) {
     return { accounts: selected?.accounts ?? status.accounts, walletKey, selectedAccountIndex: profile };
   }
   const oldPerms = await getPermissions(String(status.accounts?.[0] ?? "")).catch(() => ({}));
-  host.beforeSwitch?.();
+  await host.beforeSwitch?.();
   const previous = Number(settings?.selectedAccountIndex ?? 0) || 0;
   await setSettings({ selectedAccountIndex: profile });
   let unlocked;

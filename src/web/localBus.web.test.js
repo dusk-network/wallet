@@ -47,8 +47,6 @@ vi.mock("../shared/walletEngine.js", () => ({
       "rebroadcastTx",
       "lastOwnNonce",
       "setHandOverHook",
-      "switchWallet",
-      "addWallet",
       "removeWallet",
       "walletAccountsOf",
       "waitTxExecuted",
@@ -69,6 +67,15 @@ vi.mock("../shared/walletEngine.js", () => ({
     engine.key = chosen.id;
     engine.wallet = chosen.mnemonic;
     engine.unlocked = true;
+  },
+  addWallet: async ({ walletKey, n, mnemonic }) => {
+    engine.held = [...engine.held, { id: walletKey, n, mnemonic }];
+  },
+  switchWallet: async ({ walletKey }) => {
+    const chosen = engine.held.find((w) => w.id === walletKey);
+    if (!chosen) throw new Error("Unknown wallet");
+    engine.key = chosen.id;
+    engine.wallet = chosen.mnemonic;
   },
   getAccounts: () => (engine.unlocked ? [`account:${engine.wallet}`] : []),
   getAddresses: () => (engine.unlocked ? [`addr:${engine.wallet}`] : []),
@@ -1128,5 +1135,123 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // Revoked tab MUST NOT have deleted WAITING_SENDS!
     const kept = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS) || "{}");
     expect(kept["send-unsent-fence"]).toBeTruthy();
+  });
+
+  it("does NOT resurrect a v1 vault cleared while PBKDF2 decryption is in flight, leaving vault keys and WEB_SESSION absent", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const v1Fixtures = (await import("../shared/fixtures/vault-v1.json")).default;
+    env.localStorage.clear();
+    env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(v1Fixtures.twelve.vault));
+
+    // Clear storage strictly DURING decryption (before moveV1() runs).
+    const origDecrypt = globalThis.crypto.subtle.decrypt.bind(globalThis.crypto.subtle);
+    let clearedDuringDecrypt = false;
+    const decryptSpy = vi.spyOn(globalThis.crypto.subtle, "decrypt").mockImplementation(async (...args) => {
+      const plain = await origDecrypt(...args);
+      if (!clearedDuringDecrypt) {
+        clearedDuringDecrypt = true;
+        env.localStorage.clear();
+      }
+      return plain;
+    });
+
+    try {
+      const res = await localSend({ type: "DUSK_UI_UNLOCK", password: v1Fixtures.twelve.password });
+      expect(clearedDuringDecrypt).toBe(true);
+      expect(res.error).toBeTruthy();
+      expect(engine.unlocked).toBe(false);
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeNull();
+      expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
+      expect(readWebSessionRecord()).toBeNull();
+    } finally {
+      decryptSpy.mockRestore();
+    }
+  });
+
+  it("awaits waiting-send settlement before completing DUSK_UI_LOCK or DUSK_UI_SWITCH_WALLET (even while WAITING_SENDS lock is held)", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { withStorageLock } = await import("../shared/storageLock.js");
+    const m1 = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const m2 = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: m1, password: "Password123!" });
+    const wallet1 = created.accounts[0];
+    const added = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: m2, password: "Password123!" });
+    expect(added.ok).toBe(true);
+    const wallets = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).wallets;
+    const key1 = wallets[0].id;
+    const key2 = wallets[1].id;
+    // Switch back to wallet 1 (adding wallet 2 made wallet 2 active).
+    await localSend({ type: "DUSK_UI_SWITCH_WALLET", walletKey: key1, index: 0 });
+
+    // Queue a waiting send on wallet 1 by rejecting first attempt with unreachableBeforeSent error.
+    const offlineErr = () => Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
+    engine.sendTransaction.mockRejectedValueOnce(offlineErr());
+    const send1 = localSend({
+      type: "DUSK_UI_SEND_TX",
+      sendId: "send-lock-settle",
+      walletId: wallet1,
+      params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Hold STORAGE_KEYS.WAITING_SENDS lock, then trigger DUSK_UI_LOCK.
+    let releaseLock1;
+    let enteredLock1;
+    const atLock1 = new Promise((r) => (enteredLock1 = r));
+    const hold1 = withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+      enteredLock1();
+      await new Promise((r) => (releaseLock1 = r));
+    });
+    await atLock1;
+
+    let lockCompleted = false;
+    const lockPromise = localSend({ type: "DUSK_UI_LOCK" }).then((r) => {
+      lockCompleted = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(lockCompleted).toBe(false);
+
+    releaseLock1();
+    await hold1;
+    const lockRes = await lockPromise;
+    await send1.catch(() => {});
+    expect(lockRes.ok).toBe(true);
+    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-lock-settle"].ended).toBe("locked");
+
+    // Re-unlock, queue a second waiting send, hold WAITING_SENDS lock, then trigger DUSK_UI_SWITCH_WALLET.
+    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    engine.sendTransaction.mockRejectedValueOnce(offlineErr());
+    const send2 = localSend({
+      type: "DUSK_UI_SEND_TX",
+      sendId: "send-switch-settle",
+      walletId: wallet1,
+      params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    let releaseLock2;
+    let enteredLock2;
+    const atLock2 = new Promise((r) => (enteredLock2 = r));
+    const hold2 = withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+      enteredLock2();
+      await new Promise((r) => (releaseLock2 = r));
+    });
+    await atLock2;
+
+    let switchCompleted = false;
+    const switchPromise = localSend({ type: "DUSK_UI_SWITCH_WALLET", walletKey: key2, index: 0 }).then((r) => {
+      switchCompleted = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(switchCompleted).toBe(false);
+
+    releaseLock2();
+    await hold2;
+    const switchRes = await switchPromise;
+    await send2.catch(() => {});
+    expect(switchRes.ok).toBe(true);
+    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-switch-settle"].ended).toBe("switched");
   });
 });

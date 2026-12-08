@@ -857,9 +857,7 @@ export async function localSend(message) {
         tellPage({ type: "DUSK_UI_LOCK_STATE", isUnlocked: false, reason });
       },
       // Another wallet: what waited to go out on the one before doesn't.
-      beforeSwitch: () => {
-        stopWaitingSends("switched", waitingHost, { lock: false }).catch(() => {});
-      },
+      beforeSwitch: () => stopWaitingSends("switched", waitingHost, { lock: false }).catch(() => {}),
       afterSwitch: IS_WEB_BUILD
         ? async () => {
             const settings = await getSettings().catch(() => null);

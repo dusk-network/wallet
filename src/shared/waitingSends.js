@@ -982,7 +982,7 @@ export async function stopWaitingSends(why, host, { engineGone = false, lock } =
         await leaveHandedOver(item, undefined, writeOpts);
         return;
       }
-      settle(item, why, undefined, writeOpts);
+      await settle(item, why, undefined, writeOpts);
       item.reject(sendCancelled(NOT_SENT_TEXT[why]));
     })
   );
