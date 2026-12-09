@@ -1,0 +1,38 @@
+<!doctype html>
+<!--
+  Standalone web wallet's isolated cross-origin connect window (dusk.connect.popup v1).
+  Served WITHOUT Cross-Origin-Opener-Policy so the opening dApp keeps window.opener;
+  every other web route keeps COOP: same-origin (vite.web.config.js).
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dusk Wallet · Connect</title>
+    <meta name="color-scheme" content="light dark" />
+    <script vite-ignore src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/ui.css" />
+    <link rel="stylesheet" href="/notification.css" />
+  </head>
+  <body class="page--notification">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg class="brand-mark__glyph" viewBox="0 0 88 88" aria-hidden="true" focusable="false"><path fill="currentColor" d="M45.2309 0.016588C41.986 -0.0714174 38.8181 0.192599 35.7711 0.764634C15.3996 4.61487 0 22.513 0 43.9973C0 65.4816 15.4106 83.3797 35.7821 87.2299C38.4441 87.736 41.194 88 43.9989 88C68.8913 88 88.9548 67.3187 87.9649 42.2042C87.0519 19.2458 68.1983 0.632626 45.2309 0.016588ZM45.9899 79.1444C45.2419 79.1885 44.7579 78.3304 45.2199 77.7364C52.4577 68.4188 56.7806 56.7141 56.7806 43.9973C56.7806 31.2805 52.4687 19.5648 45.2199 10.2582C44.7579 9.66418 45.2309 8.80613 45.9789 8.85013C64.5024 9.88419 79.1981 25.2191 79.1981 43.9973C79.1981 62.7754 64.5134 78.1104 45.9899 79.1444Z"/></svg>
+          </div>
+          <span class="panel-title">Dusk Wallet</span>
+        </div>
+        <div class="ap-network" id="approval-network" hidden></div>
+      </div>
+
+      <div class="panel-content">
+        <main id="app"></main>
+      </div>
+
+      <div class="ap-actions" id="approval-actions" hidden></div>
+    </div>
+
+    <script type="module" src="/src/web/connect.js"></script>
+  </body>
+</html>

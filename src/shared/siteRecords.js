@@ -111,13 +111,17 @@ function requestKind(kind, params) {
  *   `asked`: the words its approval led with, kept for a bridge's calls; `id`,
  *   the request's, for what comes of it after (noteSiteSendFailed)
  */
-export function noteSiteRequest(walletId, origin, { kind, params, answer, asked, at = Date.now(), id: rid }) {
+export function noteSiteRequest(walletId, origin, { kind, params, answer, asked, at = Date.now(), id: rid, connectRequestId }) {
   return mutate(async (all) => {
     const id = String((await walletId) ?? "");
     if (!id || !origin) return all;
     const sites = sitesOf(all, id);
     const site = siteOf(sites, origin);
-    const list = [{ at, ...requestRecord(kind, params, asked), answer, ...(rid ? { id: String(rid) } : {}) }, ...(Array.isArray(site.asked) ? site.asked : [])];
+    const reqId = typeof connectRequestId === "string" && connectRequestId ? connectRequestId : "";
+    const list = [
+      { at, ...requestRecord(kind, params, asked), answer, ...(rid ? { id: String(rid) } : {}), ...(reqId ? { connectRequestId: reqId } : {}) },
+      ...(Array.isArray(site.asked) ? site.asked : []),
+    ];
     while (list.length > SITE_ASKED_KEPT) {
       const least = Math.min(...list.map(rankOf));
       list.splice(list.findLastIndex((entry) => rankOf(entry) === least), 1);
@@ -132,16 +136,17 @@ export function noteSiteRequest(walletId, origin, { kind, params, answer, asked,
  * the request's `id`: the site may have had another approved since.
  * @param {string} walletId
  * @param {string} origin
- * @param {{ id: string, answer: "failed"|"unconfirmed" }} outcome
+ * @param {{ id: string, answer: "failed"|"unconfirmed", connectRequestId?: string }} outcome
  */
-export function noteSiteSendFailed(walletId, origin, { id: rid, answer }) {
+export function noteSiteSendFailed(walletId, origin, { id: rid, answer, connectRequestId }) {
   const id = String(walletId ?? "");
+  const reqId = typeof connectRequestId === "string" && connectRequestId ? connectRequestId : "";
   return mutate((all) => {
     const site = siteOf(sitesOf(all, id), origin);
     const asked = Array.isArray(site.asked) ? site.asked : [];
     const at = rid ? asked.findIndex((entry) => entry?.answer === "approved" && entry.id === String(rid)) : -1;
     if (!id || at < 0) return all;
-    const next = asked.map((entry, i) => (i === at ? { ...entry, answer } : entry));
+    const next = asked.map((entry, i) => (i === at ? { ...entry, answer, ...(reqId ? { connectRequestId: reqId } : {}) } : entry));
     return { ...all, [id]: { ...sitesOf(all, id), [origin]: { ...site, asked: next } } };
   });
 }
