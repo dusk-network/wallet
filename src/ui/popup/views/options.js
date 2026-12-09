@@ -27,11 +27,15 @@ import { iconSvg } from "../../components/ActionIcon.js";
 import { setNetworkSwitching } from "../../components/NetworkMenu.js";
 import { fieldLabel, integerInput, passwordInput, textInput, urlInput } from "../../components/FormControls.js";
 import { profileLabelOf } from "../../components/ProfileName.js";
+import { copyButton } from "../../components/CopyButton.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { appNoticesAllowed, askAppNotices } from "../../../platform/notices.js";
 import { watchIncomingAgain } from "../incoming.js";
 import { switchContext } from "../context.js";
 import { siteDetailsEl, siteLastUsedEl } from "./siteRecord.js";
+import { segmented } from "../../components/Segmented.js";
+import { THEME_OPTIONS } from "../../../shared/theme.js";
+import { applyTheme, currentThemePref } from "../../lib/theme.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
@@ -228,6 +232,8 @@ export function optionsView(ov, { state, actions } = {}) {
     });
   }
 
+  // The active profile's public account, for Copy address.
+  const ownAccount = String(accounts[selectedAccountIndex] ?? "");
   const accountSelect = h(
     "select",
     { id: "account" },
@@ -369,6 +375,8 @@ export function optionsView(ov, { state, actions } = {}) {
                 if (ov && ov !== state.overview) ov.accountNames = names;
                 actions?.showToast?.("Name saved.");
                 actions?.renderHeader?.();
+                // Active profile's choice names it so at once, Settings not drawn again.
+                for (const n of namers) if (n.i === i) n.el.textContent = n.render();
               } catch (e) {
                 saved = before;
                 actions?.showToast?.(e?.message ?? String(e), 2500);
@@ -1136,6 +1144,26 @@ export function optionsView(ov, { state, actions } = {}) {
       },
     });
 
+  // System, Light or Dark: shown at once, on this page and the next, then saved.
+  const appearance = segmented({
+    label: "Appearance",
+    items: THEME_OPTIONS.map(({ value, label }) => ({ id: value, text: label })),
+    selected: currentThemePref(),
+    className: "settings-theme",
+    onSelect: async (pref) => {
+      applyTheme(pref);
+      state.theme = pref;
+      if (state.overview) state.overview.theme = pref;
+      rerender({ cached: true });
+      try {
+        const res = await actions?.send?.({ type: "DUSK_UI_SET_THEME", theme: pref });
+        if (res?.error) throw new Error(res.error.message);
+      } catch (e) {
+        actions?.showToast?.(e?.message || "Couldn't save Appearance.", 2500);
+      }
+    },
+  });
+
   // `quiet`: a heading for screen readers alone, where the one button under it says the same.
   const section = (title, children = [], className = "", { quiet = false } = {}) =>
     h("section", { class: ["settings-section", className].filter(Boolean).join(" ") }, [
@@ -1151,10 +1179,28 @@ export function optionsView(ov, { state, actions } = {}) {
       : null,
     ov?.isUnlocked
       ? section("Profile", [
-          h("div", { class: "settings-field" }, [fieldLabel(accountSelect, "Active profile"), h("div", { class: "select-wrap" }, [accountSelect])]),
+          h("div", { class: "settings-field" }, [
+            fieldLabel(accountSelect, "Active profile"),
+            // Its public account, copied from here without going to Receive.
+            h("div", { class: "settings-profile-pick" }, [
+              h("div", { class: "select-wrap" }, [accountSelect]),
+              ownAccount
+                ? copyButton({
+                    value: ownAccount,
+                    label: "Copy address",
+                    text: "Copy address",
+                    className: "btn-outline settings-copy-address",
+                    failText: "Couldn't copy the address",
+                    onFail: actions?.showToast,
+                    attrs: { title: shortAddress(ownAccount) },
+                  })
+                : null,
+            ].filter(Boolean)),
+          ]),
           labelsEditor,
         ])
       : null,
+    section("Appearance", [appearance]),
     section("Security", [
       h("div", { class: "settings-field" }, [fieldLabel(autoLockSelect, "Auto-lock"), h("div", { class: "select-wrap" }, [autoLockSelect])]),
       (sayLock(leaving), lockNote),
@@ -1164,8 +1210,8 @@ export function optionsView(ov, { state, actions } = {}) {
     ]),
     inApp && ov?.isUnlocked ? section("Notices", [incomingRow(ov, { actions })]) : null,
     sitesSection ? section("Connected sites", sitesSection) : null,
-    // Contacts is its own section, its title the row's, as Advanced's is the disclosure's.
-    h("section", { class: "settings-section" }, [h("div", { class: "group" }, [contactsRow])]),
+    // Contacts is its own section, its title the row's, as Advanced's is the disclosure's; locked, there are none to show.
+    ov?.isUnlocked ? h("section", { class: "settings-section" }, [h("div", { class: "group" }, [contactsRow])]) : null,
     section("Network", [h("div", { class: "select-wrap" }, [networkSelect]), switchError, nodeDetails]),
     // Advanced is its own section, its title the disclosure's.
     h("section", { class: "settings-section" }, [advanced]),

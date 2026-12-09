@@ -41,6 +41,7 @@ import { formatDusk } from "../shared/amount.js";
 import { shortAddress } from "../ui/lib/strings.js";
 import { cancelWaitingSend, checkedOnNode, dropLocalWaitingQueue, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, setWaitingWriteGuard, stopWaitingSends, waitingForNetwork, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
 import { withKeptBalances } from "../shared/keptBalances.js";
+import { stakedOf } from "../shared/staked.js";
 import { TX_KIND } from "../shared/constants.js";
 import {
   abortShieldedSync,
@@ -176,6 +177,7 @@ const WEB_OWNER_UI_COMMANDS = /*#__PURE__*/ new Set([
   "DUSK_UI_SET_CUSTOM_GAS",
   "DUSK_UI_SET_NFT_SETTINGS",
   "DUSK_UI_SET_HIDE_BALANCES",
+  "DUSK_UI_SET_THEME",
   "DUSK_UI_SET_LOCK_ON_LEAVE",
 ]);
 
@@ -1187,6 +1189,7 @@ export async function localSend(message) {
       let shieldedBalance = null;
       let shieldedSync = null;
       let shieldedError = null;
+      let staked = null;
 
       // Recent activity (transaction list) scoped to the current node URL
       // and the wallet unlocked.
@@ -1220,9 +1223,20 @@ export async function localSend(message) {
         }
 
         try {
-          const bal = await getPublicBalance();
+          // In one go with the public balance, so a stake or an unstake on
+          // its way never counts twice or not at all in Home's total.
+          const [bal, stake, sozu] = await Promise.all([
+            getPublicBalance(),
+            Promise.resolve()
+              .then(() => getStakeInfo())
+              .catch(() => undefined),
+            Promise.resolve()
+              .then(() => getSozuStatus())
+              .catch(() => undefined),
+          ]);
           balance = { nonce: bal.nonce.toString(), value: bal.value.toString() };
           publicBalanceAvailable = true;
+          staked = stakedOf(stake, sozu);
         } catch (e) {
           balanceError = e?.message ?? String(e);
         }
@@ -1272,7 +1286,8 @@ export async function localSend(message) {
       const kept = sameUnlockedNow()
         ? await withKeptBalances(
             { nodeUrl: settings.nodeUrl, account: String(status.accounts?.[Number(status.selectedAccountIndex) || 0] ?? "") },
-            { balance, shieldedBalance }
+            { balance, shieldedBalance, staked },
+            { stakeRead: staked !== null }
           ).catch(() => ({}))
         : {};
       // A payment said Sent on Home after it waited goes once its block's in,
@@ -1294,6 +1309,7 @@ export async function localSend(message) {
         shieldedBalance: finalUnlocked ? shieldedBalance : null,
         shieldedSync: finalUnlocked ? shieldedSync : null,
         shieldedError: finalUnlocked ? shieldedError : null,
+        staked: finalUnlocked ? staked : null,
         ...(finalUnlocked ? kept : {}),
         nodeUrl: settings.nodeUrl,
         proverUrl: settings.proverUrl,
@@ -1301,6 +1317,7 @@ export async function localSend(message) {
         nftMetadataEnabled: settings.nftMetadataEnabled !== false,
         ipfsGateway: settings.ipfsGateway ?? "",
         hideBalances: settings.hideBalances === true,
+        theme: settings.theme,
         incomingNotices: settings.incomingNotices !== false,
         lockOnLeave: settings.lockOnLeave === true,
         autoLockTimeoutMinutes: settings.autoLockTimeoutMinutes ?? 15,

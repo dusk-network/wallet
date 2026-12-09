@@ -1,184 +1,29 @@
-import { createHash } from "node:crypto";
-import http from "node:http";
 import { readFileSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 
-// Standard BIP-39 test vectors (never used for real funds).
-const TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+import {
+  BASE_URL,
+  ORIGIN,
+  TEST_MNEMONIC,
+  TEST_PASS,
+  assertCleanLogs,
+  importWallet,
+  startMockRuskServer,
+  unlockWallet,
+  watchPageErrors,
+} from "./support.js";
+
 const OTHER_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-const TEST_PASS = "TestPass123!";
 const CONTACT_ADDR =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const ORIGIN = "http://127.0.0.1:4173";
-const BASE = "/wallet/";
-const BASE_URL = `${ORIGIN}${BASE}`;
 const { twelve: V1_FIXTURE } = JSON.parse(
   readFileSync(new URL("../../src/shared/fixtures/vault-v1.json", import.meta.url), "utf8")
 );
 
-function watchPageErrors(page) {
-  const logs = { pageErrors: [], cspViolations: [], localHttpErrors: [] };
-  page.on("pageerror", (err) => logs.pageErrors.push(String(err)));
-  page.on("console", (msg) => {
-    if (msg.type() === "error" && /Content Security Policy/i.test(msg.text())) {
-      logs.cspViolations.push(msg.text());
-    }
-  });
-  page.on("response", (res) => {
-    if (res.status() >= 400 && res.url().startsWith(ORIGIN)) {
-      logs.localHttpErrors.push({ url: res.url(), status: res.status() });
-    }
-  });
-  return logs;
-}
-
-function assertCleanLogs(label, logs) {
-  expect(logs.cspViolations, `${label} CSP violations`).toEqual([]);
-  expect(logs.pageErrors, `${label} uncaught page errors`).toEqual([]);
-  expect(logs.localHttpErrors, `${label} local HTTP 4xx/5xx`).toEqual([]);
-}
-
-async function importWallet(page, mnemonic = TEST_MNEMONIC, pass = TEST_PASS) {
-  await page.getByRole("button", { name: /Import wallet/i }).click();
-  await expect(page.locator(".mnemonic-input input").first()).toBeVisible();
-  await page.locator('.onboard-network [role="tab"]').first().click();
-  await expect(page.locator('.onboard-network [aria-selected="true"]')).toHaveCount(1);
-  const words = mnemonic.split(" ");
-  for (let i = 0; i < words.length; i++) {
-    await page.locator(".mnemonic-input input").nth(i).fill(words[i]);
-  }
-  const pwds = page.locator('#app input[type="password"]');
-  const pwdCount = await pwds.count();
-  for (let i = 0; i < pwdCount; i++) {
-    await pwds.nth(i).fill(pass);
-  }
-  await page.locator("#app button.btn-primary:not([disabled])").first().click();
-  await expect(page.locator("body")).toHaveAttribute("data-wallet-ready", "true", { timeout: 45_000 });
-}
-
-async function unlockWallet(page, pass = TEST_PASS) {
-  const input = page.locator("#unlock-password");
-  await expect(input).toBeVisible();
-  await input.fill(pass);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(page.locator("body")).toHaveAttribute("data-wallet-ready", "true", { timeout: 45_000 });
-}
-
-function bytesOf(bigints) {
-  const out = Buffer.alloc(bigints.length * 8);
-  bigints.forEach((n, i) => out.writeBigUInt64LE(BigInt(n), i * 8));
-  return out;
-}
-
-async function startMockRuskServer() {
-  const state = {
-    chainId: 2,
-    nonce: 0n,
-    balance: 10_000n * 1_000_000_000n,
-    dropPropagate: false,
-    droppedPropagates: 0,
-    propagated: [],
-    mempoolTxs: [],
-    executedTxs: new Map(),
-  };
-
-  const server = http.createServer(async (req, res) => {
-    const cors = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "*",
-      "Access-Control-Expose-Headers": "*",
-    };
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, cors);
-      res.end();
-      return;
-    }
-
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
-    const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
-
-    if (pathname === "/on/node/info") {
-      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-      res.end(JSON.stringify({ chain_id: state.chainId, version: "1.7.1" }));
-      return;
-    }
-    if (pathname.endsWith("/account")) {
-      res.writeHead(200, { ...cors, "Content-Type": "application/octet-stream" });
-      res.end(bytesOf([state.nonce, state.balance]));
-      return;
-    }
-    if (/\/on\/account:[^/]+\/status$/.test(pathname)) {
-      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-      res.end(JSON.stringify({ nonce: Number(state.nonce) }));
-      return;
-    }
-    if (pathname.endsWith("/get_stake")) {
-      res.writeHead(200, { ...cors, "Content-Type": "application/octet-stream" });
-      res.end(Buffer.alloc(64));
-      return;
-    }
-    if (pathname === "/on/transactions/preverify") {
-      res.writeHead(200, { ...cors, "Content-Type": "text/plain" });
-      res.end("ok");
-      return;
-    }
-    if (pathname === "/on/transactions/propagate") {
-      if (state.dropPropagate) {
-        state.droppedPropagates += 1;
-        req.socket.destroy();
-        return;
-      }
-      state.propagated.push(new Uint8Array(body));
-      state.nonce += 1n;
-      res.writeHead(200, { ...cors, "Content-Type": "text/plain" });
-      res.end("ok");
-      return;
-    }
-    if (pathname === "/on/graphql/query") {
-      const text = body.toString("utf8");
-      const hashMatch = text.match(/hash:\s*"([^"]+)"/);
-      const askedHash = hashMatch ? hashMatch[1] : "";
-      const executed = askedHash ? state.executedTxs.get(askedHash) ?? null : null;
-      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-      res.end(JSON.stringify({ tx: executed, mempoolTx: null, mempoolTxs: state.mempoolTxs }));
-      return;
-    }
-    res.writeHead(200, { ...cors, "Content-Type": "text/plain" });
-    res.end("ok");
-  });
-
-  const sockets = new Set();
-  server.on("upgrade", (req, socket) => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => {});
-    const key = req.headers["sec-websocket-key"] || "";
-    const accept = createHash("sha1")
-      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-      .digest("base64");
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
-    );
-    const payload = Buffer.from("session", "utf8");
-    socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
-  });
-
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-  return {
-    state,
-    url: `http://127.0.0.1:${port}`,
-    close: () =>
-      new Promise((resolve) => {
-        for (const s of sockets) {
-          try { s.destroy(); } catch {}
-        }
-        server.close(resolve);
-      }),
-  };
+// Send, Receive and Shield are Home's actions, not tabs: Home, then the action.
+async function homeAction(page, action) {
+  await page.locator('.full-nav [data-route="home"]').click();
+  await page.locator(`.home-actions [data-action="${action}"]`).click();
 }
 
 test.describe("standalone web target E2E (dist-web preview)", () => {
@@ -289,16 +134,18 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await expect(page).toHaveURL(/\/wallet\/dashboard$/);
     await expect(page).toHaveTitle("Dashboard · Dusk Wallet");
 
+    // The top bar's tabs, and Home's actions for Send, Receive and Shield.
     const navSequence = [
       { route: "activity", path: "/wallet/dashboard/transactions", title: "Activity · Dusk Wallet" },
-      { route: "send", path: "/wallet/dashboard/send", title: "Send · Dusk Wallet" },
-      { route: "receive", path: "/wallet/dashboard/receive", title: "Receive · Dusk Wallet" },
-      { route: "convert", path: "/wallet/dashboard/allocate", title: "Shield · Dusk Wallet" },
+      { action: "send", path: "/wallet/dashboard/send", title: "Send · Dusk Wallet" },
+      { action: "receive", path: "/wallet/dashboard/receive", title: "Receive · Dusk Wallet" },
+      { action: "shield", path: "/wallet/dashboard/allocate", title: "Shield · Dusk Wallet" },
       { route: "stake", path: "/wallet/dashboard/stake", title: "Stake · Dusk Wallet" },
       { route: "contacts", path: "/wallet/dashboard/contacts", title: "Contacts · Dusk Wallet" },
     ];
     for (const step of navSequence) {
-      await page.locator(`.full-nav [data-route="${step.route}"]`).click();
+      if (step.action) await homeAction(page, step.action);
+      else await page.locator(`.full-nav [data-route="${step.route}"]`).click();
       await expect(page).toHaveURL(new RegExp(`${step.path}$`));
       await expect(page).toHaveTitle(step.title);
     }
@@ -325,13 +172,14 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await expect(page).toHaveURL(/\/wallet\/dashboard\/stake$/);
 
     // Reload on Send -> stays on Send behind lock -> unlock -> lands on Send -> visibilitychange preserves input!
-    await page.locator('.full-nav [data-route="send"]').click();
+    await homeAction(page, "send");
     await expect(page).toHaveURL(/\/wallet\/dashboard\/send$/);
     await page.reload();
     await expect(page.locator("#unlock-password")).toBeVisible();
     await expect(page).toHaveURL(/\/wallet\/dashboard\/send$/);
     await unlockWallet(page);
-    await expect(page.locator('.full-nav [data-route="send"].is-active')).toBeVisible();
+    await expect(page).toHaveURL(/\/wallet\/dashboard\/send$/);
+    await expect(page.getByLabel("To", { exact: true })).toBeVisible();
 
     const toField = page.getByLabel("To", { exact: true });
     await toField.fill("alice.dusk");
@@ -339,11 +187,14 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await page.waitForTimeout(300);
     await expect(toField).toHaveValue("alice.dusk");
 
-    // Navigate to Dashboard, then Send -> type recipient -> Back triggers discard guard -> Stay preserves input!
+    // Navigate to Dashboard: a top tab asks before dropping the typed recipient, as Back does -> Leave.
     await page.locator('.full-nav [data-route="home"]').click();
+    await page.getByRole("button", { name: "Leave", exact: true }).click();
     await expect(page).toHaveURL(/\/wallet\/dashboard$/);
 
-    await page.locator('.full-nav [data-route="send"]').click();
+    // Then Send -> type recipient -> Back triggers discard guard -> Stay preserves input!
+
+    await page.locator('.home-actions [data-action="send"]').click();
     await expect(page).toHaveURL(/\/wallet\/dashboard\/send$/);
     await page.getByLabel("To", { exact: true }).fill("bob.dusk");
     await page.goBack();
@@ -417,7 +268,8 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await expect(tabB).toHaveTitle("Payment request · Dusk Wallet");
 
     await unlockWallet(tabB, V1_FIXTURE.password);
-    await expect(tabB.locator('.full-nav [data-route="send"].is-active')).toBeVisible();
+    await expect(tabB).toHaveURL(/\/wallet\/dashboard\/send$/);
+    await expect(tabB.getByLabel("To", { exact: true })).toBeVisible();
     const payVals = await tabB.evaluate(() => [...document.querySelectorAll("#app input, #app textarea")].map((el) => el.value));
     expect(payVals).toContain(pubAccount);
     expect(payVals.some((v) => v === "1.25" || v === "1,25")).toBe(true);
@@ -426,8 +278,9 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await expect(tabA.locator("body")).toHaveAttribute("data-wallet-ready", "false");
     await expect(tabA.locator("[data-lock-notice]")).toHaveText("Locked because you unlocked your wallet in another tab.");
 
-    // Leaving Send clears sessionStorage intent.
+    // Leaving Send (a top tab asks first, as Back does: Leave) clears sessionStorage intent.
     await tabB.locator('.full-nav [data-route="home"]').click();
+    await tabB.getByRole("button", { name: "Leave", exact: true }).click();
     await expect(tabB).toHaveURL(/\/wallet\/dashboard$/);
     expect(await tabB.evaluate(() => sessionStorage.getItem("dusk_web_link_intent_v1"))).toBeNull();
 
@@ -451,7 +304,9 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     await expect(tabC.locator("body")).toHaveAttribute("data-wallet-ready", "true");
 
     // Contacts CRUD + verify encrypted ciphertext at rest (no plaintext name or address in dusk_contacts_v2!).
+    // Tab C is on the link's Send: the tab asks before dropping it, as Back does -> Leave.
     await tabC.locator('.full-nav [data-route="contacts"]').click();
+    await tabC.getByRole("button", { name: "Leave", exact: true }).click();
     await tabC.getByRole("button", { name: /New contact/i }).click();
     const cFields = tabC.locator("#app input, #app textarea");
     await cFields.nth(0).fill("Alice SecretContact");
@@ -550,7 +405,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
       await expect(page.locator("#app")).toContainText("10,000", { timeout: 30_000 });
 
       const submitPublicSend = async (amountDusk) => {
-        await page.locator('.full-nav [data-route="send"]').click();
+        await homeAction(page, "send");
         await expect(page).toHaveURL(/\/wallet\/dashboard\/send$/);
         await page.getByLabel("To", { exact: true }).fill(CONTACT_ADDR);
         await page.getByLabel("Amount", { exact: true }).fill(amountDusk);

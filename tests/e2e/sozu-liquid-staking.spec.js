@@ -26,12 +26,14 @@ const ownerStatus = {
 
 async function installStakeHarness(page, { networkName = "Testnet" } = {}) {
   await page.goto("/");
+  // The modules first, the screen after: one evaluate awaiting the imports
+  // while it draws the screen loses its promise to Chromium's collector.
+  await page.evaluate(async () => {
+    window.__stakeMods = await Promise.all(["stake", "sozu", "assets", "sent"].map((name) => import(`/src/ui/popup/views/${name}.js`)));
+  });
   await page.evaluate(
-    async ({ networkName, ownerStatus, minimumStakeLux, positionBalanceLux }) => {
-      const stakeMod = await import("/src/ui/popup/views/stake.js");
-      const sozuMod = await import("/src/ui/popup/views/sozu.js");
-      const assetsMod = await import("/src/ui/popup/views/assets.js");
-      const sentMod = await import("/src/ui/popup/views/sent.js");
+    ({ networkName, ownerStatus, minimumStakeLux, positionBalanceLux }) => {
+      const [stakeMod, sozuMod, assetsMod, sentMod] = window.__stakeMods;
       const root = document.createElement("main");
       document.body.innerHTML = "";
       document.body.append(root);

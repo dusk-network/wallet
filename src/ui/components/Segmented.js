@@ -56,7 +56,7 @@ export function segmented({ label, items, selected, onSelect, className = "", no
       class: ["tabs", index < 0 ? "tabs--none" : "", items.some((item) => item.sub) ? "tabs--sub" : "", className].filter(Boolean).join(" "),
       role: "tablist",
       "aria-label": label,
-      style: `--seg-index: ${Math.max(0, index)};`,
+      style: `--seg-count: ${items.length}; --seg-index: ${Math.max(0, index)};`,
     },
     tabs
   );

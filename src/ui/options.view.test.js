@@ -105,6 +105,28 @@ const rowTo = (view, route) =>
 describe("profile names", () => {
   const label = (n) => dom.document.body.querySelectorAll("input").find((i) => accessibleName(i) === `Profile ${n} name`);
 
+  // Round 3: a profile renamed in Settings kept its old name in Active profile till Settings was left.
+  it("names a profile so in Active profile as soon as its name is saved, Settings not drawn again", async () => {
+    setAccountName.mockClear();
+    setAccountName.mockImplementationOnce(async () => ({ 1: "Savings" }));
+    const view = await settings();
+    const option = () => dom.document.body.querySelector("select#account").querySelectorAll("option")[1];
+    expect(visibleText(option())).toMatch(/^Profile 2 · /);
+    typeInto(label(2), "Savings");
+    label(2).dispatchEvent(fakeEvent("change"));
+    await settle();
+    expect(view.actions.showToast).toHaveBeenCalledWith("Name saved.");
+    expect(visibleText(option())).toMatch(/^Savings · /);
+  });
+
+  it("offers no Contacts while the wallet is locked", async () => {
+    const contacts = () => dom.document.body.querySelectorAll(".settings-row").find((row) => /Contacts/.test(visibleText(row)));
+    await settings();
+    expect(contacts()).toBeTruthy();
+    await settings({ isUnlocked: false, accounts: [] });
+    expect(contacts()).toBeUndefined();
+  });
+
   it("keep a label typed for one wallet to that wallet: another opened meanwhile saves nothing of it", async () => {
     setAccountName.mockClear();
     const view = await settings();
@@ -596,6 +618,15 @@ describe("settings", () => {
     await vi.waitFor(() => expect(view.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_RESET_WALLET", password: "the password" }));
     // The fingerprint as asked, and with every wallet gone, the password it kept gone too.
     expect(asked.filter((action) => action !== "status" && action !== "keyboard")).toEqual(["unlock", "disable"]);
+  });
+
+  it("copies the active profile's address beside its choice, without going to Receive", async () => {
+    const view = await settings({ selectedAccountIndex: 1 });
+    const copy = view.section("Profile").querySelector(".settings-profile-pick .settings-copy-address");
+    expect(accessibleName(copy)).toBe("Copy address");
+    copy.click();
+    await settle();
+    expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(ACCOUNTS[1]);
   });
 
   it("starts each switch of profile, network or wallet before asking the wallet, so a check begun before it can tell", async () => {
@@ -1153,5 +1184,35 @@ describe("security in the app on a phone", () => {
     await vi.waitFor(() => expect(asked).toEqual([["status", undefined]]));
     await settle();
     expect(isShown(finger())).toBe(false);
+  });
+});
+
+describe("Appearance", () => {
+  it("offers System, Light and Dark, shows a pick at once, keeps it for the next page and saves it", async () => {
+    const kept = new Map();
+    vi.stubGlobal("localStorage", { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) });
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const { state, actions, draw, section } = await settings();
+
+    const tabs = () => section("Appearance").querySelectorAll('[role="tab"]');
+    expect(tabs().map(visibleText)).toEqual(["System", "Light", "Dark"]);
+    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+
+    tabs()[2].click();
+    await settle();
+    const root = dom.document.documentElement;
+    expect([root.getAttribute("data-theme"), root.getAttribute("data-theme-pref"), kept.get("dusk_theme_v1")]).toEqual(["dark", "dark", "dark"]);
+    expect(state.theme).toBe("dark");
+    expect(actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_SET_THEME", theme: "dark" });
+
+    draw();
+    expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true"]);
+
+    // A save that fails says so; the page keeps showing the pick.
+    actions.send.mockResolvedValueOnce({ error: { message: "Couldn't save." } });
+    tabs()[1].click();
+    await settle();
+    expect(root.getAttribute("data-theme")).toBe("light");
+    expect(actions.showToast).toHaveBeenCalledWith("Couldn't save.", 2500);
   });
 });

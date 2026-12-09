@@ -95,7 +95,7 @@ const pageSession = (kept = new Map()) => {
   return kept;
 };
 
-async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session } = {}) {
+async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session, nav } = {}) {
   const dom = installFakeDom({ pathname: "/popup.html" });
   if (history) dom.window.history = history(dom.window);
   // The app on an Android phone: Tauri's bridge to the wrapper.
@@ -109,6 +109,20 @@ async function popupOn(route, extra = {}, answer = async () => undefined, { hist
   const app = dom.document.createElement("div");
   app.id = "app";
   dom.document.body.append(header, app);
+  // `nav`: the full page's tabs and brand (full.html), each going to its page.
+  if (nav) {
+    const tabs = dom.document.createElement("nav");
+    tabs.className = "full-nav";
+    for (const route of ["home", "activity", "stake", "contacts"]) {
+      const tab = dom.document.createElement("button");
+      tab.setAttribute("data-route", route);
+      tab.textContent = route;
+      tabs.append(tab);
+    }
+    const brand = dom.document.createElement("button");
+    brand.className = "brand-home";
+    dom.document.body.append(tabs, brand);
+  }
   let onMessage = null;
   vi.stubGlobal("browser", {
     runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
@@ -1530,5 +1544,39 @@ describe("a payment held as its account sent something else while it waited", ()
     later = null;
     await flush();
     expect([t.state.route, ...shown()]).toEqual(["sent", false, false, false]);
+  });
+});
+
+describe("leaving Send or its Review by a tab or the brand", () => {
+  const typed = () => ({
+    addressBook: { loaded: true, items: [] },
+    draft: { to: TO, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "lunch" },
+  });
+  const tab = (t, route) => t.dom.document.querySelector(`.full-nav [data-route="${route}"]`);
+
+  for (const route of ["send", "confirm"]) {
+    it(`asks "Leave this payment?" from ${route}: Stay keeps it, Leave clears it`, async () => {
+      const t = await popupOn(route, typed(), undefined, { nav: true });
+      tab(t, "activity").click();
+      await flush();
+      expect(question(t)?.textContent).toMatch(/Leave this payment\?/);
+      stay(t);
+      await flush();
+      expect([question(t), t.state.route, t.state.draft?.memo]).toEqual([null, route, "lunch"]);
+
+      t.dom.document.querySelector(".brand-home").click();
+      await flush();
+      expect(question(t)).toBeTruthy();
+      leave(t);
+      await flush();
+      expect([question(t), t.state.route, t.state.draft]).toEqual([null, "home", null]);
+    });
+  }
+
+  it("goes at once from a Send with nothing in it", async () => {
+    const t = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: { privacy: "public" } }, undefined, { nav: true });
+    tab(t, "contacts").click();
+    await flush();
+    expect([question(t), t.state.route]).toEqual([null, "contacts"]);
   });
 });

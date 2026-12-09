@@ -133,6 +133,8 @@ export const state = {
   // Hide balances as chosen in this popup, once chosen: an overview read
   // before the choice was saved doesn't undo it.
   hideBalances: null,
+  // Appearance as chosen on this page, once chosen, likewise.
+  theme: null,
   // Send, filled in by a request link the page was opened with, or nothing yet.
   draft: (() => {
     if (IS_WEB_BUILD) return initialWebDraft;

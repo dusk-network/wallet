@@ -2,7 +2,7 @@ import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
 import { describe, expect, it } from "vitest";
 
-import { bridgeDepositRecipient, bridgeServiceLine, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText, weiToDusk } from "./bridgeCalls.js";
+import { bridgeDepositRecipient, bridgeServiceLine, bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText, weiToDusk } from "./bridgeCalls.js";
 import { hexToBytes } from "./bytes.js";
 import fixtures from "./fixtures/duskevm-bridge-calls.json";
 import { noteChainId } from "./nodeNetwork.js";
@@ -56,6 +56,8 @@ describe("the bridge's accounts for DUSK leaving Dusk", () => {
     expect(part(bridgeServiceLine(paid), /fee/i)).toMatch(exactly("1 DUSK"));
     expect(arrivals(bridgeServiceLine(paid))).toHaveLength(1);
     expect(part(bridgeServiceLine(paid), /arriv/i)).toMatch(exactly("1 DUSK"));
+    // What's sent, first, so the fee reads as taken from it, never on top (Marek's and Sofía's, round 14).
+    expect(bridgeServiceLine(paid)).toBe("You send 2 DUSK · Bridge fee 1 DUSK · Arrives: 1 DUSK");
     expect(bridgeServiceWarnings(paid)).toEqual([]);
 
     // The fee takes all of 1 DUSK, and more than that of less.
@@ -81,7 +83,11 @@ describe("the bridge's accounts for DUSK leaving Dusk", () => {
 
   it("say testnet's route to Sepolia isn't running right now", () => {
     const paid = bridgeServiceTransfer({ nodeUrl: TESTNET, to: testnet.account, memo: EVM, amount: "5000000000" });
-    expect(bridgeServiceWarnings(paid)).toEqual([{ kind: "off", title: expect.any(String), text: expect.any(String) }]);
+    // Paused, calmly: nothing goes and nothing is charged.
+    expect(bridgeServiceWarnings(paid)).toEqual([
+      { kind: "off", title: "Bridge paused on Sepolia", text: "Nothing will be sent or charged — your DUSK stays in your wallet. Try again later." },
+    ]);
+    expect(bridgeServiceRows(paid)).toEqual({ fee: "1 DUSK (taken from transfer)", receives: "Paused — nothing sent" });
     // The fee, and nothing that arrives on Sepolia: no amount at all where it says what arrives.
     const line = bridgeServiceLine(paid);
     expect(part(line, /fee/i)).toMatch(exactly("1 DUSK"));
@@ -94,6 +100,16 @@ describe("the bridge's accounts for DUSK leaving Dusk", () => {
     expect(line.split(" · ").filter((p) => !/fee|sent/i.test(p)).join(" · ")).not.toMatch(/\d/);
     // Another account, or another network's, is no bridge transfer.
     expect(bridgeServiceTransfer({ nodeUrl: TESTNET, to: mainnet.account, amount: "5000000000" })).toBeNull();
+  });
+
+  it("itemize the fee taken from the amount and what the recipient receives", () => {
+    const rows = (amount, memo = EVM) => bridgeServiceRows(bridgeServiceTransfer({ nodeUrl: MAINNET, to: mainnet.account, memo, amount }));
+    expect(rows("2500000000")).toEqual({ fee: "1 DUSK (taken from transfer)", receives: "1.5 DUSK on BNB Smart Chain" });
+    expect(rows("1000000001").receives).toBe("0.000000001 DUSK on BNB Smart Chain");
+    // The fee takes it all, or there's no address to pay: nothing arrives.
+    for (const [amount, memo] of [["1000000000", EVM], ["999999999", EVM], ["2000000000", "Order 1042"]]) {
+      expect(rows(amount, memo)).toEqual({ fee: "1 DUSK (taken from transfer)", receives: "0 DUSK" });
+    }
   });
 
   it("are the node's network's, by the chain ID it gave, whatever its address", () => {

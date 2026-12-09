@@ -846,6 +846,9 @@ describe("a site's request to pay the bridge's account", () => {
   const EVM = fixtures.calls.find((c) => c.name === "deposit-shoot").expected.to;
   const tag = () => head().querySelector(".ap-tag")?.textContent ?? null;
   const warns = () => app.querySelectorAll(".callout.warn .callout-title").map((t) => t.textContent);
+  // A paused route's calm banner, as Send's Review shows it: its title, or null for none.
+  const pausedBanner = () => app.querySelector(".callout.review-paused");
+  const pausedTitle = () => pausedBanner()?.querySelector(".callout-title")?.textContent ?? null;
   const values = () => app.querySelectorAll(".kv-value").map(visibleText);
   const sub = () => visibleText(head().querySelector(".ap-sub"));
   // The part of that line that says what arrives, by its own word.
@@ -853,8 +856,6 @@ describe("a site's request to pay the bridge's account", () => {
   // Every part that says what arrives: one, and never a second promising an amount.
   const arrivals = () => sub().split(" · ").filter((part) => /arriv/i.test(part));
   const feePart = () => sub().split(" · ").find((part) => /fee/i.test(part)) ?? "";
-  // Every part but the fee and what's sent: none may name an amount where nothing arrives.
-  const payouts = () => sub().split(" · ").filter((part) => !/fee|sent/i.test(part));
   // What the bridge's rules (bridgeCalls.js) make of a payment: its line, and its warnings by kind,
   // "off" while the bridge doesn't pay out there, "fee" where its fee takes it all.
   const service = (params) => bridgeServiceTransfer(params);
@@ -876,9 +877,9 @@ describe("a site's request to pay the bridge's account", () => {
     expect(visibleText(row("To"))).toContain(testnet.account);
     expect(row("Memo")).toBeUndefined();
     expect(app.querySelector(".ap-visible").textContent).toContain("alice.dusk");
-    // Testnet's route doesn't pay out now: that warning alone.
+    // Testnet's route doesn't pay out now: said alone, calmly, in its banner.
     expect(kinds(params)).toEqual(["off"]);
-    expect(warns()).toEqual(titles(params));
+    expect([pausedTitle(), warns()]).toEqual([titles(params)[0], []]);
     // No name to look up for the bridge's account.
     expect(nameAsks()).toEqual([]);
 
@@ -888,6 +889,7 @@ describe("a site's request to pay the bridge's account", () => {
     expect(head().querySelector("h1").textContent).toContain("BNB Smart Chain");
     expect(values()).toContain(EVM);
     expect(warns()).toEqual([]);
+    expect(pausedBanner()).toBeNull();
   });
 
   it("says what arrives on BNB Smart Chain once the bridge takes its 1 DUSK fee, and warns when it takes it all", async () => {
@@ -937,17 +939,19 @@ describe("a site's request to pay the bridge's account", () => {
     await render("send_tx", params);
     expect(service(params).running).toBe(false);
     expect(kinds(params)).toEqual(["off"]);
-    expect(warns()).toEqual(titles(params));
-    // Nothing arrives, so the button sends anyway, never bridges; Reject first.
-    expect(answers()).toEqual(["Reject", "Send anyway"]);
-    // Nothing arrives there while it isn't running: one part says what arrives, with no amount, and nothing else
-    // promises one.
-    expect(sub()).toBe(bridgeServiceLine(service(params)));
-    expect(arrivals()).toHaveLength(1);
-    expect(arrives()).toMatch(/nothing/i);
-    expect(arrives()).not.toMatch(/\d/);
-    expect(payouts().join(" · ")).not.toMatch(/\d/);
-    expect(feePart()).toMatch(exactly("1 DUSK"));
+    // Round 3: said first, at the top of the card, in Send Review's calm banner, and not again as a warning.
+    const [off] = rules(params);
+    expect(app.querySelector(".ap-paused")).toBe(pausedBanner());
+    expect(app.querySelectorAll(".callout").at(0)).toBe(pausedBanner());
+    expect([pausedTitle(), visibleText(pausedBanner().querySelector(".muted"))]).toEqual([off.title, off.text]);
+    expect(warns()).toEqual([]);
+    // Paused: nothing goes, fail closed. The button says why and can't be pressed; Reject is the answer.
+    expect(answers()).toEqual(["Reject", "Paused on Sepolia"]);
+    expect(approve().disabled).toBe(true);
+    // Nothing is charged: no bridge fee line under the amount, no fee, total or Custom fee that contradicts it.
+    expect(head().querySelector(".ap-sub")).toBeNull();
+    expect(app.querySelector("dusk-gas-editor")).toBeNull();
+    expect(visibleText(app)).not.toMatch(/\b(?:Fee|Total|Custom fee)\b|bridge fee/);
   });
 
   it.each([
@@ -959,13 +963,13 @@ describe("a site's request to pay the bridge's account", () => {
     await render("send_tx", params);
     expect(head().querySelector("h1").textContent).toContain("Sepolia");
     expect(head().querySelector(".ap-recipient")).toBeNull();
-    // The bridge's own warnings, and one that the memo is no address there.
-    expect(warns()).toHaveLength(titles(params).length + 1);
-    expect(warns()).toEqual(expect.arrayContaining(titles(params)));
+    // Paused, in its banner; and a warning that the memo is no address there.
+    expect(pausedTitle()).toBe(titles(params)[0]);
+    expect(warns()).toEqual([expect.stringContaining("isn't an address on Sepolia")]);
     // All lower case has no checksum to get wrong.
     const lower = transfer(testnet.account, { amount: "2000000000", memo: EVM.toLowerCase() });
     await render("send_tx", lower);
-    expect(warns()).toEqual(titles(lower));
+    expect([pausedTitle(), warns()]).toEqual([titles(lower)[0], []]);
   });
 
   it("is a plain payment on another network's account, or through a custom node", async () => {

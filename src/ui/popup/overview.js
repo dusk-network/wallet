@@ -90,6 +90,10 @@ export async function refreshOverview(send, { force = false } = {}) {
   if (typeof state.hideBalances === "boolean" && state.overview) {
     state.overview.hideBalances = state.hideBalances;
   }
+  // Appearance as chosen on this page, once chosen: a read from before it was saved doesn't undo it.
+  if (typeof state.theme === "string" && state.overview) {
+    state.overview.theme = state.theme;
+  }
   state.lastOrigin = origin;
   state.needsRefresh = false;
   return true;

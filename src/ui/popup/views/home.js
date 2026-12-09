@@ -2,7 +2,8 @@ import { formatDusk, formatDuskExact, groupThousands, safeBigInt } from "../../.
 import { TX_KIND } from "../../../shared/constants.js";
 import { h } from "../../lib/dom.js";
 import { assetsSectionsView, ensureAssetsLoaded } from "./assets.js";
-import { activityView, recentActivitySection } from "./activityView.js";
+import { activityRail, activityView, recentActivitySection } from "./activityView.js";
+import { isDesktopShell } from "../../lib/layout.js";
 import { activityRows } from "../activity.js";
 import { networkForNode } from "../../../shared/nodeNetwork.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
@@ -112,7 +113,8 @@ export function homeView(ov, { state, actions } = {}) {
   // Home hero shows the total once shielded is available.
   const heroAmt = hasTotal ? totalDusk : balDusk;
   const heroAmtTitle = hasTotal ? totalFull : balFull;
-  const heroLabel = !hasTotal ? "Public balance" : stakedLux !== null ? "Total balance" : "Public and shielded";
+  // One rule on every surface: the total only once all three parts are read.
+  const heroLabel = heroLabelOf({ publicKnown: hasBalance, shieldedKnown: typeof shieldLuxBI === "bigint", stakedKnown: stakedLux !== null });
 
   // Refresh, moved here from the header, sits with the balance it reloads.
   const refreshBtn = h("button", {
@@ -157,34 +159,45 @@ export function homeView(ov, { state, actions } = {}) {
   ]);
 
   // "Public 1,484.92 DUSK · Shielded 0 DUSK · Staked 1.79 DUSK" under the total.
-  const unit = (amount) => (amount === "—" ? null : " DUSK");
+  // Hidden, each is "•••• DUSK" alike, read or not.
+  const unit = (amount) => (amount === "—" && !hidden ? null : " DUSK");
+  // A figure on one line; its unit may go under it in a narrow column.
+  const figure = (amount) => h("span", { class: "balance-split-num" }, [balance(hidden, amount)]);
+  // The shielded balance's state, its own line under the label, which stays
+  // "Shielded": in place of a figure where there's none to show ("Reading…"),
+  // else under it ("Syncing 40%", "Pending").
+  const shieldShown = hidden || shieldDusk !== "—";
+  const shieldSays = shieldStatus ? `${shieldStatus[0].toUpperCase()}${shieldStatus.slice(1)}` : "";
   const balanceSplit = h("div", { class: "balance-split" }, [
-    h("div", { class: "balance-split-item" }, [
+    h("div", { class: "balance-split-item", title: "Visible on chain" }, [
       h("span", { class: "balance-split-label", text: "Public" }),
       h("span", { class: "balance-split-value", title: hidden ? undefined : groupThousands(balFull) }, [
-        balance(hidden, balDusk),
+        figure(balDusk),
         unit(balDusk),
       ].filter(Boolean)),
     ]),
     showShielded
-      ? h("div", { class: "balance-split-item" }, [
+      ? h("div", { class: "balance-split-item", title: "Hidden on chain" }, [
           h("span", {
             class: "balance-split-label",
-            text: shieldStatus ? `Shielded · ${shieldStatus}` : "Shielded",
+            text: "Shielded",
             title: shieldStatusTitle,
           }),
-          h("span", { class: "balance-split-value", title: hidden ? undefined : groupThousands(shieldFull) }, [
-            balance(hidden, shieldDusk),
-            unit(shieldDusk),
-          ].filter(Boolean)),
-        ])
+          shieldShown
+            ? h("span", { class: "balance-split-value", title: hidden ? undefined : groupThousands(shieldFull) }, [
+                figure(shieldDusk),
+                unit(shieldDusk),
+              ].filter(Boolean))
+            : null,
+          shieldSays ? h("span", { class: shieldShown ? "balance-split-status" : "balance-split-status is-alone", text: shieldSays, title: shieldStatusTitle }) : null,
+        ].filter(Boolean))
       : null,
     // Staked natively and with Sozu, which the total counts.
     stakedLux !== null && stakedLux > 0n
-      ? h("div", { class: "balance-split-item" }, [
+      ? h("div", { class: "balance-split-item", title: "Native & Sozu staking" }, [
           h("span", { class: "balance-split-label", text: "Staked" }),
           h("span", { class: "balance-split-value", title: hidden ? undefined : groupThousands(formatDuskExact(stakedLux)) }, [
-            balance(hidden, formatDusk(stakedLux)),
+            figure(formatDusk(stakedLux)),
             " DUSK",
           ]),
         ])
@@ -289,6 +302,24 @@ export function homeView(ov, { state, actions } = {}) {
     !(assets.tokens?.length || assets.nfts?.length);
   const getStarted = empty ? getStartedSection(ov, { state, actions }) : null;
 
+  // A desktop's Home (the web wallet's dashboard): the total, its parts and
+  // the actions on the page, with the activity in a rail beside it.
+  if (isDesktopShell()) {
+    return homeDesk(ov, {
+      state,
+      actions,
+      hidden,
+      label: h("div", { class: "balance-label" }, [h("span", { class: "balance-label__text", text: heroLabel }), eyeBtn, refreshBtn]),
+      total: { text: heroAmt, exact: heroAmtTitle },
+      parts: { publicLux: hasBalance ? pubLux : null, shieldedLux: shieldLuxBI, stakedLux, staked: ov?.staked ?? null },
+      shieldStatus,
+      shieldStatusTitle,
+      stale: staleNote(ov, hasBalance),
+      waiting: waitingSection(ov, { state, actions }),
+      sections: getStarted ? [getStarted] : assetsSectionsView(ov, { state, actions }),
+    });
+  }
+
   // Full mode should feel like an app dashboard, while popup remains a compact
   // single-column wallet. CSS handles the responsive collapse.
   return [
@@ -305,6 +336,124 @@ export function homeView(ov, { state, actions } = {}) {
       // Activity first, then the assets, as on a bank app's home.
       recentActivitySection(ov, { state, actions }),
       ...(getStarted ? [getStarted] : assetsSectionsView(ov, { state, actions })),
+    ]),
+  ];
+}
+
+/**
+ * What Home's large amount is: "Total balance" only once public, shielded
+ * and staked are all read; "Public and shielded" while the stake isn't;
+ * "Public balance" while the shielded balance isn't. Never a total that
+ * leaves a part out.
+ * @param {{ publicKnown: boolean, shieldedKnown: boolean, stakedKnown: boolean }} known
+ */
+export function heroLabelOf({ publicKnown, shieldedKnown, stakedKnown }) {
+  if (!publicKnown || !shieldedKnown) return "Public balance";
+  return stakedKnown ? "Total balance" : "Public and shielded";
+}
+
+// "1,484.92" or "—" while it isn't read; hidden with the balances.
+const duskOf = (hidden, lux) => (lux === null || lux === undefined ? "—" : balance(hidden, formatDusk(lux)));
+const exactOf = (hidden, lux) => (hidden || lux === null || lux === undefined ? undefined : groupThousands(formatDuskExact(lux)));
+
+/**
+ * The total's parts as a bar, each as wide as its share: public, shielded and
+ * staked, in three shades. Nothing to share out, or balances hidden: the bare track.
+ * @returns {HTMLElement}
+ */
+export function balanceBar({ publicLux, shieldedLux, stakedLux }, { hidden = false } = {}) {
+  const parts = [
+    ["public", "Public", publicLux],
+    ["shielded", "Shielded", shieldedLux],
+    ["staked", "Staked", stakedLux],
+  ].map(([id, name, lux]) => [id, name, typeof lux === "bigint" && lux > 0n ? lux : 0n]);
+  const sum = parts.reduce((acc, [, , lux]) => acc + lux, 0n);
+  const shares = sum > 0n && !hidden ? parts.map(([id, name, lux]) => [id, name, Number((lux * 10000n) / sum) / 100]).filter(([, , pct]) => pct > 0) : [];
+  const said = shares.length ? shares.map(([, name, pct]) => `${name} ${pct < 1 ? "under 1" : Math.round(pct)}%`).join(", ") : "Nothing to share out";
+  return h(
+    "div",
+    { class: "balance-bar", role: "img", "aria-label": hidden ? "Balances hidden" : said },
+    shares.map(([id, , pct]) => h("span", { class: `balance-bar__seg balance-bar__seg--${id}`, style: `flex-grow: ${pct};` }))
+  );
+}
+
+function homeDesk(ov, { state, actions, hidden, label, total, parts, shieldStatus, shieldStatusTitle, stale, waiting, sections }) {
+  const go = (route, setup) => () => {
+    state.route = route;
+    setup?.();
+    actions?.render?.()?.catch?.(() => {});
+  };
+  const pill = (text, icon, onclick, primary = false) =>
+    h("button", { class: primary ? "btn-primary home-pill" : "btn-outline home-pill", type: "button", "data-action": icon, onclick }, [
+      h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg(icon) }),
+      h("span", { text }),
+    ]);
+  const homeActions = h("div", { class: "home-actions", role: "group", "aria-label": "Actions" }, [
+    pill("Send", "send", go("send", () => (state.draft = keptSendDraft(ov))), true),
+    pill("Receive", "receive", go("receive")),
+    pill("Shield", "shield", go("convert", () => (state.draft = { kind: TX_KIND.SHIELD, amountDusk: "", amountLux: "" }))),
+    pill("Stake", "stake", go("stake", () => state.staking && (state.staking.screen = "overview"))),
+  ]);
+
+  const legend = h("ul", { class: "balance-legend", "aria-label": "Parts of the total" }, [
+    ["public", "Public", parts.publicLux],
+    ["shielded", "Shielded", parts.shieldedLux],
+    ["staked", "Staked", parts.stakedLux],
+  ].map(([id, name, lux]) =>
+    h("li", { class: `balance-legend__item balance-legend__item--${id}` }, [
+      h("span", { class: "balance-legend__swatch", "aria-hidden": "true" }),
+      h("span", { class: "balance-legend__name", text: name }),
+      h("span", { class: "balance-legend__value", title: exactOf(hidden, lux) }, [duskOf(hidden, lux), lux === null || lux === undefined ? "" : " DUSK"]),
+    ])
+  ));
+
+  const hero = h("section", { class: "home-hero-desk", "aria-label": "Balance" }, [
+    label,
+    h("div", { class: "balance-amount", title: hidden || total.exact === "—" ? undefined : groupThousands(total.exact) }, [
+      balance(hidden, total.text),
+      total.text === "—" ? null : h("span", { class: "balance-unit", text: " DUSK" }),
+    ].filter(Boolean)),
+    balanceBar(parts, { hidden }),
+    legend,
+    stale,
+  ].filter(Boolean));
+
+  // What each balance is for, as the web wallet's Home says it.
+  const card = (id, title, lux, text, extra = [], status = "") =>
+    h("section", { class: `home-card home-card--${id}`, "aria-labelledby": `home-card-${id}` }, [
+      h("h2", { class: "home-card__label", id: `home-card-${id}` }, [
+        h("span", { class: "balance-legend__swatch", "aria-hidden": "true" }),
+        title,
+        status ? h("span", { class: "home-card__status", title: shieldStatusTitle, text: ` · ${status}` }) : null,
+      ].filter(Boolean)),
+      h("div", { class: "home-card__amount", title: exactOf(hidden, lux) }, [duskOf(hidden, lux), lux === null || lux === undefined ? null : h("span", { class: "balance-unit", text: " DUSK" })].filter(Boolean)),
+      h("p", { class: "home-card__text", text }),
+      ...extra,
+    ]);
+  const native = /^\d+$/.test(String(parts.staked?.native ?? "")) ? BigInt(parts.staked.native) : null;
+  const sozu = /^\d+$/.test(String(parts.staked?.sozu ?? "")) ? BigInt(parts.staked.sozu) : null;
+  const split =
+    native !== null && sozu !== null && (native > 0n || sozu > 0n)
+      ? h("p", { class: "home-card__split" }, ["Native ", duskOf(hidden, native), " · Sozu ", duskOf(hidden, sozu)])
+      : null;
+  const cards = h("div", { class: "home-cards" }, [
+    card("public", "Public", parts.publicLux, "Visible on chain. Staking and the bridge use this balance."),
+    card("shielded", "Shielded", parts.shieldedLux, "Amounts and accounts stay hidden on chain.", [], shieldStatus || ""),
+    card("staked", "Staking", parts.stakedLux, "Liquid staking through Sozu, a third party.", [
+      split,
+      h(
+        "button",
+        { class: "text-btn chain-link home-card__open", type: "button", onclick: go("stake", () => state.staking && (state.staking.screen = "overview")) },
+        [h("span", { text: "Open staking" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
+      ),
+    ].filter(Boolean)),
+  ]);
+
+  const rail = activityRail(ov, { state, actions });
+  return [
+    h("div", { class: rail.classList.contains("is-folded") ? "home-desk is-folded" : "home-desk" }, [
+      h("div", { class: "home-main" }, [h("h1", { class: "sr-only", text: "Dusk Wallet" }), hero, homeActions, waiting, cards, ...sections].filter(Boolean)),
+      rail,
     ]),
   ];
 }
