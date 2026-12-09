@@ -121,6 +121,14 @@ function show(body, actions = []) {
   setChildren(bar, kept);
   bar.hidden = kept.length === 0;
   tellShown();
+  const active = document.activeElement;
+  if (!active || active === document.body || !app.contains(active)) {
+    const heading = app.querySelector("h1, h2, .ap-title");
+    if (heading) {
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+      heading.focus?.({ preventScroll: true });
+    }
+  }
 }
 
 // The wallet hears what a request waiting here leads with, for its site's
@@ -965,6 +973,7 @@ export async function renderNotification() {
       ],
       [h("button", { class: "btn-outline", type: "button", text: "Reject", onclick: () => decide("reject").catch((e) => showError(answerFailedText(e))) }), unlockBtn]
     );
+    pwd.focus?.({ preventScroll: true });
   }
 
   // ---- Connect -------------------------------------------------------------

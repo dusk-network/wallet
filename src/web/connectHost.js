@@ -5,7 +5,7 @@
 
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { normalizeNullifiers } from "../shared/bytes.js";
-import { putTxMeta } from "../shared/txStore.js";
+import { dropUnclearTxMeta, patchTxMeta, putTxMeta } from "../shared/txStore.js";
 import {
   getCachedGasPrice,
   getDrc20Metadata,
@@ -85,6 +85,8 @@ export function createWebConnectHost({ backend, requestUserApproval, cancelAppro
     // Inside WALLET_LIFECYCLE_LOCK already (Web Locks aren't re-entrant), and only
     // while this window still holds the tab lease.
     putTxMeta: (hash, meta, opts = {}) => putTxMeta(hash, meta, { ...opts, lock: false, useDefaultFence: false, fence: () => backend.isCurrentOwner() }),
+    patchTxMeta: (hash, patch, opts = {}) => patchTxMeta(hash, patch, { ...opts, lock: false, useDefaultFence: false, fence: () => backend.isCurrentOwner() }),
+    dropUnclearTxMeta: (hash, opts = {}) => dropUnclearTxMeta(hash, { ...opts, lock: false, useDefaultFence: false, fence: () => backend.isCurrentOwner() }),
     handedOverTx,
     walletVersion: () => walletVersion,
     openSetup: () => {},

@@ -30,6 +30,7 @@ import {
 } from "./connectProtocol.js";
 import {
   RECEIPT_METHODS,
+  attachConnectReceiptHash,
   markConnectReceiptUnknown,
   putConnectReceipt,
   receiptParamsHash,
@@ -61,8 +62,9 @@ export const CONNECT_TEXT = /*#__PURE__*/ Object.freeze({
   noOpener: "Could not connect to the requesting app — you can close this window",
   framedOpener: "Dusk Wallet cannot connect to a framed page.",
   neutralTitle: "This site isn't connected to Dusk Wallet",
-  neutralSub: "Connect this site from the app first, or set up Dusk Wallet if you haven't yet.",
-  connected: "Connected — returning to app (you can close this window)",
+  neutralSub: "Connect this site from the app first, or open Dusk Wallet to set up your wallet.",
+  connected: "Connected — returning to app…",
+  continuing: "Returning to app…",
   done: "Done — returning to app (you can close this window)",
   outcomeUnknown: "It may not have gone through. Check Activity in Dusk Wallet before asking the site again.",
   ended: "This request ended. You can close this window.",
@@ -426,7 +428,7 @@ export function startConnectResponder({
       throw outcomeUnknownError(requestId, preflight.hash);
     }
 
-    const ctx = { origin, requestId, method, approvedRevision: "", reservedKey: null };
+    const ctx = { origin, requestId, method, approvedRevision: "", reservedKey: null, broadcastHash: "" };
     approvals.begin(ctx);
     const result = await rpc(
       origin,
@@ -462,6 +464,12 @@ export function startConnectResponder({
           }
           return null;
         },
+        onBeforeBroadcast: async ({ hash }) => {
+          if (method !== "dusk_sendTransaction" || !ctx.reservedKey || !hash) return;
+          ctx.broadcastHash = String(hash);
+          tracker.broadcastHash = ctx.broadcastHash;
+          attachConnectReceiptHash(ctx.reservedKey, paramsHash, ctx.broadcastHash);
+        },
         onExecuteError: async ({ error }) => {
           if (method !== "dusk_sendTransaction" || !ctx.reservedKey) return;
           // Release ONLY when the engine explicitly proved nothing left the device; never trust
@@ -469,7 +477,7 @@ export function startConnectResponder({
           if (error?.data?.sent === false) {
             releaseConnectReceipt(ctx.reservedKey, paramsHash);
           } else {
-            const hash = typeof error?.data?.hash === "string" ? error.data.hash : "";
+            const hash = (typeof error?.data?.hash === "string" && error.data.hash) || ctx.broadcastHash || "";
             markConnectReceiptUnknown(ctx.reservedKey, paramsHash, { hash });
           }
         },
@@ -501,7 +509,7 @@ export function startConnectResponder({
     }
     requestCount += 1;
     busy = true;
-    const tracker = { sendHandedOff: false };
+    const tracker = { sendHandedOff: false, broadcastHash: "" };
     let outcome = { terminal: TERMINAL_METHODS.has(method) };
     let failed = false;
     let unclearOutcome = false;
@@ -520,7 +528,7 @@ export function startConnectResponder({
         method === "dusk_sendTransaction" && (err?.data?.reason === "outcome_unknown" || (tracker.sendHandedOff && err?.data?.sent !== false));
       if (isUnclearSend) {
         unclearOutcome = true;
-        const hash = typeof err?.data?.hash === "string" ? err.data.hash : "";
+        const hash = (typeof err?.data?.hash === "string" && err.data.hash) || tracker.broadcastHash || "";
         const replyErr = err?.data?.reason === "outcome_unknown" ? err : outcomeUnknownError(requestId, hash);
         respondError(requestId, replyErr);
       } else {
@@ -541,7 +549,10 @@ export function startConnectResponder({
       await finishTerminal(failed ? CONNECT_TEXT.ended : CONNECT_TEXT.done);
       return;
     }
-    ui.status(failed ? CONNECT_TEXT.ended : method === "dusk_requestProfiles" ? CONNECT_TEXT.connected : CONNECT_TEXT.done);
+    ui.status(
+      failed ? CONNECT_TEXT.ended : method === "dusk_requestProfiles" ? CONNECT_TEXT.connected : CONNECT_TEXT.continuing,
+      failed ? undefined : { busy: true }
+    );
     armIdleTimer();
   }
 

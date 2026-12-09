@@ -171,11 +171,11 @@ export function onTxSettled(fn) {
  * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
  * @returns {Promise<TxMeta | null | undefined>} the record as written; nothing where nothing was
  */
-export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock } = {}) {
+export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, useDefaultFence = true } = {}) {
   if (!hash) return;
   let settled = null;
   let written = null;
-  await guardedMutate({ epoch, fence, lock: writeLock }, async (current) => {
+  await guardedMutate({ epoch, fence, lock: writeLock, useDefaultFence }, async (current) => {
     if (isForgotten(current[hash])) return;
     const prev = current[hash] ?? {};
     const terminal = prev.status === "executed" || prev.status === "failed";
@@ -209,6 +209,22 @@ export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock }
     }
   }
   return written;
+}
+
+/**
+ * Remove a pre-recorded "unknown" entry after the node explicitly refused it
+ * before acceptance (`sent === false`). Never deletes submitted/confirmed txs.
+ * @param {string} hash
+ * @param {{ epoch?: number, fence?: () => boolean, lock?: any, useDefaultFence?: boolean }} [opts]
+ */
+export async function dropUnclearTxMeta(hash, { epoch, fence, lock: writeLock, useDefaultFence = true } = {}) {
+  if (!hash) return false;
+  return guardedMutate({ epoch, fence, lock: writeLock, useDefaultFence, fallback: false }, async (current) => {
+    if (current[hash]?.status !== "unknown") return false;
+    delete current[hash];
+    await setAll(current);
+    return true;
+  });
 }
 
 /**

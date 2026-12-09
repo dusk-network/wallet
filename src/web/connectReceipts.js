@@ -154,6 +154,24 @@ export function putConnectReceipt(keyParts, paramsHash, result, { now = Date.now
   return writeEntries(entries);
 }
 
+/**
+ * Attaches the built transaction hash to a `"pending"` receipt right before broadcast,
+ * keeping its state `"pending"` so clean pre-broadcast/refusal errors (`sent === false`)
+ * can still release it while abrupt crashes mid-propagate still expose the hash on lookup.
+ * Caller holds WALLET_LIFECYCLE_LOCK.
+ */
+export function attachConnectReceiptHash(keyParts, paramsHash, hash, { now = Date.now() } = {}) {
+  const cleanHash = typeof hash === "string" && hash ? hash : "";
+  if (!cleanHash || !keyParts?.walletId || !keyParts?.vaultRevision) return false;
+  const read = readEntriesStrict(now);
+  if (!read.ok) return false;
+  const k = keyOf(keyParts);
+  const idx = read.entries.findIndex((e) => e.k === k && e.h === String(paramsHash) && e.s === "pending");
+  if (idx < 0) return false;
+  read.entries[idx] = { ...read.entries[idx], hash: cleanHash };
+  return writeEntries(read.entries);
+}
+
 /** Marks a reserved/attempted request's outcome `"unknown"` (preserving any known tx hash). Caller holds WALLET_LIFECYCLE_LOCK. */
 export function markConnectReceiptUnknown(keyParts, paramsHash, { hash = "", now = Date.now() } = {}) {
   if (!keyParts?.walletId || !keyParts?.vaultRevision) return false;

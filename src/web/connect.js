@@ -18,6 +18,7 @@ import { noteSiteRequest } from "../shared/siteRecords.js";
 import { STORAGE_KEYS } from "../shared/storage.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { getPublicBalance, getShieldedBalance, setPrePropagateFence } from "../shared/walletEngine.js";
+import { syncTestnetStrip } from "../ui/components/TestnetStrip.js";
 import { h, setChildren } from "../ui/lib/dom.js";
 import { mountNotificationApp } from "../ui/notification/app.js";
 import { requestHead, siteChip } from "../ui/notification/parts.js";
@@ -28,7 +29,34 @@ import { CONNECT_TEXT, DISCONNECTED, startConnectResponder } from "./connectResp
 import { WEB_TABS_CHANNEL, currentWebVaultRevision, hasRawVault, readWebResetEpoch, requireWebMultiTabCapabilities } from "./session.js";
 
 const WORKING_TEXT = "Working…";
+const SENDING_TEXT = "Sending transaction…";
+const SENDING_SUB = "Keep this window open until it finishes.";
 const SIGNING_KINDS = /*#__PURE__*/ new Set(["send_tx", "sign_message", "sign_typed_data", "sign_auth"]);
+
+function walletAppUrl() {
+  try {
+    return new URL("./", window.location.href).href;
+  } catch {
+    return "./";
+  }
+}
+
+async function syncHeaderNetwork() {
+  try {
+    const settings = await getSettings();
+    const nodeUrl = String(settings?.nodeUrl ?? "");
+    const name = networkNameFromNodeUrl(nodeUrl);
+    const panel = document.querySelector(".panel");
+    if (panel) syncTestnetStrip(panel, name, { nodeUrl, chainId: settings?.chainId ?? null });
+    const chip = document.getElementById("approval-network");
+    if (chip) {
+      chip.textContent = name || "";
+      chip.hidden = !name;
+    }
+  } catch {
+    // ignore header refresh errors
+  }
+}
 
 // What, changed by another tab, ends an approval open here: the vault, the network,
 // the site's connection, the wallets, send-password threshold, and this window's hold on the tab lease.
@@ -99,15 +127,31 @@ let screenSeq = 0;
 
 function showScreen(body, actions = []) {
   screenSeq += 1;
-  setChildren(appEl(), body.filter(Boolean));
+  const host = appEl();
+  setChildren(host, body.filter(Boolean));
   const bar = actionsEl();
   if (bar) {
     setChildren(bar, actions);
     bar.hidden = actions.length === 0;
   }
+  const active = document.activeElement;
+  if (host && (!active || active === document.body || !host.contains(active))) {
+    const focusTarget = host.querySelector("h1, h2, .ap-title, [role='alert']");
+    if (focusTarget) {
+      if (!focusTarget.hasAttribute("tabindex")) focusTarget.setAttribute("tabindex", "-1");
+      focusTarget.focus?.({ preventScroll: true });
+    }
+  }
 }
 
-const statusScreen = (text) => showScreen([h("div", { class: "ap-head connect-status" }, [h("p", { class: "ap-sub", role: "status", text })])]);
+const statusScreen = (text, { busy = false, sub = "" } = {}) =>
+  showScreen([
+    h("div", { class: "ap-head connect-status" }, [
+      busy ? h("span", { class: "connect-spinner", "aria-hidden": "true" }) : null,
+      h("p", { class: busy ? "connect-status__title" : "ap-sub", role: "status", text }),
+      sub ? h("p", { class: "ap-sub", text: sub }) : null,
+    ].filter(Boolean)),
+  ]);
 
 const unclearScreen = (text) =>
   showScreen(
@@ -124,7 +168,17 @@ function neutralScreen({ origin, title, sub }) {
     };
     showScreen(
       [siteChip(origin), requestHead({ title, sub })],
-      [h("button", { class: "btn-primary", type: "button", text: "Close", onclick: () => neutralClose?.() })]
+      [
+        h("button", { class: "btn-outline", type: "button", text: "Close", onclick: () => neutralClose?.() }),
+        h("a", {
+          class: "btn-primary",
+          href: walletAppUrl(),
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: "Open Dusk Wallet",
+          onclick: () => neutralClose?.(),
+        }),
+      ]
     );
   });
 }
@@ -337,7 +391,10 @@ function createApprovals() {
         rid,
         // Never overwrite a status/outcome screen already painted by the responder (e.g. on Reject or fast finish).
         closeWindow: () => {
-          if (entry.approved && !aborted && screenSeq === entry.approvedScreenSeq) statusScreen(WORKING_TEXT);
+          if (entry.approved && !aborted && screenSeq === entry.approvedScreenSeq) {
+            if (entry.kind === "send_tx") statusScreen(SENDING_TEXT, { busy: true, sub: SENDING_SUB });
+            else statusScreen(WORKING_TEXT, { busy: true });
+          }
         },
         isPopupConnect: true,
       });
@@ -450,7 +507,10 @@ export function startConnectWindow() {
       walletId: () => backend.siteWalletId(),
       vaultRevision: () => backend.vaultRevision(),
       state: walletState,
-      changed: () => backend.notifyOtherTabs(),
+      changed: () => {
+        backend.notifyOtherTabs();
+        void syncHeaderNetwork();
+      },
     },
     approvals,
     lifecycleLock: (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
