@@ -8,6 +8,7 @@ import { nameSkeleton } from "@dusk-network/app-core/names";
 import { searchKey } from "@dusk-network/app-core/text";
 
 import { explorerAccountUrl } from "../../../shared/explorer.js";
+import { TX_KIND } from "../../../shared/constants.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { textInput } from "../../components/FormControls.js";
@@ -18,7 +19,8 @@ import { bracketTitle } from "../../components/BracketTitle.js";
 import { subnav } from "../../components/Subnav.js";
 import { activityKey, activityRows, hasMoreActivity, searchedActivity, showMoreActivity } from "../activity.js";
 import { activityExportPanel } from "../activityExport.js";
-import { ACTIVITY_FILTERS, clockText, contactNames, dayLabel, describeTx, inFilter, recentText, txRowEl, whenText } from "./txRow.js";
+import { ACTIVITY_FILTERS, clockText, contactNames, dayLabel, describeTx, explorerTitle, inFilter, recentText, stampText, txRowEl, whenText } from "./txRow.js";
+import { isDesktopShell, railFolded, setRailFolded } from "../../lib/layout.js";
 
 /** Rows Home shows. */
 export const RECENT_ROWS = 5;
@@ -94,6 +96,107 @@ export function recentActivitySection(ov, { state, actions } = {}) {
   ]);
 }
 
+/** A desktop's ledger: who can see a row on chain. */
+export const VISIBILITY_FILTERS = Object.freeze([
+  // Not a second "All" beside All | Sent | Received: which "All" is which.
+  { id: "all", label: "All visibility" },
+  { id: "public", label: "Public" },
+  { id: "shielded", label: "Shielded" },
+]);
+
+/** Whether a row shows under a visibility filter: a move between the two shows under both. */
+export function inVisibility(tx, seen) {
+  if (!seen || seen === "all") return true;
+  if (tx?.kind === TX_KIND.SHIELD || tx?.kind === TX_KIND.UNSHIELD) return true;
+  return (tx?.privacy === "shielded" ? "shielded" : "public") === seen;
+}
+
+/** The desktop Home rail's filters: Bridge is Activity's own. */
+const RAIL_FILTERS = ACTIVITY_FILTERS.filter((f) => f.id !== "bridge");
+/** Rows the desktop Home rail shows. */
+export const RAIL_ROWS = 8;
+
+/**
+ * Home's Activity on a desktop: a rail beside the page, folded away with its
+ * toggle (kept on this device), with All, Sent, Received and Staking, the
+ * newest rows with their day and time, who can see each on chain, and See all.
+ * @returns {HTMLElement}
+ */
+export function activityRail(ov, { state, actions } = {}) {
+  const folded = railFolded("home");
+  const fold = h(
+    "button",
+    {
+      class: "rail-fold",
+      type: "button",
+      "aria-expanded": String(!folded),
+      "aria-controls": "home-rail-body",
+      "aria-label": folded ? "Show activity" : "Hide activity",
+      title: folded ? "Show activity" : "Hide activity",
+      onclick: () => {
+        setRailFolded("home", !folded);
+        // Drawn again folded or not: the focus stays on its toggle, never dropped to the page.
+        actions
+          ?.render?.()
+          ?.then?.(() => document.querySelector(".home-side .rail-fold")?.focus?.())
+          ?.catch?.(() => {});
+      },
+    },
+    [h("span", { class: "rail-fold__ico", "aria-hidden": "true", html: iconSvg("panel") })]
+  );
+  if (folded) return h("aside", { class: "home-side is-folded", "aria-label": "Activity" }, [fold]);
+
+  const hidden = balancesHidden(ov);
+  const contactName = contactNames(state, actions, ov);
+  const nodeUrl = String(ov?.nodeUrl ?? "");
+  const filter = RAIL_FILTERS.some((f) => f.id === state?.homeRailFilter) ? state.homeRailFilter : "all";
+  const rows = activityRows(ov, state)
+    .filter((tx) => inFilter(describeTx(tx, { contactName, nodeUrl }), filter))
+    .slice(0, RAIL_ROWS);
+  const now = Date.now();
+  const when = (row) => whenText(row, (t) => stampText(t, now));
+  const chips = h(
+    "div",
+    { class: "filter-chips filter-chips--rail", role: "group", "aria-label": "Show" },
+    RAIL_FILTERS.map((f) =>
+      h("button", {
+        class: "filter-chip",
+        type: "button",
+        text: f.label,
+        "aria-pressed": f.id === filter,
+        onclick: () => {
+          if (f.id === filter) return;
+          state.homeRailFilter = f.id;
+          actions?.render?.()?.catch?.(() => {});
+        },
+      })
+    )
+  );
+  const seeAll = h(
+    "button",
+    {
+      class: "see-all chain-link",
+      type: "button",
+      onclick: () => {
+        state.route = "activity";
+        state.activityFilter = filter;
+        actions?.render?.()?.catch?.(() => {});
+      },
+    },
+    [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
+  );
+  return h("aside", { class: "home-side", "aria-labelledby": "home-rail-title" }, [
+    h("div", { class: "home-side__head" }, [h("div", { id: "home-rail-title", class: "home-side__title" }, [bracketTitle({ text: "Activity" })]), fold]),
+    h("div", { class: "home-side__body", id: "home-rail-body" }, [
+      chips,
+      rows.length
+        ? h("ul", { class: "group tx-list tx-list--rail" }, rows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, columns: "rail" })))
+        : empty(emptyText(state, filter)),
+      seeAll,
+    ]),
+  ]);
+}
+
 // A text by what it looks like (app-core's nameSkeleton), whatever its case and accents.
 const lookKey = (text) => searchKey(nameSkeleton(String(text ?? "").toLowerCase()));
 
@@ -133,9 +236,12 @@ export function activityView(ov, { state, actions } = {}) {
   const query = String(state?.activitySearch ?? "").trim();
   // A search covers the whole history, read whole as it's typed; what's read so far meanwhile.
   const searched = query ? searchedActivity(ov, { state, render: actions?.render }) : { whole: null, reading: false };
+  // A desktop's ledger: who can see each row, its fee, and a filter by who can see it.
+  const ledger = isDesktopShell();
+  const seen = ledger && VISIBILITY_FILTERS.some((f) => f.id === state?.activityVisibility) ? state.activityVisibility : "all";
   const rows = activityRows(ov, state, searched.whole).filter((tx) => {
     const desc = describeTx(tx, { contactName, nodeUrl });
-    return inFilter(desc, filter) && inSearch(tx, desc, query, { hidden });
+    return inFilter(desc, filter) && inVisibility(tx, seen) && inSearch(tx, desc, query, { hidden });
   });
   const when = (row) => whenText(row, clockText);
 
@@ -187,7 +293,7 @@ export function activityView(ov, { state, actions } = {}) {
   const groups = days.map(({ label, rows: dayRows }) =>
     h("section", { class: "tx-day" }, [
       h("h2", { class: "tx-day-label", text: label }),
-      h("ul", { class: "group tx-list" }, dayRows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context }))),
+      h("ul", { class: ledger ? "group tx-list tx-list--ledger" : "group tx-list" }, dayRows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns: ledger ? "ledger" : undefined }))),
     ])
   );
 
@@ -221,6 +327,7 @@ export function activityView(ov, { state, actions } = {}) {
         {
           class: "text-btn tx-explorer chain-link",
           type: "button",
+          title: explorerTitle(explorerUrl),
           onclick: async () => {
             const ok = await openUrl(explorerUrl);
             if (!ok) actions?.showToast?.("Couldn't open the explorer");
@@ -244,15 +351,59 @@ export function activityView(ov, { state, actions } = {}) {
     },
   });
 
+  const nav = subnav({
+    title: "Activity",
+    actions: [exportToggle],
+    onBack: () => {
+      state.route = "home";
+      actions?.render?.()?.catch?.(() => {});
+    },
+  });
+
+  if (ledger) {
+    // Public, Shielded or both: who can see a row on chain.
+    const seenChips = h(
+      "div",
+      { class: "filter-chips filter-chips--seen", role: "group", "aria-label": "Visibility" },
+      VISIBILITY_FILTERS.map((f) =>
+        h("button", {
+          class: "filter-chip",
+          type: "button",
+          text: f.label,
+          "aria-pressed": f.id === seen,
+          onclick: () => {
+            if (f.id === seen) return;
+            state.activityVisibility = f.id;
+            actions?.render?.()?.catch?.(() => {});
+          },
+        })
+      )
+    );
+    const head = h("div", { class: "ledger-head", "aria-hidden": "true" }, [
+      h("span", { class: "ledger-head__main", text: "Transaction" }),
+      h("span", { class: "ledger-head__vis", text: "Visibility" }),
+      h("span", { class: "ledger-head__fee", text: "Fee" }),
+      h("span", { class: "ledger-head__amount", text: "Amount" }),
+      h("span", { class: "ledger-head__actions" }),
+    ]);
+    return [
+      h("div", { class: "desk-wide activity-desk" }, [
+        nav,
+        ex.open ? activityExportPanel(ov, { state, actions }) : null,
+        h("div", { class: "activity-toolbar" }, [chips, seenChips, search]),
+        groups.length ? head : null,
+        h("div", { class: "activity-page activity-page--ledger" }, [
+          ...(groups.length ? groups : [empty(searchedText(state, filter, query, searched))]),
+          groups.length && searched.reading && !searched.whole ? empty(LOOKING_BACK) : null,
+          more,
+          explorer,
+        ].filter(Boolean)),
+      ].filter(Boolean)),
+    ];
+  }
+
   return [
-    subnav({
-      title: "Activity",
-      actions: [exportToggle],
-      onBack: () => {
-        state.route = "home";
-        actions?.render?.()?.catch?.(() => {});
-      },
-    }),
+    nav,
     h("div", { class: "activity-page" }, [
       ex.open ? activityExportPanel(ov, { state, actions }) : null,
       search,

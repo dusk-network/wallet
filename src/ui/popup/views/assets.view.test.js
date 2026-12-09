@@ -698,3 +698,34 @@ describe("a token send's Review", () => {
     }
   });
 });
+
+describe("Sozu's stDUSK among the tokens", () => {
+  it("says what the profile's Sozu stake is worth, counted in Staked, unless balances are hidden", async () => {
+    const { installFakeDom, settle, visibleText } = await import("../../testing/fakeDom.js");
+    const { vi } = await import("vitest");
+    const { makeSozuStDuskToken } = await import("../../../shared/sozuAdapter.js");
+    const { document } = installFakeDom();
+    const { assetsSectionsView } = await import("./assets.js");
+    const ST = `${"ab".repeat(32)}`;
+    const OTHER = `0x${"cd".repeat(32)}`;
+    const list = { tokens: [makeSozuStDuskToken(ST), { contractId: OTHER, symbol: "TKN", name: "Token", decimals: 2 }], nfts: [] };
+    const actions = {
+      send: vi.fn(async (m) => (m.type === "DUSK_UI_ASSETS_GET" ? { result: list } : { result: "2067900000" })),
+      render: vi.fn(async () => {}),
+    };
+    const ov = (extra) => ({ isUnlocked: true, nodeUrl: "https://testnet.nodes.dusk.network", accounts: ["wallet-a"], selectedAccountIndex: 0, ...extra });
+    const subs = (o, state) => {
+      document.body.replaceChildren(...assetsSectionsView(o, { state, actions }));
+      return document.body.querySelectorAll(".asset-row").map((row) => (row.querySelector(".asset-worth") ? visibleText(row.querySelector(".asset-worth")) : ""));
+    };
+    const state = { route: "home" };
+    subs(ov({ staked: { lux: "6976200000", native: "0", sozu: "6976200000" } }), state);
+    await settle();
+    // Only on stDUSK's row, by the worth Staked counts.
+    expect(subs(ov({ staked: { lux: "6976200000", native: "0", sozu: "6976200000" } }), state)).toEqual(["Worth 6.9762 DUSK · counted in Staked above", ""]);
+    // Hidden balances, nothing at Sozu, or a worth not read: no subtitle.
+    expect(subs(ov({ hideBalances: true, staked: { lux: "6976200000", native: "0", sozu: "6976200000" } }), state)).toEqual(["", ""]);
+    expect(subs(ov({ staked: { lux: "0", native: "0", sozu: "0" } }), state)).toEqual(["", ""]);
+    expect(subs(ov({}), state)).toEqual(["", ""]);
+  });
+});

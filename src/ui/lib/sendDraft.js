@@ -105,6 +105,16 @@ export function loadKeptSend() {
 export const holdsPayment = (draft) => ["to", "amountDusk", "memo"].some((name) => String(draft?.[name] ?? "").trim());
 
 /**
+ * What "Leave this payment?" says before Send's draft goes: what a link or a
+ * QR code filled in, or a payment typed; "" for a draft with nothing to lose.
+ * @param {object | null} draft
+ */
+export function leaveSendText(draft) {
+  if (draft?.filledIn) return `This clears the payment the ${draft.filledIn === "qr" ? "QR code" : "link"} filled in.`;
+  return holdsPayment(draft) ? "This clears your unfinished payment." : "";
+}
+
+/**
  * Keeps what's typed in Send, for Send to open on again: nothing when nothing
  * is typed. `pastPage`: for the page after this one too, as this one goes.
  * @param {object | null} draft - state.draft

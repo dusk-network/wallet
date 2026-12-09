@@ -13,6 +13,7 @@ const TAURI_STUB_ID = "\0dusk-web-tauri-stub";
 /** Explicit allowlist of static runtime assets copied from `public/` into `dist-web/`. */
 export const WEB_PUBLIC_ASSETS = Object.freeze([
   "ui.css",
+  "theme-init.js",
   "exu-sandbox-worker.js",
   "wallet_core-1.7.1.wasm",
   "fonts",
@@ -217,6 +218,7 @@ function webHtmlAndAssetsPlugin(base) {
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
         .replace('href="/ui.css"', `href="${base}ui.css"`)
+        .replace('src="/theme-init.js"', `src="${base}theme-init.js"`)
         .replace('src="icons/dusk-glyph.svg"', `src="${base}icons/dusk-glyph.svg"`)
         .replace(
           "</head>",

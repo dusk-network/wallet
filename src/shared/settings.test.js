@@ -149,4 +149,18 @@ describe("settings", () => {
     value = { hideBalances: "yes" };
     await expect(getSettings()).resolves.toMatchObject({ hideBalances: false });
   });
+  it("keeps Appearance as System until Light or Dark is picked, and anything else as System", async () => {
+    const { getSettings, setSettings } = await import("./settings.js");
+    await expect(getSettings()).resolves.toMatchObject({ theme: "system" });
+
+    await setSettings({ theme: "dark" });
+    await expect(getSettings()).resolves.toMatchObject({ theme: "dark" });
+    await setSettings({ theme: "light" });
+    await expect(getSettings()).resolves.toMatchObject({ theme: "light" });
+    await setSettings({ theme: "neon" });
+    await expect(getSettings()).resolves.toMatchObject({ theme: "system" });
+
+    value = { theme: "<script>" };
+    await expect(getSettings()).resolves.toMatchObject({ theme: "system" });
+  });
 });

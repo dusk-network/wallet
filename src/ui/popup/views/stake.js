@@ -31,11 +31,13 @@ import { gasFeeLux, payGuard, reviewGas, startingGas } from "../../components/Ne
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
-import { lastReadText } from "./txRow.js";
+import { contactNames, describeTx, lastReadText, stampText, txRowEl, whenText } from "./txRow.js";
+import { activityRows } from "../activity.js";
+import { isDesktopShell, railFolded, setRailFolded } from "../../lib/layout.js";
 import { keepBalances, keptBalancesOf } from "../../../shared/keptBalances.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
 import { keptRatesOf, nativeRewardsOf, rewardYearsOf, sozuGrowthOf } from "../activity.js";
-import { currencyName } from "../activityExport.js";
+import { currencyName, priced } from "../activityExport.js";
 import { duskPrices } from "../duskPrice.js";
 import { defaultCurrency } from "@dusk-network/app-core/amounts";
 import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/app-core/export";
@@ -73,6 +75,24 @@ function actionToKind(action) {
 function fmtLux(luxStr) {
   return formatDusk(luxStr);
 }
+
+/**
+ * What one stDUSK is worth now, from the position's two figures, to 4
+ * decimals, rounded down: "1 stDUSK = 3.3736 DUSK"; "" while either is 0.
+ * @param {bigint} poolLux - what the position is worth
+ * @param {bigint} stDuskLux - the stDUSK it holds, 9 decimals as DUSK's
+ * @returns {string}
+ */
+export function stDuskRateText(poolLux, stDuskLux) {
+  if (!(poolLux > 0n && stDuskLux > 0n)) return "";
+  return `1 stDUSK = ${formatDusk((poolLux * 1_000_000_000n) / stDuskLux)} DUSK`;
+}
+
+// A Sozu position's stDUSK, with what one is worth where that's known.
+const stDuskLine = (hidden, holding) => {
+  const rate = holding.known ? stDuskRateText(holding.poolLux, holding.stDuskLux) : "";
+  return [balance(hidden, fmtLux(holding.stDuskLux)), rate ? " stDUSK · " : " stDUSK, rewards included", rate ? h("span", { class: "stake-rate", text: rate }) : null].filter(Boolean);
+};
 
 function profileLabel(index) {
   return `Profile ${Number(index ?? 0) + 1}`;
@@ -504,7 +524,10 @@ function rewardYears(ov, { state, actions, hidden, status, st }) {
   const history = stakingHistory(ov, { state, actions });
   if (history.reading || !history.rows.length) return null;
   const currency = defaultCurrency();
-  const valued = Boolean(state.rewardYearsValued);
+  // A value on mainnet alone, as Activity's export: Test DUSK has no price, and
+  // CoinGecko is never asked for one.
+  const priceable = priced(ov);
+  const valued = priceable && Boolean(state.rewardYearsValued);
   // Read again for a new status, what was said kept meanwhile: what's held
   // and what it's worth now, which grows as Sozu's rewards come; with their
   // value once it's asked for; and after each read of Sozu's facts again.
@@ -537,9 +560,10 @@ function rewardYears(ov, { state, actions, hidden, status, st }) {
     if (reading) return [`${label}: `, h("span", { class: "muted", text: "Reading…" })];
     if (!anyOf(sum)) return null;
     const worth = valued ? worthText(sum, currency) : "";
-    return [`${label}: `, ...amountParts(hidden, sum.lux), worth ? h("span", { class: "kv-muted" }, [" · ", balance(hidden, worth)]) : null].filter(Boolean);
+    // The figure and its unit kept together, the unit never left alone on a line.
+    return [`${label}: `, h("span", { class: "stake-year-amount" }, amountParts(hidden, sum.lux)), worth ? h("span", { class: "kv-muted" }, [" · ", balance(hidden, worth)]) : null].filter(Boolean);
   };
-  const value = h("label", { class: "checkline stake-years-value", for: "stake-years-value" }, [
+  const value = priceable ? h("label", { class: "checkline stake-years-value", for: "stake-years-value" }, [
     h("input", {
       type: "checkbox",
       id: "stake-years-value",
@@ -550,7 +574,7 @@ function rewardYears(ov, { state, actions, hidden, status, st }) {
       },
     }),
     h("span", { text: `Add ${currency} value (CoinGecko)` }),
-  ]);
+  ]) : null;
   // Sozu's two lines, how they're counted, in both wallets' words (app-core).
   const sozuShown = years.some(({ sozu, sozuGrown, reading }) => reading > 0 || sozu === null || sozuGrown === null || anyOf(sozu) || anyOf(sozuGrown));
   return [
@@ -693,10 +717,16 @@ function rewardRates(ov, { state, actions }) {
   const sozuWhen = sozu === null ? null : sozuDays ? `over ${lastDays(sozuDays)}` : "at today's stake";
   const whens = [...new Set([nativeWhen, sozuWhen].filter(Boolean))];
   const once = whens.length === 1 ? whens[0] : "";
+  // A test network's rates are no guide to mainnet's: said so.
+  const test = networkKey === "testnet";
   return {
     native: native !== null ? `About ${ratePercent(native)} a year across the network${once ? "" : ` ${nativeWhen}`}` : null,
     sozu: sozu !== null ? `About ${ratePercent(sozu)} a year${once ? "" : ` ${sozuWhen}`}, after Sozu's ${feePercent(sozuFee, amountLocale())}` : null,
-    note: whens.length ? (once ? `Rates ${once}, not promised.` : "Not promised.") : null,
+    note: whens.length ? (once ? `${test ? "Testnet rates" : "Rates"} ${once}, not promised.` : test ? "Testnet rates, not promised." : "Not promised.") : null,
+    // A desktop's cards: each rate on its own, and Sozu's fee once it's read.
+    nativeRate: native !== null ? ratePercent(native) : null,
+    sozuRate: sozu !== null ? ratePercent(sozu) : null,
+    sozuFee: sozuFee ? feePercent(sozuFee, amountLocale()) : null,
   };
 }
 
@@ -789,7 +819,7 @@ function stakingOverview(ov, ctx, { state, actions }) {
           figure(
             pos.stakeProfileIndex === ctx.selectedIndex ? "With Sozu" : `With Sozu · ${profileLabel(ctx.selectedIndex)}`,
             holding.poolLux,
-            [balance(hidden, fmtLux(holding.stDuskLux)), " stDUSK, rewards included"]
+            stDuskLine(hidden, holding)
           ),
           figure("Native rewards", rewardLux),
         ])
@@ -901,6 +931,155 @@ function stakingOverview(ov, ctx, { state, actions }) {
       ].filter(Boolean)),
       h("div", { class: "stake-cap", text: ownerCopy(pos) }),
     ].filter(Boolean));
+
+  if (isDesktopShell()) {
+    const btn = (text, disabled, onclick) => h("button", { class: "btn-outline stake-col__btn", type: "button", text, disabled, onclick });
+    // Each figure with what it does under it: Unstake under what's staked
+    // natively, Claim rewards under its rewards, Unstake from Sozu under Sozu's.
+    const col = (label, lux, sub, buttons = []) =>
+      h("div", { class: "stake-col" }, [
+        h("div", { class: "stake-lbl", text: label }),
+        h("div", { class: "stake-big" }, amountParts(hidden, lux)),
+        sub ? h("div", { class: "stake-cap" }, sub) : null,
+        buttons.filter(Boolean).length ? h("div", { class: "stake-col__actions" }, buttons.filter(Boolean)) : null,
+      ].filter(Boolean));
+    const unstakeBtn = showNativeActions ? btn("Unstake", !unstakeState.ok, () => makeDraft(pos, st, { state, actions, actionKind: ACTION_UNSTAKE })) : null;
+    const claimBtn = showNativeActions ? btn("Claim rewards", !claimState.ok, () => makeDraft(pos, st, { state, actions, actionKind: ACTION_CLAIM })) : null;
+    const sozuBtn = hasLiquid
+      ? btn("Unstake from Sozu", false, () => {
+          state.sozu.action = "withdraw";
+          setScreen(st, SCREEN_LIQUID, actions);
+        })
+      : null;
+    const position = h("section", { class: "group stake-position", "aria-label": "Your staking" }, [
+      several ? h("div", { class: "stake-account" }, [profileName(ov, pos.stakeProfileIndex), " · ", h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) })]) : null,
+      h("div", { class: "stake-position__cols" }, [
+        col("Staked natively", stakedLux, null, [unstakeBtn]),
+        col(
+          pos.stakeProfileIndex === ctx.selectedIndex ? "With Sozu" : `With Sozu · ${profileLabel(ctx.selectedIndex)}`,
+          holding.known ? holding.poolLux : 0n,
+          holding.known && holding.stDuskLux > 0n ? stDuskLine(hidden, holding) : null,
+          [sozuBtn]
+        ),
+        col("Native rewards", rewardLux, null, [claimBtn]),
+        col("Available to stake", publicLux, "From your public balance"),
+      ]),
+      staleNote,
+      lockedLux > 0n ? h("div", { class: "stake-cap" }, ["Locked: ", ...amountParts(hidden, lockedLux), ". It's still yours, and unstaking returns it."]) : null,
+      ...reasons.map((reason) => h("div", { class: "stake-cap", text: reason })),
+      sozuNote ? h("div", { class: "stake-cap", text: sozuNote }) : null,
+    ].filter(Boolean));
+
+    // The two ways side by side, each with what it pays, its minimum, what it
+    // needs and who runs it: neither is picked for you.
+    const fact = (term, value) => h("div", { class: "stake-way__fact" }, [h("dt", { text: term }), h("dd", { text: value })]);
+    const way = ({ id, title, tag, facts, go, cta }) =>
+      h("section", { class: `stake-way stake-way--${id}`, "aria-labelledby": `stake-way-${id}` }, [
+        h("h3", { class: "stake-way__title", id: `stake-way-${id}` }, [title, tag ? h("span", { class: "tag", text: tag }) : null].filter(Boolean)),
+        h("dl", { class: "stake-way__facts" }, facts),
+        // Named with its way, as two buttons side by side would otherwise say only "Stake …".
+        h("button", { class: "btn-outline stake-way__go", type: "button", id: `stake-way-${id}-go`, "aria-labelledby": `stake-way-${id}-go stake-way-${id}`, text: cta, onclick: go }),
+      ]);
+    const ways = h("div", { class: "stake-ways" }, [
+      way({
+        id: "native",
+        title: "Native staking",
+        facts: [
+          fact("Rate", rates.nativeRate ? `About ${rates.nativeRate} a year` : "Being read…"),
+          fact("Minimum", pos.hasStake ? `${fmtLux(minLux)} DUSK, met` : `${fmtLux(minLux)} DUSK`),
+          fact("Needs", "Your own node"),
+          fact("Third-party fee", "None"),
+        ],
+        cta: pos.hasStake ? "Add to your stake" : "Stake natively",
+        go: () => setScreen(st, SCREEN_NATIVE, actions),
+      }),
+      way({
+        id: "liquid",
+        title: "Liquid staking",
+        tag: "Sozu · third party",
+        facts: [
+          fact("Rate", rates.sozuRate ? `About ${rates.sozuRate} a year, after its fee` : "Being read…"),
+          fact("Minimum", "Any amount"),
+          fact("Needs", "No node"),
+          fact("Third-party fee", rates.sozuFee ? `${rates.sozuFee} of rewards, to Sozu` : "A share of rewards, to Sozu"),
+        ],
+        cta: "Stake with Sozu",
+        go: () => stakeWithSozu(state, st, actions),
+      }),
+    ]);
+
+    // What staking did lately, in a rail that folds away.
+    const folded = railFolded("stake");
+    const fold = h(
+      "button",
+      {
+        class: "rail-fold",
+        type: "button",
+        "aria-expanded": String(!folded),
+        "aria-controls": "stake-rail-body",
+        "aria-label": folded ? "Show staking activity" : "Hide staking activity",
+        title: folded ? "Show staking activity" : "Hide staking activity",
+        onclick: () => {
+          setRailFolded("stake", !folded);
+          // Drawn again folded or not: the focus stays on its toggle, never dropped to the page.
+          actions
+            ?.render?.()
+            ?.then?.(() => document.querySelector(".stake-side .rail-fold")?.focus?.())
+            ?.catch?.(() => {});
+        },
+      },
+      [h("span", { class: "rail-fold__ico", "aria-hidden": "true", html: iconSvg("panel") })]
+    );
+    let rail;
+    if (folded) rail = h("aside", { class: "stake-side is-folded", "aria-label": "Staking activity" }, [fold]);
+    else {
+      const contactName = contactNames(state, actions, ov);
+      const nodeUrl = String(ov?.nodeUrl ?? "");
+      const now = Date.now();
+      const rows = activityRows(ov, state)
+        .filter((tx) => describeTx(tx, { contactName, nodeUrl }).category === "staking")
+        .slice(0, 8);
+      rail = h("aside", { class: "stake-side", "aria-labelledby": "stake-rail-title" }, [
+        h("div", { class: "home-side__head" }, [h("div", { id: "stake-rail-title", class: "home-side__title" }, [bracketTitle({ text: "Staking activity" })]), fold]),
+        h("div", { class: "home-side__body", id: "stake-rail-body" }, [
+          rows.length
+            ? h("ul", { class: "group tx-list tx-list--rail" }, rows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when: (row) => whenText(row, (t) => stampText(t, now)), columns: "rail" })))
+            : h("div", { class: "group" }, [h("p", { class: "tx-empty", text: "No staking yet." })]),
+          h(
+            "button",
+            {
+              class: "see-all chain-link",
+              type: "button",
+              onclick: () => {
+                state.route = "activity";
+                state.activityFilter = "staking";
+                actions?.render?.()?.catch?.(() => {});
+              },
+            },
+            [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
+          ),
+        ]),
+      ]);
+    }
+
+    return [
+      h("div", { class: folded ? "desk-wide stake-desk is-folded" : "desk-wide stake-desk" }, [
+        subnav({ title: "Staking", onBack }),
+        h("div", { class: "stake-desk__grid" }, [
+          h("div", { class: "stake-desk__main" }, [
+            statusLine(st),
+            position,
+            h("div", { class: "section-head" }, [bracketTitle({ text: "Ways to stake" })]),
+            ways,
+            h("p", { class: "amount-note stake-rates-note", text: rates.note ?? "Not promised." }),
+            ...(rewardYears(ov, { state, actions, hidden, status: holding.status, st }) ?? []),
+            advanced,
+          ].filter(Boolean)),
+          rail,
+        ]),
+      ]),
+    ];
+  }
 
   return [
     subnav({ title: "Staking", onBack }),

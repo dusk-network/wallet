@@ -30,28 +30,54 @@
   --dusk-warning: #E8B96A;
   --dusk-danger: #E37A7A;
 
-  /* The calm look. Components read these. Colour shows only where it means
-     something: amber for pending, red for errors and failures, green for the
-     network dot. */
-  --surface-0: #101010;            /* the page */
-  --surface-1: #18181B;            /* grouped lists, fields */
-  --surface-2: #232327;            /* raised controls: round actions, pills, chips */
-  --surface-3: #2C2C31;            /* a raised control under the pointer */
-  --text: #F2F0EB;
-  --text-muted: #A8A5AF;           /* 6.4:1 or more on every surface */
-  --text-subtle: #8D8A94;          /* 4.6:1 or more on every surface */
-  --line: rgba(242,240,235,0.08);
-  --line-strong: rgba(242,240,235,0.16);
-  --field-edge: #6B6970;           /* 3:1 or more on the page and fields (WCAG 1.4.11) */
-  --pending: #E8B96A;
-  --danger: #E37A7A;
-  --online: #3FB871;
-  --pill: #F2F0EB;                 /* the primary button and the toast */
-  --on-pill: #141416;
+  /* The Calm Look, light: the default, and Settings' Appearance "Light" (or
+     "System" on a light system), as public/theme-init.js sets <html
+     data-theme> before the page paints. Components read these. Colour shows
+     only where it means something: amber for pending, red for errors and
+     failures, green for the network dot. */
+  color-scheme: light;
+  --surface-0: #f6f5f2;            /* the page */
+  --surface-1: #eeede9;            /* grouped lists, fields */
+  --surface-2: #e5e3de;            /* raised controls: round actions, pills, chips */
+  --surface-3: #dad8d2;            /* a raised control under the pointer */
+  --panel-side: #f1f0ec;           /* a desktop page's side rail */
+  --field-bg: #ffffff;             /* what's typed in */
+  --text: #141416;
+  --text-muted: #5b5862;
+  --text-subtle: #6a6771;
+  --line: rgba(20, 20, 22, 0.09);
+  --line-strong: rgba(20, 20, 22, 0.15);
+  --field-edge: #78757f;           /* 3:1 or more on the page and fields (WCAG 1.4.11) */
+  --pending: #8a5a00;
+  --danger: #b42318;
+  --online: #1e8e4e;
+  --pill: #141416;                 /* the primary button and the toast */
+  --on-pill: #f6f5f2;
+  --scrim: rgba(20, 20, 22, 0.4);  /* under a dialog */
+  /* The chain's blue: a text link that leads somewhere, a link to a chain
+     object, and the focus ring. */
+  --chain-blue: #005ed1;
   /* Violet is a test network, as on the bridge and the web wallet. */
-  --test: #B9AEFF;
-  --test-bg: #1B1830;
-  --test-line: rgba(185,174,255,0.28);
+  --test: #5b4bc4;
+  --test-bg: #eeebfb;
+  --test-line: rgba(91, 75, 196, 0.25);
+
+  /* What each look draws its own way: the primary button under the pointer,
+     a row under the pointer, an error's words, a menu's shadow, and the
+     success green. */
+  --field-line: var(--line-strong);  /* a field's edge on the page: white on the light page needs one */
+  --pill-hover: #2c2c31;
+  --row-hover: rgba(20, 20, 22, 0.04);
+  --row-flash: rgba(20, 20, 22, 0.08);
+  --err-text: #8f1c13;
+  --on-danger: #ffffff;
+  --ok-text: #1e7a44;
+  --pop-shadow: 0 16px 40px rgba(20, 20, 22, 0.16);
+  --toast-shadow: 0 10px 30px rgba(20, 20, 22, 0.22);
+  --hover-shadow: 0 16px 40px rgba(20, 20, 22, 0.1);
+  /* A raised card over the page: a segmented control's thumb, the command bar. */
+  --raised: #ffffff;
+  --raised-shadow: 0 1px 2px rgba(20, 20, 22, 0.14), 0 1px 1px rgba(20, 20, 22, 0.06);
 
   /* Motion: feedback and every exit take --motion-fast, anything that
      arrives or opens --motion-base, and nothing travels farther than
@@ -83,51 +109,92 @@
      little apart. */
   --ledger-size: 11px;
   --ledger-tracking: 0.08em;
-  /* The chain's blue: a text link that leads somewhere, a link to a chain
-     object, and the focus ring. 8.5:1 on the page. */
-  --chain-blue: var(--dusk-cornflower);
 
   --radius: 8px;
 
-  --background: var(--dusk-smoky-black);
-  --foreground: var(--dusk-snow-white);
+  /* The older names, kept for what still reads them: each one the Calm
+     Look's, so it follows light and dark. */
+  --background: var(--surface-0);
+  --foreground: var(--text);
 
-  --card: #18181B;
-  --card-foreground: var(--dusk-snow-white);
+  --card: var(--surface-1);
+  --card-foreground: var(--text);
 
-  --popover: #18181B;
-  --popover-foreground: var(--dusk-snow-white);
+  --popover: var(--surface-1);
+  --popover-foreground: var(--text);
 
-  --primary: var(--dusk-cornflower);
-  --primary-foreground: var(--dusk-smoky-black);
+  --primary: var(--chain-blue);
+  --primary-foreground: var(--surface-0);
 
-  --secondary: #1B1B1E;
-  --secondary-foreground: var(--dusk-snow-white);
+  --secondary: var(--surface-1);
+  --secondary-foreground: var(--text);
 
-  --muted: #1B1B1E;
-  --muted-foreground: var(--dusk-silver);
+  --muted: var(--surface-1);
+  --muted-foreground: var(--text-muted);
 
-  --accent: rgba(113,177,255,0.12);
-  --accent-foreground: var(--dusk-snow-white);
+  --accent: color-mix(in oklab, var(--chain-blue) 12%, transparent);
+  --accent-foreground: var(--text);
 
-  --destructive: var(--dusk-danger);
-  --destructive-foreground: var(--dusk-smoky-black);
+  --destructive: var(--danger);
+  --destructive-foreground: var(--on-danger);
 
-  --border: rgba(242,240,235,0.10);
-  --input: rgba(242,240,235,0.10);
-  --ring: var(--dusk-cornflower);
+  --border: var(--line-strong);
+  --input: var(--line-strong);
+  --ring: var(--chain-blue);
 
-  --ok: var(--dusk-success);
-  --warn: var(--dusk-warning);
+  --ok: var(--ok-text);
+  --warn: var(--pending);
 
-  --shadow: 0 18px 44px rgba(0,0,0,0.42);
-  --shadow-soft: 0 1px 2px rgba(0,0,0,0.28);
+  --shadow: var(--pop-shadow);
+  --shadow-soft: 0 1px 2px rgba(20, 20, 22, 0.12);
 
   --panel-width: 380px;
   --panel-min-height: 560px;
 
   --panel-padding: 16px;
   --section-gap: 14px;
+}
+
+/* The Calm Look, dark: Settings' Appearance "Dark", or "System" on a dark
+   system. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #101010;
+  --surface-1: #18181B;
+  --surface-2: #232327;
+  --surface-3: #2C2C31;
+  --panel-side: #141417;
+  --field-bg: #18181B;
+  --text: #F2F0EB;
+  --text-muted: #A8A5AF;           /* 6.4:1 or more on every surface */
+  --text-subtle: #8D8A94;          /* 4.6:1 or more on every surface */
+  --line: rgba(242, 240, 235, 0.08);
+  --line-strong: rgba(242, 240, 235, 0.16);
+  --field-edge: #6B6970;
+  --pending: #E8B96A;
+  --danger: #E37A7A;
+  --online: #3FB871;
+  --pill: #F2F0EB;
+  --on-pill: #141416;
+  --scrim: rgba(5, 5, 6, 0.66);
+  --chain-blue: #71B1FF;           /* 8.5:1 on the page */
+  --test: #B9AEFF;
+  --test-bg: #1B1830;
+  --test-line: rgba(185, 174, 255, 0.28);
+
+  --field-line: transparent;
+  --pill-hover: #FFFFFF;
+  --row-hover: rgba(242, 240, 235, 0.035);
+  --row-flash: rgba(242, 240, 235, 0.09);
+  --err-text: #F3C4C4;
+  --on-danger: #101010;
+  --ok-text: #6FBF8E;
+  --pop-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --toast-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  --hover-shadow: 0 16px 40px rgba(0, 0, 0, 0.24);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --raised: #2a2a2f;
+  --raised-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(242, 240, 235, 0.1);
 }
 
 /* With reduced motion nothing moves or changes size; opacity and colour
@@ -138,7 +205,6 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
-html { color-scheme: dark; }
 
 /* No pull to refresh: in Firefox for Android a pull down at the top of the
    page reloaded the wallet's tab, a link's payment and all (Marek's, Amélie's). */
@@ -423,11 +489,6 @@ body[data-runtime="tauri"].page--full .panel {
 
 .brand-text { min-width: 0; }
 
-/* A narrow full view has room for the mark and the network pill only. */
-@media (max-width: 520px) {
-  body.page--full .brand-text { display: none; }
-}
-
 .panel-title {
   font-size: 14px;
   font-weight: 600;
@@ -472,7 +533,7 @@ body[data-runtime="tauri"].page--full .panel {
   width: 10px;
 }
 .panel-content::-webkit-scrollbar-thumb {
-  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  background: var(--surface-3);
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
@@ -639,9 +700,9 @@ form.password-form {
 /* ---- Inputs ---- */
 input, textarea, select {
   width: 100%;
-  border: 1px solid transparent;
+  border: 1px solid var(--field-line);
   border-radius: var(--radius-md);
-  background: var(--surface-1);
+  background: var(--field-bg);
   color: var(--text);
   padding: 12px 14px;
   font-size: 14px;
@@ -653,7 +714,6 @@ input, textarea, select {
 select {
   appearance: none;
   cursor: pointer;
-  color-scheme: dark;
 }
 
 /* Native select dropdown affordance */
@@ -679,7 +739,7 @@ select {
 
 select option,
 select optgroup {
-  background: var(--surface-1);
+  background: var(--field-bg);
   color: var(--text);
 }
 
@@ -733,8 +793,12 @@ textarea.wrap-input {
   resize: none;
   overflow: hidden;
   overflow-wrap: anywhere;
-  word-break: break-all;
   field-sizing: content;
+}
+
+/* An address breaks anywhere; words, as the placeholder's, at their spaces. */
+textarea.wrap-input.is-address {
+  word-break: break-all;
 }
 
 /* A contact's chip on a line of its own at the top of the field, the address
@@ -1130,7 +1194,7 @@ button:disabled {
 }
 
 .btn-primary:hover {
-  background: #FFFFFF;
+  background: var(--pill-hover);
 }
 
 /* A button that can't be pressed looks it: flat and dim, not a pale pill,
@@ -1414,7 +1478,7 @@ button:disabled {
   border-color: color-mix(in oklab, var(--primary) 18%, var(--border));
   box-shadow:
     0 0 0 1px color-mix(in oklab, var(--primary) 12%, transparent),
-    0 16px 40px rgba(0,0,0,0.24);
+    var(--hover-shadow);
   background: color-mix(in oklab, var(--card) 70%, transparent);
 }
 
@@ -1609,35 +1673,166 @@ body.page--popup .site-bar-action {
 }
 
 /* -------------------------------------------------------
-   Full-mode desktop shell
+   The full view's brand: the mark, DUSK, a thin line and WALLET, which go
+   Home once a wallet is open (the web wallet's TopBar)
+   ------------------------------------------------------- */
+.brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.brand-home:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.brand-home:focus-visible,
+.cmd-search:focus-visible,
+.full-nav-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.brand-home .brand-mark {
+  width: 28px;
+  height: 32px;
+}
+
+.brand-wordmark {
+  display: block;
+  flex: 0 0 auto;
+  width: calc(18px * 129 / 31);
+  height: 18px;
+}
+
+.brand-divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: color-mix(in oklab, var(--text), transparent 72%);
+}
+
+.brand-app {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+/* A column: the mark, and DUSK where there's room. */
+.brand-home .brand-wordmark,
+.brand-home .brand-divider,
+.brand-home .brand-app,
+.cmd-search {
+  display: none;
+}
+
+@media (min-width: 521px) {
+  .brand-home .brand-mark { display: none; }
+  .brand-home .brand-wordmark { display: block; }
+}
+
+/* The command bar's search, in the top bar. */
+.cmd-search {
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--text-subtle);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: text;
+}
+
+.cmd-search:hover {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.cmd-search .cmd-search__ico,
+.cmd-search .cmd-search__ico svg,
+.full-nav-ico svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cmd-search__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-search__kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.full-nav-ico {
+  display: none;
+}
+
+/* -------------------------------------------------------
+   The full view on a desktop: a test network's strip, then one sticky top
+   bar (the web wallet's Shell): the brand, the pages, Search, the network,
+   the profile and Settings; the page under it.
    ------------------------------------------------------- */
 @media (min-width: 861px) {
   body.page--full {
     --panel-padding: 40px;
     --section-gap: 18px;
+    --topbar-height: 56px;
+    /* Where a sticky rail starts: under the strip and the top bar. */
+    --sticky-top: calc(var(--strip-height) + var(--topbar-height));
+  }
+
+  /* The app's page scrolls under its bar, not the window. */
+  body[data-runtime="tauri"].page--full {
+    --sticky-top: 0px;
   }
 
   body.page--full .panel {
     min-height: 100vh;
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    align-items: stretch;
   }
 
-  /* A test network's strip spans the top, over the sidebar and the page, and
-     stays there as the page scrolls, as in the popup. The sidebar sits under
-     it, its height less the strip's. */
   body.page--full .panel > .testnet-strip {
     position: sticky;
     top: 0;
-    z-index: 2;
-    grid-column: 1 / -1;
-    grid-row: 1;
+    z-index: 4;
     height: var(--strip-height);
   }
 
-  /* Long words wrap to the height they take; the sidebar still sits under it. */
+  /* Long words wrap to the height they take. */
   body.page--full .panel > .testnet-strip.node-strip {
     height: auto;
     min-height: var(--strip-height);
@@ -1646,131 +1841,168 @@ body.page--popup .site-bar-action {
   body.page--full .panel-header {
     position: sticky;
     top: var(--strip-height);
-    grid-column: 1;
-    grid-row: 2;
-    height: calc(100vh - var(--strip-height));
-    padding: 28px 18px;
-    border-right: 1px solid var(--border);
-    border-bottom: 0;
-    background: #0C0C0E;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
-    gap: 28px;
-    overflow-y: auto;
-  }
-
-  body.page--full .brand {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 10px;
-  }
-
-  body.page--full .brand-mark {
-    width: 34px;
-    height: 34px;
-  }
-
-  body.page--full .brand-mark__glyph {
-    width: 24px;
-    height: 24px;
-  }
-
-  body.page--full .brand-text {
-    min-width: 0;
-  }
-
-  body.page--full .panel-title {
-    font-size: 15px;
-  }
-
-  /* The pill as wide as the sidebar: the dot beside the network's name, the
-     chevron at the end. */
-  body.page--full .brand .network-pill {
-    grid-column: 1 / -1;
-    width: 100%;
-    justify-content: flex-start;
-    margin-top: 10px;
-  }
-
-  body.page--full .brand .network-pill__chev {
-    margin-left: auto;
-  }
-
-  /* In the sidebar, the words sit right under the network's pill, with the
-     sidebar's own gap between its parts (not the top bar's line gap). */
-  body.page--full .panel-header:has(> .network-word) {
+    z-index: 4;
+    flex: 0 0 auto;
     flex-wrap: nowrap;
-    row-gap: 28px;
+    justify-content: flex-start;
+    gap: 8px;
+    height: var(--topbar-height);
+    padding: 0 20px 0 22px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-0);
   }
 
-  body.page--full .panel-header:has(> .network-word) > .header-actions {
-    flex: 0 1 auto;
+  body.page--full .panel-header > * {
+    flex-shrink: 0;
   }
 
-  body.page--full .network-word {
+  /* Its parts are the bar's own, in its order. */
+  body.page--full .brand {
+    display: contents;
+  }
+
+  body.page--full .brand-home {
     order: 0;
-    flex: none;
-    margin-top: -20px;
+    margin-right: 14px;
+  }
+
+  body.page--full .brand-home .brand-divider,
+  body.page--full .brand-home .brand-app {
+    display: block;
   }
 
   body.page--full .full-nav {
+    order: 1;
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    align-self: stretch;
   }
 
-  body.page--full:not([data-wallet-ready="true"]) .full-nav {
+  /* A page the top bar's tabs lead to has its tab: no ← Back over it too.
+     Its sub-pages (a form, a Review, a stake's screens) keep theirs. */
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .subnav-back {
     display: none;
   }
 
   body.page--full .full-nav-item {
-    width: 100%;
-    height: 38px;
-    padding: 0 12px;
-    justify-content: flex-start;
-    text-align: left;
-    border-color: transparent;
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
-    color: var(--muted-foreground);
     box-shadow: none;
+    color: var(--text-muted);
+    font-size: 14.5px;
+    font-weight: 400;
+    white-space: nowrap;
   }
 
   body.page--full .full-nav-item:hover {
-    background: rgba(242,240,235,0.04);
-    color: var(--foreground);
-    box-shadow: none;
-  }
-
-  body.page--full .full-nav-item.is-active {
-    border-color: transparent;
-    background: var(--surface-2);
+    background: transparent;
     color: var(--text);
   }
 
-  body.page--full .header-actions {
-    margin-top: auto;
+  body.page--full .full-nav-item.is-active {
+    color: var(--text);
+  }
+
+  body.page--full .full-nav-item.is-active::after {
+    content: "";
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--text);
+  }
+
+  body.page--full .cmd-search {
+    order: 2;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
+    width: min(360px, 30vw);
+    margin-left: auto;
+  }
+
+  /* Before a wallet opens: the brand and the network alone. */
+  body.page--full:not([data-wallet-ready="true"]) .full-nav,
+  body.page--full:not([data-wallet-ready="true"]) .cmd-search {
+    display: none;
+  }
+
+  body.page--full:not([data-wallet-ready="true"]) .brand .network-pill {
+    margin-left: auto;
+  }
+
+  body.page--full .brand .network-pill {
+    order: 3;
+  }
+
+  /* Offline or no node: said beside the network's pill. */
+  body.page--full .network-word {
+    order: 3;
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    white-space: nowrap;
+  }
+
+  body.page--full .panel-header:has(> .network-word:not([hidden])) {
+    flex-wrap: nowrap;
+  }
+
+  body.page--full .panel-header:has(> .network-word:not([hidden])) > .header-actions {
+    flex: 0 1 auto;
+  }
+
+  body.page--full .header-actions {
+    order: 4;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    gap: 6px;
   }
 
   body.page--full .header-actions .account-chip {
-    width: 100%;
-    max-width: none;
-    justify-content: flex-start;
+    max-width: 240px;
+  }
+
+  /* Where the bar's narrower: WALLET goes, then Search's field for its icon. */
+  @media (max-width: 1180px) {
+    body.page--full .brand-home .brand-divider,
+    body.page--full .brand-home .brand-app {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1100px) {
+    body.page--full .cmd-search {
+      width: 38px;
+      padding: 0;
+      justify-content: center;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--text);
+    }
+
+    body.page--full .cmd-search:hover {
+      background: var(--surface-1);
+    }
+
+    body.page--full .cmd-search__text,
+    body.page--full .cmd-search__kbd {
+      display: none;
+    }
   }
 
   body.page--full .panel-content {
-    grid-column: 2;
-    grid-row: 2;
     min-width: 0;
     align-items: stretch;
-    padding: 40px 48px;
+    padding: 32px 40px 56px;
   }
 
   body.page--full .panel-content #app {
@@ -1779,73 +2011,95 @@ body.page--popup .site-bar-action {
     margin: 0 auto;
   }
 
-  body.page--full .panel-content #app:has(.wallet-dashboard) {
-    max-width: none;
-  }
-
   /* Forms, lists and details keep the popup's single column, only roomier:
-     a field or a button as wide as the screen is hard to read */
-  body.page--full .panel-content #app:not(:has(.wallet-dashboard)) {
+     a field or a button as wide as the screen is hard to read. A desktop
+     layout of its own (.desk-wide) takes the page's width. */
+  body.page--full .panel-content #app:not(:has(.wallet-dashboard, .desk-wide)) {
     width: min(100%, 600px);
   }
 
-  body.page--full .wallet-dashboard {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
+  body.page--full .panel-content #app:has(.desk-wide) {
+    width: min(100%, 1240px);
   }
 
-  body.page--full .wallet-dashboard > .dashboard-topbar,
-  body.page--full .wallet-dashboard > .home-balance,
-  body.page--full .wallet-dashboard > .tabs,
-  body.page--full .wallet-dashboard > .box {
-    grid-column: 1;
+  /* Home: the page and its rail to the window's edges. */
+  body.page--full .panel-content:has(.home-desk) {
+    padding: 0;
   }
 
-  body.page--full .dashboard-topbar {
+  /* The window scrolls the full view (the app's own scroller aside): a page
+     with a rail clips its sides without being a scroller itself, so the rail
+     sticks under the top bar as the window scrolls. */
+  body.page--full:not([data-runtime="tauri"]) .panel-content:has(.desk-wide, .home-desk) {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  body.page--full .panel-content #app:has(.home-desk) {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+/* -------------------------------------------------------
+   The full view on a phone: the top bar as it was, and the pages in a tab
+   bar along the bottom, on the pages it leads to (not over a form's Review)
+   ------------------------------------------------------- */
+@media (max-width: 860px) {
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .full-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
     display: flex;
+    padding: 4px max(8px, env(safe-area-inset-right, 0px)) max(4px, env(safe-area-inset-bottom, 0px), var(--dusk-safe-bottom-min, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    border-top: 1px solid var(--line);
+    background: var(--surface-0);
+  }
+
+  body.page--full .full-nav-item {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-  }
-
-  body.page--full .dashboard-top-actions {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-  }
-
-  /* Receive and Send one height and type size: Receive as tall as the
-     primary button's own 46 px, a finger's, which the app turned sideways is
-     tapped with. */
-  body.page--full .dashboard-top-action {
-    width: auto;
-    min-width: 108px;
-    min-height: 46px;
-    font-size: 14.5px;
-  }
-
-  body.page--full .dashboard-actions {
-    display: none;
-  }
-
-  body.page--full .home-balance {
-    padding: 28px;
-    gap: 16px;
-  }
-
-  body.page--full .home-balance.home-hero {
-    padding: 4px 0 0;
-    gap: 0;
-  }
-
-  body.page--full .balance-amount {
-    font-size: clamp(44px, 5vw, 64px);
+    justify-content: center;
+    gap: 3px;
+    min-width: 44px;
+    min-height: 52px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
+    font-size: 11.5px;
     font-weight: 500;
   }
 
-  body.page--full .tabs {
-    margin-top: 2px;
+  body.page--full .full-nav-item.is-active {
+    color: var(--text);
+  }
+
+  body.page--full .full-nav-ico {
+    display: block;
+  }
+
+  body.page--full .full-nav-ico svg {
+    width: 22px;
+    height: 22px;
+    stroke-width: 1.7;
+  }
+
+  /* Room under the page for the bar. */
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .panel-content {
+    padding-bottom: calc(var(--panel-padding) + 64px + max(env(safe-area-inset-bottom, 0px), var(--dusk-safe-bottom-min, 0px))) !important;
+  }
+
+  /* While something's typed in, the keyboard has the bottom. */
+  body.page--full:has(:is(input, textarea, select):focus) .full-nav,
+  :root[data-typing-sideways] body.page--full .full-nav {
+    display: none !important;
   }
 }
 
@@ -2173,7 +2427,7 @@ button.balance-refresh:hover {
 }
 
 .tab:not(.is-active):hover {
-  background: rgba(242,240,235,0.04);
+  background: var(--row-hover);
 }
 
 .tab:active {
@@ -2375,7 +2629,7 @@ button.balance-refresh:hover {
   color: var(--on-pill);
   font-size: 13px;
   line-height: 1.35;
-  box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  box-shadow: var(--toast-shadow);
   animation: toastIn var(--motion-base) var(--motion-ease);
 }
 
@@ -2402,7 +2656,8 @@ button.balance-refresh:hover {
 }
 
 .toast--bad .toast__icon {
-  color: #B42318;
+  /* Red that reads on the toast, which is the text's colour reversed. */
+  color: color-mix(in oklab, var(--danger) 70%, var(--on-pill));
 }
 
 .toast__text {
@@ -2425,7 +2680,7 @@ button.toast__action {
 }
 
 button.toast__action:hover {
-  background: rgba(20,20,22,0.07);
+  background: color-mix(in oklab, var(--on-pill) 12%, transparent);
 }
 
 button.toast__action:focus-visible {
@@ -2449,7 +2704,7 @@ button.toast__action:focus-visible {
   font-size: 13px;
   line-height: 1.4;
   background: color-mix(in oklab, var(--danger) 13%, var(--surface-1));
-  color: #F3C4C4;
+  color: var(--err-text);
   white-space: pre-wrap;
 }
 
@@ -2741,7 +2996,7 @@ body.page--popup .network-word {
   border-radius: var(--radius-lg);
   background: var(--surface-2);
   border: 0;
-  box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+  box-shadow: var(--pop-shadow);
   animation: menuIn 140ms ease;
 }
 
@@ -3185,7 +3440,7 @@ body.page--popup .brand-mark {
 /* A phrase pasted in that couldn't be taken off the clipboard: said under the boxes. */
 .srp-clipboard {
   margin: 10px 0 0;
-  color: var(--dusk-warning);
+  color: var(--pending);
   font-size: 13px;
   line-height: 1.4;
 }
@@ -3505,8 +3760,8 @@ body.page--popup .brand-mark {
   min-height: 76px;
   padding: 16px;
   border-radius: var(--radius-lg);
-  background: var(--surface-1);
-  box-shadow: inset 0 0 0 1.5px transparent;
+  background: var(--field-bg);
+  box-shadow: inset 0 0 0 1px var(--field-line);
   cursor: text;
   transition: box-shadow 160ms ease;
 }
@@ -4118,7 +4373,7 @@ p.receive-name-note {
   position: fixed;
   inset: 0;
   z-index: 9999;
-  background: rgba(0,0,0,0.70);
+  background: var(--scrim);
   animation: overlayIn 160ms ease;
   display: flex;
   align-items: center;
@@ -4154,7 +4409,7 @@ body[data-runtime="tauri"] .qrscan-overlay {
   border-radius: var(--radius-lg);
   border: 0;
   background: var(--surface-1);
-  box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+  box-shadow: var(--pop-shadow);
   overflow: hidden;
   animation: modalIn 180ms ease;
 }
@@ -4166,7 +4421,7 @@ body[data-runtime="tauri"] .qrscan-overlay {
   gap: 10px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--line);
-  background: #0C0C0E;
+  background: var(--panel-side);
 }
 
 .qrscan-title {
@@ -4219,7 +4474,7 @@ body[data-runtime="tauri"] .qrscan-overlay {
   gap: 10px;
   border-radius: var(--radius-lg);
   background: var(--surface-1);
-  box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+  box-shadow: var(--pop-shadow);
   animation: modalIn 180ms ease;
 }
 
@@ -4315,7 +4570,7 @@ body[data-runtime="tauri"] .qrscan-overlay {
 }
 
 button.list-row:hover {
-  background: rgba(242,240,235,0.035);
+  background: var(--row-hover);
 }
 
 button.list-row:focus-visible {
@@ -4626,7 +4881,7 @@ p.sent-note {
 .step.is-failed .step-mark {
   background: var(--danger);
   box-shadow: none;
-  color: #1A0E0E;
+  color: var(--on-danger);
 }
 
 /* Not confirmed: amber, it may still be on its way */
@@ -4731,9 +4986,16 @@ ul.tx-list {
   border-top: 1px solid var(--line);
 }
 
-.tx-row:hover,
+/* A tint under the pointer only where there is one: a tap on a phone left
+   the row it touched tinted, as if it were picked. */
 .tx-row.is-highlight {
-  background: rgba(242,240,235,0.035);
+  background: var(--row-hover);
+}
+
+@media (hover: hover) {
+  .tx-row:hover {
+    background: var(--row-hover);
+  }
 }
 
 .tx-icon svg,
@@ -4819,6 +5081,10 @@ button.tx-open:focus-visible::after {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tx-sub.tx-sub--wrap {
+  white-space: normal;
 }
 
 /* A payment that went out after Don't send, till it's opened once: said whole, in the colour of what waits on you. */
@@ -5035,7 +5301,7 @@ button.copy-ico.tx-copy[data-copied] {
 }
 
 @keyframes txPulse {
-  from { background: rgba(242,240,235,0.09); }
+  from { background: var(--row-flash); }
   to   { background: transparent; }
 }
 
@@ -5098,7 +5364,6 @@ input.activity-search {
 
 .activity-export-date input {
   width: 100%;
-  color-scheme: dark;
 }
 
 p.activity-export-note {
@@ -5288,6 +5553,22 @@ p.tx-hero-note.tx-hero-alike {
   text-align: right;
 }
 
+/* A year's figure and its DUSK on one line, the unit smaller than the figure
+   (the hero's 17px unit dwarfed it here). */
+.stake-year-amount {
+  white-space: nowrap;
+}
+
+.stake-years .balance-unit {
+  margin-left: 0;
+  font-size: 0.85em;
+}
+
+/* "1 stDUSK = 3.07 DUSK" never breaks across lines. */
+.stake-rate {
+  white-space: nowrap;
+}
+
 /* The transaction ID opens the explorer */
 button.text-btn.tx-id {
   padding: 4px 2px;
@@ -5423,8 +5704,51 @@ button.text-btn.gas-reset {
   overflow-wrap: anywhere;
 }
 
+/* Save contact: a quiet text action under the rows, never a heading */
 button.text-btn.review-save-contact {
   align-self: flex-start;
+  margin: -2px 0 0 2px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  text-decoration-color: color-mix(in oklab, var(--text-muted) 45%, transparent);
+}
+
+button.text-btn.review-save-contact:hover {
+  color: var(--text);
+}
+
+/* An address's first and last six, checked against what was meant: each
+   stays on one line, whichever line the rest breaks on. */
+b.addr-chunk {
+  white-space: nowrap;
+}
+
+/* A desktop's Review: tighter, so Send stays above the fold of a laptop's
+   800px-high window, Custom fee and all. */
+@media (min-width: 861px) {
+  body.page--full .panel-content:has(.send-review) {
+    padding-top: 20px;
+    padding-bottom: 24px;
+  }
+
+  body.page--full .send-review {
+    gap: 8px;
+  }
+
+  body.page--full .send-review .review-head .balance-amount {
+    font-size: 32px;
+  }
+
+  body.page--full .send-review .kv {
+    min-height: 40px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  body.page--full .send-review .review-actions {
+    padding-top: 8px;
+  }
 }
 
 /* Shield and Unshield: which way it goes, under the switch */
@@ -5930,6 +6254,14 @@ label.settings-switch input[type="checkbox"] {
   white-space: nowrap;
 }
 
+/* stDUSK's "Worth … · counted in Staked above": the whole of it, wrapped on
+   a phone, never cut to "counte…". */
+.asset-row .row-sub.asset-worth {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 .asset-row .row-icon svg {
   width: 18px;
   height: 18px;
@@ -6168,4 +6500,1058 @@ button.chain-link.text-btn--inline:not(:disabled):hover {
 
 :root[data-typing-sideways] body.page--full {
   --strip-height: 0px;
+}
+
+/* =======================================================
+   Desktop pages: the full view from 861 px (src/ui/lib/layout.js draws
+   them there; the popup, the approval window and a phone keep their column)
+   ======================================================= */
+body.page--full {
+  --rail-height: calc(100vh - var(--strip-height) - var(--topbar-height, 0px));
+  /* The total's parts, in three shades of the text: public, shielded, staked. */
+  --seg-public: var(--text);
+  --seg-shielded: color-mix(in oklab, var(--text) 52%, var(--surface-0));
+  --seg-staked: color-mix(in oklab, var(--text) 24%, var(--surface-0));
+}
+
+/* On #101010, a quarter of the text's shade was all but the bar's track. */
+:root[data-theme="dark"] body.page--full {
+  --seg-shielded: color-mix(in oklab, var(--text) 60%, var(--surface-0));
+  --seg-staked: color-mix(in oklab, var(--text) 38%, var(--surface-0));
+}
+
+/* ---- Home: the page, and the activity in a rail to the window's edge ---- */
+.home-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 25rem;
+  align-items: start;
+  min-height: var(--rail-height);
+}
+
+.home-desk.is-folded {
+  grid-template-columns: minmax(0, 1fr) 3.5rem;
+}
+
+.home-main {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 1000px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 32px 40px 56px;
+}
+
+.home-side,
+.stake-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  background: var(--panel-side);
+}
+
+.home-side {
+  position: sticky;
+  top: var(--sticky-top, 0px);
+  height: var(--rail-height);
+  overflow-y: auto;
+  padding: 20px 18px 28px;
+  border-left: 1px solid var(--line);
+}
+
+.home-side.is-folded,
+.stake-side.is-folded {
+  align-items: center;
+  padding: 16px 8px;
+}
+
+.home-side__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-side__title .bracket-title {
+  margin: 0;
+}
+
+.home-side__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-side__body > .see-all {
+  align-self: flex-end;
+}
+
+button.rail-fold {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+button.rail-fold:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.rail-fold__ico,
+.rail-fold__ico svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tx-list--rail .tx-row {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 9px 12px;
+}
+
+.tx-list--rail .tx-row + .tx-row::before {
+  left: 52px;
+}
+
+/* Public or Shielded under a row's amount: muted, not subtle, to read on both themes */
+.tx-vis {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Below 980 px the rail goes under the page. */
+@media (max-width: 979px) {
+  .home-desk,
+  .home-desk.is-folded {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-side {
+    position: static;
+    height: auto;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 20px 40px 40px;
+  }
+
+  .home-side.is-folded {
+    align-items: flex-end;
+  }
+}
+
+/* The total, its bar and its parts */
+.home-hero-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-hero-desk .balance-amount {
+  font-size: clamp(40px, 4.4vw, 60px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+
+.balance-bar {
+  display: flex;
+  gap: 3px;
+  max-width: 640px;
+  height: 8px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.balance-bar__seg {
+  flex-basis: 0;
+  min-width: 4px;
+  border-radius: var(--radius-pill);
+}
+
+.balance-bar__seg--public,
+.balance-legend__item--public .balance-legend__swatch,
+.home-card--public .balance-legend__swatch {
+  background: var(--seg-public);
+}
+
+.balance-bar__seg--shielded,
+.balance-legend__item--shielded .balance-legend__swatch,
+.home-card--shielded .balance-legend__swatch {
+  background: var(--seg-shielded);
+}
+
+.balance-bar__seg--staked,
+.balance-legend__item--staked .balance-legend__swatch,
+.home-card--staked .balance-legend__swatch {
+  background: var(--seg-staked);
+}
+
+.balance-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.balance-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.balance-legend__swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.balance-legend__value {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Send, Receive, Shield and Stake, as pills */
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+button.home-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  min-height: 42px;
+  padding: 10px 20px 10px 16px;
+  font-size: 14px;
+}
+
+/* What each balance is for */
+.home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+}
+
+.home-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px 18px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+}
+
+.home-card__label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--ledger-size);
+  font-weight: 500;
+  letter-spacing: var(--ledger-tracking);
+  text-transform: uppercase;
+}
+
+.home-card__status {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.home-card__amount {
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.home-card__amount .balance-unit {
+  font-size: 14px;
+}
+
+.home-card__text,
+.home-card__split {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+button.home-card__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 4px 0;
+  background: transparent;
+}
+
+/* ---- Activity's ledger ---- */
+.activity-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.activity-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.activity-toolbar input.activity-search {
+  flex: 1 1 220px;
+  width: auto;
+  max-width: 320px;
+  height: 32px;
+  margin-left: auto;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+}
+
+.filter-chips--seen {
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+
+.ledger-head,
+.tx-list--ledger .tx-row {
+  grid-template-columns: 36px minmax(0, 1fr) 150px 140px 170px 56px;
+}
+
+/* A ledger row's Copy transaction ID and Open in explorer, after its amount:
+   quietly visible at rest so desktop users see they exist without hover-hunting,
+   full ink on row hover or focus. */
+.tx-cell--actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+}
+
+/* At rest, still 3:1 or more on both looks. */
+.tx-cell--actions button.tx-quick {
+  opacity: 0.78;
+}
+
+.tx-row:hover .tx-cell--actions button.tx-quick,
+.tx-row:focus-within .tx-cell--actions button.tx-quick,
+.tx-cell--actions button.tx-quick:focus-visible,
+.tx-cell--actions button.tx-quick[data-copied] {
+  opacity: 1;
+}
+
+.ledger-head {
+  display: grid;
+  gap: 12px;
+  padding: 0 14px;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--ledger-size);
+  letter-spacing: var(--ledger-tracking);
+  text-transform: uppercase;
+}
+
+.ledger-head__main {
+  grid-column: 2;
+}
+
+.ledger-head__amount {
+  text-align: right;
+}
+
+.tx-cell {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 1099px) {
+  .ledger-head,
+  .tx-list--ledger .tx-row {
+    grid-template-columns: 36px minmax(0, 1fr) 120px 120px 150px 56px;
+  }
+}
+
+/* ---- Send: the form, and its Summary beside it ---- */
+.send-desk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+}
+
+.send-desk__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22.5rem;
+  align-items: start;
+  gap: 32px;
+}
+
+p.send-memo-hint {
+  margin: -4px 0 0;
+}
+
+.send-sum {
+  position: sticky;
+  top: calc(var(--sticky-top, 0px) + 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+}
+
+.send-sum .bracket-title {
+  margin: 0;
+}
+
+.send-sum__rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.send-sum__row {
+  display: grid;
+  grid-template-columns: 7.75rem minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.send-sum__row:first-child {
+  border-top: 0;
+}
+
+.send-sum__row dt {
+  color: var(--text-muted);
+}
+
+.send-sum__row dd {
+  min-width: 0;
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.send-sum__row--party dd {
+  text-align: left;
+}
+
+/* "Network fee (at most)" on one line, the fee taking what's left */
+.send-sum__row--fee {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.send-sum__row--fee dt {
+  white-space: nowrap;
+}
+
+.send-sum__party {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.send-sum__party .identicon {
+  width: 26px;
+  height: 26px;
+}
+
+.send-sum__who {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.send-sum__name {
+  font-weight: 500;
+}
+
+.send-sum__key {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.send-sum__key b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.send-sum__fee {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 10px;
+}
+
+.send-sum__row--total {
+  border-top-color: var(--line-strong);
+  font-size: 15.5px;
+  font-weight: 600;
+}
+
+.send-sum__row--total dt {
+  color: var(--text);
+}
+
+.send-sum__go .btn-primary {
+  width: 100%;
+}
+
+@media (max-width: 979px) {
+  .send-desk__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .send-sum {
+    position: static;
+  }
+}
+
+/* ---- Staking: what's staked with its actions, the two ways, a rail ---- */
+.stake-desk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+}
+
+.stake-desk__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 21rem;
+  align-items: start;
+  gap: 28px;
+}
+
+.stake-desk.is-folded .stake-desk__grid {
+  grid-template-columns: minmax(0, 1fr) 3.5rem;
+}
+
+.stake-desk__main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.stake-side {
+  position: sticky;
+  top: calc(var(--sticky-top, 0px) + 16px);
+  max-height: calc(var(--rail-height) - 32px);
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.group.stake-position {
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.stake-position__cols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.stake-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.stake-col__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+button.stake-col__btn {
+  width: auto;
+  min-height: 36px;
+  padding: 8px 14px;
+}
+
+.stake-ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.stake-way {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+}
+
+.stake-way__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.stake-way__facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.stake-way__fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.stake-way__fact:first-child {
+  border-top: 0;
+}
+
+.stake-way__fact dt {
+  color: var(--text-muted);
+}
+
+.stake-way__fact dd {
+  margin: 0;
+  text-align: right;
+}
+
+button.stake-way__go {
+  align-self: flex-start;
+  width: auto;
+  margin-top: auto;
+}
+
+@media (max-width: 1179px) {
+  .stake-position__cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1099px) {
+  .stake-desk__grid,
+  .stake-desk.is-folded .stake-desk__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stake-side {
+    position: static;
+    max-height: none;
+  }
+}
+
+/* ---- The command bar ---- */
+.qrscan-overlay.cmdbar-overlay {
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+
+.cmdbar {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100%);
+  max-height: min(560px, 76vh);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: var(--pop-shadow);
+  animation: modalIn 180ms ease;
+}
+
+.cmdbar-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cmdbar-ico svg,
+.cmdbar-item__ico svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cmdbar-ico {
+  color: var(--text-subtle);
+}
+
+input.cmdbar-input,
+input.cmdbar-input:hover,
+input.cmdbar-input:focus {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+}
+
+button.cmdbar-close {
+  width: auto;
+  padding: 4px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+button.cmdbar-close kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.cmdbar-list {
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.cmdbar-group {
+  padding: 10px 10px 4px;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--ledger-size);
+  letter-spacing: var(--ledger-tracking);
+  text-transform: uppercase;
+}
+
+.cmdbar-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+/* The row Enter runs, clear of the bar's own raised card in both themes. */
+.cmdbar-item.is-active {
+  background: rgba(20, 20, 22, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(20, 20, 22, 0.1);
+}
+
+:root[data-theme="dark"] .cmdbar-item.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.cmdbar-item.is-active .cmdbar-item__hint {
+  color: var(--text-muted);
+}
+
+.cmdbar-item__ico {
+  color: var(--text-muted);
+}
+
+.cmdbar-item__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdbar-item__hint {
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+p.cmdbar-empty {
+  margin: 0;
+  padding: 18px 16px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+/* ---- Round 3 polish ---- */
+
+/* A segmented control's choice on a raised card, so it reads at a glance. */
+.tabs::before {
+  background: var(--raised);
+  box-shadow: var(--raised-shadow);
+}
+
+/* Review: a paused bridge said first, calm, in amber; its fee and what arrives
+   as rows of their own. */
+.callout.review-paused {
+  border: 1px solid color-mix(in oklab, var(--pending) 35%, transparent);
+  background: color-mix(in oklab, var(--pending) 10%, var(--surface-0));
+}
+
+.callout.review-paused .callout-title {
+  margin-bottom: 4px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.callout.review-paused .muted {
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+/* A Review's Confirm that can't be pressed, as on a paused bridge: its words
+   still read plainly, on both looks. */
+.review-actions .btn-primary:disabled,
+.review-actions .btn-primary:disabled:hover {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+/* Send's To: a pasted address in the mono face Summary shows it in. */
+textarea.wrap-input.is-address {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Activity's ledger: a row's short transaction ID, quiet. */
+.row-sub.tx-hash {
+  color: var(--text-subtle);
+  font-size: 11.5px;
+  letter-spacing: 0;
+}
+
+/* The visibility filter, second to the kind: outlined when chosen, never a
+   second solid pill. */
+.filter-chips--seen button.filter-chip {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.filter-chips--seen button.filter-chip[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.activity-toolbar input.activity-search {
+  min-height: 32px;
+  line-height: 1;
+}
+
+/* Staking's rail as Home's: the same inner room. */
+.stake-side:not(.is-folded) {
+  padding: 20px 18px 24px;
+}
+
+/* The command bar stands clear of the page under it. */
+.qrscan-overlay.cmdbar-overlay {
+  background: rgba(20, 20, 22, 0.5);
+  backdrop-filter: blur(2px);
+}
+
+:root[data-theme="dark"] .qrscan-overlay.cmdbar-overlay {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.cmdbar {
+  border-color: var(--line-strong);
+  background: var(--raised);
+  box-shadow: 0 24px 64px rgba(20, 20, 22, 0.28), 0 2px 6px rgba(20, 20, 22, 0.12);
+}
+
+:root[data-theme="dark"] .cmdbar {
+  /* Subtle text at 4.9:1 on the bar's raised card (#8D8A94 is 4.2:1 there). */
+  --text-subtle: #9A97A2;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(242, 240, 235, 0.06);
+}
+
+/* A tab, and a network in its menu, show where the keyboard is, as every
+   button does: their own box-shadow: none hid it. Inset, inside the track. */
+.tab:focus-visible,
+.tab.is-active:focus-visible,
+button.net-menu-item:focus-visible,
+button.net-menu-item:hover:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 85%, transparent);
+}
+
+/* Dark: the chosen segment stands off its track. */
+:root[data-theme="dark"] .tabs::before {
+  background: #38383e;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(242, 240, 235, 0.14);
+}
+
+/* Settings: Copy address beside the profile chosen. */
+.settings-profile-pick {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.settings-profile-pick > .select-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+button.settings-copy-address {
+  flex: none;
+  width: auto;
+  padding: 0 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* The popup's and a phone's split under the total: three even columns, each
+   its label over its amount, none wrapping alone onto a line. */
+.home-hero .balance-split {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-left: 0;
+  clip-path: none;
+}
+
+.home-hero .balance-split-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.home-hero .balance-split-item::before {
+  content: none;
+}
+
+.home-hero .balance-split-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A large amount never clips mid-number: a little smaller in a narrow
+   column, its unit going under it where it still doesn't fit. */
+.home-hero .balance-split-value {
+  font-size: min(13px, 3.3vw);
+  white-space: normal;
+}
+
+.balance-split-num {
+  white-space: nowrap;
+}
+
+/* The shielded balance's state, under its label: "Reading…", "Syncing 40%". */
+.balance-split-status {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.balance-split-status.is-alone {
+  color: var(--text);
+  font-size: min(13px, 3.3vw);
+}
+
+@media (min-width: 861px) {
+  /* A desktop page's title at the start of its column, by ← Back where
+     there is one, not floating over a two-column grid. */
+  body.page--full .subnav {
+    display: flex;
+    gap: 12px;
+  }
+
+  body.page--full .subnav-left:empty,
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .subnav-left {
+    display: none;
+  }
+
+  body.page--full .subnav-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    text-align: left;
+    font-size: 20px;
+    font-weight: 600;
+  }
+
+  body.page--full .subnav-actions {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  /* Room under a tab page for the bar along the bottom, over any runtime's own. */
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .panel-content {
+    padding-bottom: calc(var(--panel-padding) + 76px + max(env(safe-area-inset-bottom, 0px), var(--dusk-safe-bottom-min, 0px))) !important;
+  }
+
+  /* A tablet's column no wider than a phone's reads (600–860px stretched it
+     edge to edge). */
+  body.page--full .panel-content #app,
+  body.page--full .panel-content #app:has(.wallet-dashboard) {
+    max-width: 560px;
+    margin-inline: auto;
+  }
+
+  /* A page the bottom tab bar leads to has its tab: no ← Back over it too,
+     as on a desktop. Its place kept, so the title stays centred. */
+  body.page--full[data-wallet-ready="true"][data-tab-route="true"] .subnav-back {
+    visibility: hidden;
+  }
 }

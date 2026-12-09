@@ -74,11 +74,15 @@ function ownerStatusFor(kind) {
 
 async function installStakeHarness(page, scenario) {
   await page.goto("/");
+  // The modules first, the screen after: one evaluate awaiting the imports
+  // while it draws the screen loses its promise to Chromium's collector.
+  await page.evaluate(async () => {
+    window.__stakeMods = [await import("/src/ui/popup/views/stake.js"), await import("/src/ui/popup/views/sent.js")];
+  });
 
   await page.evaluate(
-    async ({ minimumStakeLux, scenario }) => {
-      const mod = await import("/src/ui/popup/views/stake.js");
-      const sentMod = await import("/src/ui/popup/views/sent.js");
+    ({ minimumStakeLux, scenario }) => {
+      const [mod, sentMod] = window.__stakeMods;
       const root = document.createElement("main");
       root.id = "stake-harness";
       document.body.innerHTML = "";

@@ -1,4 +1,5 @@
 import { getSettings, normalizeCustomGas, setSettings } from "../shared/settings.js";
+import { normalizeTheme } from "../shared/theme.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { serializeStakeInfo } from "../shared/transport.js";
@@ -158,6 +159,12 @@ export async function handleUiCommand(
   if (type === "DUSK_UI_SET_HIDE_BALANCES") {
     const next = await setSettings({ hideBalances: message.hideBalances === true });
     return { ok: true, hideBalances: next.hideBalances === true };
+  }
+
+  // Appearance, another display choice: light, dark or as the system says.
+  if (type === "DUSK_UI_SET_THEME") {
+    const next = await setSettings({ theme: normalizeTheme(message.theme) });
+    return { ok: true, theme: next.theme };
   }
 
   // Check your recovery phrase, in Settings: with the password, how many words

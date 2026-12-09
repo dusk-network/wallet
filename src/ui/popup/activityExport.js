@@ -134,6 +134,8 @@ function periodOf({ period, from, to } = {}) {
   if (!period || period === "all") return undefined;
   if (period === "dates") {
     if (!from || !to) throw new RangeError("Choose both days.");
+    // Said the right way round (app-core's own words have it inverted).
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from > to) throw new RangeError("The first day is after the last.");
     return datesPeriod(from, to);
   }
   const [year, quarter] = String(period).split("-").map(Number);

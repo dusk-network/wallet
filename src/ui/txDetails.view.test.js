@@ -649,6 +649,8 @@ describe("transaction details", () => {
       await vi.waitFor(() => expect(actions.render).toHaveBeenCalled());
       dom.document.body.replaceChildren(...txDetailsView({ txs: [], accounts: [A, B], selectedAccountIndex: 0, ...ov }, { state, actions }));
       const button = dom.document.body.querySelector(".tx-explorer-btn");
+      // Round 3: its tooltip says it leaves the wallet, and for where, as a row's own link does.
+      if (button) expect(button.getAttribute("title")).toMatch(/^Open in external explorer( \([\w.:-]+\))?$/);
       dom.window.open.mockClear();
       button?.click();
       await settle();

@@ -321,3 +321,94 @@ describe("a synced entry whose outcome isn't looked up yet", () => {
     expect([row().status, row().pending]).toEqual(["Unknown", false]);
   });
 });
+
+describe("on a desktop's full view", () => {
+  // The full view as wide as its top bar shows (layout.js).
+  const desktop = () => {
+    dom.document.body.classList.add("page--full");
+    vi.stubGlobal("matchMedia", (q) => ({ matches: q === "(min-width: 861px)" }));
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("puts Home's newest activity in a rail beside the balance, each row with its time, and the actions as pills", () => {
+    desktop();
+    const { state, actions } = setup();
+    const rail = body().querySelector(".home-side");
+    expect(body().querySelector(".home-desk .home-main .home-hero-desk")).not.toBeNull();
+    const rows = rail.querySelectorAll(".tx-row");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThanOrEqual(8);
+    // The exact time, as "Today, 14:32" or a date and time.
+    for (const row of rows) expect(visibleText(row)).toMatch(/\d{1,2}:\d{2}/);
+    expect(body().querySelectorAll(".home-actions .home-pill").map(visibleText)).toEqual(["Send", "Receive", "Shield", "Stake"]);
+    expect(body().querySelectorAll(".home-card").map((c) => visibleText(c.querySelector("p")))).toEqual([
+      "Visible on chain. Staking and the bridge use this balance.",
+      "Amounts and accounts stay hidden on chain.",
+      "Liquid staking through Sozu, a third party.",
+    ]);
+
+    body().querySelector('.home-actions [data-action="send"]').click();
+    expect(state.route).toBe("send");
+    expect(actions.render).toHaveBeenCalled();
+  });
+
+  it("lists Activity as a ledger, each row with its visibility and fee, filtered by visibility", () => {
+    desktop();
+    const { state, draw } = setup();
+    state.route = "activity";
+    draw();
+    expect(body().querySelectorAll(".ledger-head span").map(visibleText)).toEqual(["Transaction", "Visibility", "Fee", "Amount", ""]);
+    // Sam's, round 14: two "All" pills side by side. The visibility filter's own says which it is.
+    expect(body().querySelectorAll(".filter-chips--seen .filter-chip").map(visibleText)).toEqual(["All visibility", "Public", "Shielded"]);
+    const rows = () => body().querySelectorAll(".tx-list--ledger .tx-row");
+    const all = rows().length;
+    expect(all).toBeGreaterThan(0);
+    for (const row of rows()) {
+      expect(visibleText(row.querySelector(".tx-cell--vis"))).toMatch(/^(Public|Shielded)( → (Public|Shielded))?$/);
+      expect(visibleText(row.querySelector(".tx-cell--fee"))).toMatch(/^(—|[\d.,]+ DUSK( paid)?)$/);
+    }
+    // Each row's own Copy transaction ID and Open in explorer, named, neither opening the row.
+    const first = rows()[0];
+    const quick = first.querySelectorAll(".tx-cell--actions button");
+    // Round 3: each named with its row's short ID, so a screen reader tells one row's from the next.
+    const id = visibleText(first.querySelector(".tx-hash"));
+    expect(quick.map((b) => b.getAttribute("aria-label"))).toEqual([`Copy transaction ID ${id}`, `Open transaction ${id} in explorer`]);
+    // The explorer's tooltip says it leaves the wallet, and for where.
+    expect(quick.map((b) => b.getAttribute("title"))).toEqual(["Copy transaction ID", expect.stringMatching(/^Open in external explorer \([\w.-]+\)$/)]);
+    expect(body().querySelector(".tx-explorer").getAttribute("title")).toMatch(/^Open in external explorer \([\w.-]+\)$/);
+    // Its transaction ID, short and whole in its tooltip, under its name.
+    const hashLine = first.querySelector(".tx-hash");
+    expect(visibleText(hashLine)).toMatch(/^[0-9a-f]{6}…[0-9a-f]{6}$/);
+    expect(hashLine.getAttribute("title")).toMatch(new RegExp(`^${visibleText(hashLine).replace("…", "[0-9a-f]+")}$`));
+    quick[1].click();
+    expect(state.route).toBe("activity");
+    state.activityVisibility = "public";
+    draw();
+    expect(rows().length).toBeLessThanOrEqual(all);
+    for (const row of rows()) expect(visibleText(row.querySelector(".tx-cell--vis"))).toMatch(/Public/);
+  });
+});
+
+// Round 3: folding Home's Activity rail from the keyboard dropped the focus to the page as it was drawn again.
+describe("Home's Activity rail fold", () => {
+  it("keeps the focus on its toggle as the rail folds and unfolds", async () => {
+    const { document } = installFakeDom();
+    const kept = new Map();
+    vi.stubGlobal("localStorage", { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) });
+    const { activityRail } = await import("./popup/views/activityView.js");
+    const ov = { isUnlocked: true, nodeUrl: "https://testnet.nodes.dusk.network", accounts: ["mine"], selectedAccountIndex: 0, txs: [] };
+    const state = { route: "home", addressBook: { loaded: true, items: [] } };
+    const actions = { render: async () => document.body.replaceChildren(activityRail(ov, { state, actions })) };
+    await actions.render();
+    for (const label of ["Hide activity", "Show activity"]) {
+      const fold = document.body.querySelector(".rail-fold");
+      expect(fold.getAttribute("aria-label")).toBe(label);
+      fold.focus();
+      fold.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(document.activeElement).toBe(document.body.querySelector(".rail-fold"));
+      expect(document.activeElement).not.toBe(fold);
+    }
+    vi.unstubAllGlobals();
+  });
+});

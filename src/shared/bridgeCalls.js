@@ -104,19 +104,40 @@ export function bridgeServiceTransfer({ nodeUrl, to, memo, amount } = {}) {
 
 /**
  * What a transfer to the bridge's account comes to, in one line under its
- * amount and the chain it goes to: "Bridge fee 1 DUSK · 1 DUSK arrives", or
- * "Nothing arrives" when the fee takes it all, the bridge doesn't pay out
- * there now, or the memo is no address there to pay.
- * @param {{ chain: string, running: boolean, recipientOk: boolean, feeLux: bigint, arrivesLux: bigint }} service - bridgeServiceTransfer's
+ * amount and the chain it goes to: "You send 2 DUSK · Bridge fee 1 DUSK ·
+ * Arrives: 1 DUSK", or "Nothing arrives" when the fee takes it all, the
+ * bridge doesn't pay out there now ("Bridge fee 1 DUSK · Nothing arrives on
+ * Sepolia"), or the memo is no address there to pay.
+ * @param {{ chain: string, running: boolean, recipientOk: boolean, sentLux?: bigint, feeLux: bigint, arrivesLux: bigint }} service - bridgeServiceTransfer's
  * @returns {string}
  */
-export function bridgeServiceLine({ chain, running, recipientOk, feeLux, arrivesLux }) {
+export function bridgeServiceLine({ chain, running, recipientOk, sentLux, feeLux, arrivesLux }) {
   const arrives = !running || arrivesLux <= 0n
     ? `Nothing arrives on ${chain}`
     : recipientOk
-      ? `${formatDuskExact(arrivesLux)} DUSK arrives`
+      ? `Arrives: ${formatDuskExact(arrivesLux)} DUSK`
       : noBridgeRecipientText(chain);
-  return `Bridge fee ${formatDuskExact(feeLux)} DUSK · ${arrives}`;
+  // Paying out: what's sent first, so the fee reads as taken from it (Marek's
+  // and Sofía's: was it on top?). Paused: nothing goes, nothing to take it from.
+  const sent = running && typeof sentLux === "bigint" ? `You send ${formatDuskExact(sentLux)} DUSK · ` : "";
+  return `${sent}Bridge fee ${formatDuskExact(feeLux)} DUSK · ${arrives}`;
+}
+
+/**
+ * A transfer to the bridge's account, itemized for Review and Send's Summary:
+ * the bridge's fee, taken from the amount, and what the recipient receives
+ * on the other chain. Nothing goes while the route is paused, and nothing
+ * arrives when the fee takes it all or the memo is no address there.
+ * @param {ReturnType<typeof bridgeServiceTransfer>} service
+ * @returns {{ fee: string, receives: string }}
+ */
+export function bridgeServiceRows({ chain, running, recipientOk, feeLux, arrivesLux }) {
+  const receives = !running
+    ? "Paused — nothing sent"
+    : arrivesLux > 0n && recipientOk
+      ? `${formatDuskExact(arrivesLux)} DUSK on ${chain}`
+      : "0 DUSK";
+  return { fee: `${formatDuskExact(feeLux)} DUSK (taken from transfer)`, receives };
 }
 
 /**
@@ -130,17 +151,20 @@ export function noBridgeRecipientText(chain) {
 }
 
 /**
- * What to warn of before paying the bridge's account, each in one line, its
- * title; `text`, a line under it, is empty: the line under the amount says
- * nothing arrives (bridgeServiceLine). A route the bridge doesn't pay out on
- * now ("off"), and an amount its fee takes whole ("fee").
+ * What to warn of before paying the bridge's account: a route the bridge
+ * doesn't pay out on now ("off"), its title and a calm line under it that
+ * nothing goes; and an amount its fee takes whole ("fee"), its title alone.
  * @param {ReturnType<typeof bridgeServiceTransfer>} service
  * @returns {{ kind: "off" | "fee", title: string, text: string }[]}
  */
 export function bridgeServiceWarnings(service) {
   const out = [];
   if (!service.running) {
-    out.push({ kind: "off", title: `Not paying out on ${service.chain} now`, text: "" });
+    out.push({
+      kind: "off",
+      title: `Bridge paused on ${service.chain}`,
+      text: "Nothing will be sent or charged — your DUSK stays in your wallet. Try again later.",
+    });
   }
   if (service.arrivesLux <= 0n) {
     out.push({ kind: "fee", title: `The ${formatDuskExact(service.feeLux)} DUSK bridge fee takes it all`, text: "" });

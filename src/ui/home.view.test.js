@@ -55,6 +55,26 @@ describe("home balance", () => {
     expect(unread.label).not.toMatch(/total/i);
   });
 
+  // Every persona's, round 14: the desktop Home said TOTAL BALANCE over public + shielded with the stake unread,
+  // and over the public balance alone while the shielded one synced. One rule on every surface.
+  it("calls it the total on the desktop only once public, shielded and staked are all read", () => {
+    const { document } = installFakeDom();
+    document.body.classList.add("page--full");
+    vi.stubGlobal("matchMedia", (q) => ({ matches: q === "(min-width: 861px)" }));
+    const state = { route: "home", addressBook: { loaded: true, items: [] } };
+    const label = (over) => {
+      const ov = { isUnlocked: true, nodeUrl: "https://testnet.nodes.dusk.network", accounts: [], txs: [], balance: { value: "1150500000" }, shieldedBalance: { value: "0", spendable: "0" }, shieldedSync: { state: "done", progress: 1, notes: 0 }, ...over };
+      const out = homeView(ov, { state, actions: {} });
+      document.body.replaceChildren(...(Array.isArray(out) ? out : [out]));
+      expect(document.body.querySelector(".home-hero-desk")).toBeTruthy();
+      return document.body.querySelector(".balance-label__text").textContent;
+    };
+    expect(label({ staked: { lux: "1790000000", native: "0", sozu: "1790000000" } })).toBe("Total balance");
+    expect(label({ staked: null })).toBe("Public and shielded");
+    expect(label({ staked: null, shieldedBalance: null, shieldedSync: { state: "syncing", progress: 0.2, notes: 0 } })).toBe("Public balance");
+    document.body.classList.remove("page--full");
+  });
+
   // Chen's and Lena's, on phones: "Shielded · Sync failed 0 DUSK" opened with no signal, and "Shielded · Not synced
   // 0 DUSK" after an import and every cold start, read like something broke, and like nothing was there.
   it("shows the shielded balance as not read yet, never 0, till a sync has gone through, online or not", () => {
@@ -65,7 +85,10 @@ describe("home balance", () => {
       const ov = { isUnlocked: true, nodeUrl: "https://testnet.nodes.dusk.network", accounts: [], txs: [], balance: { value: "620800000" }, shieldedBalance: { value: "0", spendable: "0" }, ...over };
       document.body.replaceChildren(...homeView(ov, { state, actions: {} }));
       const item = document.body.querySelectorAll(".balance-split-item").find((el) => /^shielded/i.test(visibleText(el.querySelector(".balance-split-label"))));
-      return { status: visibleText(item.querySelector(".balance-split-label")), value: visibleText(item.querySelector(".balance-split-value")), label: document.body.querySelector(".balance-label__text").textContent };
+      const value = item.querySelector(".balance-split-value");
+      // The label stays "Shielded"; its state is a line of its own (Round 3: "SHIELDED · R…" clipped in three columns).
+      expect(visibleText(item.querySelector(".balance-split-label"))).toBe("Shielded");
+      return { status: visibleText(item.querySelector(".balance-split-status") ?? document.createElement("span")), value: value ? visibleText(value) : "", label: document.body.querySelector(".balance-label__text").textContent };
     };
     // Read: 0 is 0, and the sum shown counts it.
     const read = draw({ shieldedSync: { state: "done", progress: 1, notes: 0 } });
@@ -94,6 +117,22 @@ describe("home balance", () => {
     }
   });
 
+  // Round 3, at 390px and in the popup: "SHIELDED · R…" clipped in its column, and Shielded alone had no DUSK with
+  // balances hidden.
+  it("keeps the shielded label short in the three columns, Reading… in place of its figure, and •••• DUSK for each when hidden", () => {
+    const { document } = installFakeDom();
+    const state = { route: "home", addressBook: { loaded: true, items: [] } };
+    const draw = (over) => {
+      const ov = { isUnlocked: true, nodeUrl: "https://testnet.nodes.dusk.network", accounts: [], txs: [], balance: { value: "620800000" }, shieldedBalance: null, shieldedSync: { state: "idle", notes: 0 }, staked: { lux: "1790000000", native: "0", sozu: "1790000000" }, ...over };
+      document.body.replaceChildren(...homeView(ov, { state, actions: {} }));
+      return document.body.querySelectorAll(".balance-split-item").map((el) => [...el.children].map(visibleText));
+    };
+    expect(draw()).toEqual([["Public", "0.6208 DUSK"], ["Shielded", "Reading…"], ["Staked", "1.79 DUSK"]]);
+    const hidden = draw({ hideBalances: true });
+    expect(hidden.map(([label, value]) => [label, /DUSK$/.test(value)])).toEqual([["Public", true], ["Shielded", true], ["Staked", true]]);
+    expect(hidden.flat().join(" ")).not.toMatch(/\d/);
+  });
+
   it("says plainly when a balance can't be read, with nothing of what the node said", () => {
     const { document } = installFakeDom();
     const state = { route: "home", addressBook: { loaded: true, items: [] } };
@@ -103,8 +142,9 @@ describe("home balance", () => {
       const ov = { isUnlocked: true, nodeUrl: "https://my-node.example", accounts: [], txs: [], ...over };
       document.body.replaceChildren(...homeView(ov, { state, actions }));
       const shielded = document.body.querySelectorAll(".balance-split-label").find((el) => /^shielded/i.test(el.textContent));
+      const sync = shielded.closest(".balance-split-item").querySelector(".balance-split-status");
       const note = document.body.querySelector(".home-hero > .muted");
-      return { note: note ? visibleText(note) : "", status: shielded.textContent, title: shielded.getAttribute("title"), all: everything(document.body) };
+      return { note: note ? visibleText(note) : "", status: [shielded.textContent, sync?.textContent].filter(Boolean).join(" · "), title: shielded.getAttribute("title"), all: everything(document.body) };
     };
     // Read fine, it says nothing.
     const fine = draw({ balance: { value: "0" }, shieldedBalance: { value: "0", spendable: "0" } });

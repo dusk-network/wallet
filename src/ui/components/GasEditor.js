@@ -77,6 +77,7 @@ export class DuskGasEditor extends HTMLElement {
   #editSlot = null;
   #busyMedian = null;
   #busyNote = null;
+  #customHidden = false;
 
   connectedCallback() {
     if (this.#initialized) return;
@@ -134,6 +135,12 @@ export class DuskGasEditor extends HTMLElement {
   }
   get helpText() {
     return this.#helpText;
+  }
+
+  /** No Custom fee to open, as on a send that can't go. */
+  set customHidden(v) {
+    this.#customHidden = Boolean(v);
+    if (this.#details) this.#details.hidden = this.#customHidden;
   }
 
   /** The lowest gas limit this transaction takes: a limit under it says so while it's typed. */
@@ -266,7 +273,7 @@ export class DuskGasEditor extends HTMLElement {
       },
     });
 
-    this.#details = h("details", { class: "advanced gas-custom" }, [
+    this.#details = h("details", { class: "advanced gas-custom", hidden: this.#customHidden }, [
       h("summary", { text: "Custom fee" }),
       h("div", { class: "advanced-body" }, [
         this.#editSlot,
