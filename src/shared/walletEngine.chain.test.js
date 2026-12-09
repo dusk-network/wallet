@@ -1692,4 +1692,159 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
       vi.stubGlobal("fetch", answers);
     }
   });
+
+  it("runs _onBeforePropagate through real network.execute + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
+    await addNode(HOSTILE, 2);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const txStore = await import("./txStore.js");
+    const { createDappRpc } = await import("./dappRpc.js");
+    const { approveOrigin } = await import("./permissions.js");
+    const { STORAGE_KEYS, storage } = await import("./storage.js");
+    await txStore.clearTxs();
+    await storage.set({ [STORAGE_KEYS.VAULT]: { v: 1 } });
+
+    const walletId = engine.getAccounts()[0];
+    const origin = "https://bridge.testnet.dusk.network";
+    await approveOrigin(origin, { profileId: `account:0:${walletId}`, accountIndex: 0, grants: { publicAccount: true } }, walletId);
+
+    const answers = node.fetch;
+    let propagateCalls = 0;
+    let fenceOk = true;
+    let putShouldFail = false;
+    let beforeBroadcastHook = null;
+
+    const makeRpc = () =>
+      createDappRpc({
+        engineCall: async (method, params) => {
+          if (method === "dusk_sendTransaction") {
+            const { txEpoch: _e, ...rest } = params;
+            const r = await engine.sendTransaction(rest);
+            return { hash: r.hash, nonce: r.nonce?.toString?.() };
+          }
+          if (method === "dusk_getCachedGasPrice") return { average: 1, median: 1 };
+          throw new Error(`unexpected ${method}`);
+        },
+        ensureEngineConfigured: async () => {},
+        getEngineStatus: async () => ({ isUnlocked: true, accounts: engine.getAccounts(), addresses: engine.getAddresses(), selectedAccountIndex: 0 }),
+        getEngineStatusStrict: async () => ({ isUnlocked: true, accounts: engine.getAccounts(), addresses: engine.getAddresses(), selectedAccountIndex: 0 }),
+        invalidateEngineConfig: () => {},
+        requestUserApproval: async () => null,
+        cancelPendingApprovals: () => {},
+        sendOutcome: () => {},
+        siteWalletId: async () => walletId,
+        notifyTxSubmitted: async () => {},
+        readCurrent: (fn) => fn(),
+        siteNames: async () => new Map(),
+        handOverRequestLink: async () => {},
+        broadcastChainChangedAll: async () => {},
+        putTxMeta: (h, meta, opts) => (putShouldFail ? Promise.resolve(false) : txStore.putTxMeta(h, meta, { ...opts, lock: false, useDefaultFence: false })),
+        patchTxMeta: (h, patch, opts) => txStore.patchTxMeta(h, patch, { ...opts, lock: false, useDefaultFence: false }),
+        dropUnclearTxMeta: (h, opts) => txStore.dropUnclearTxMeta(h, { ...opts, lock: false, useDefaultFence: false }),
+        handedOverTx: engine.handedOverTx,
+        walletVersion: () => "0.4.1",
+      });
+
+    const rpc = makeRpc();
+    const txParams = () => ({ kind: "transfer", privacy: "public", to: walletId, amount: "1000", gas: GAS });
+
+    engine.setPrePropagateFence(() => fenceOk);
+    try {
+      // 1) putTxMeta returns false -> propagate MUST NOT be called, error has sent: false, txStore stays empty.
+      propagateCalls = 0;
+      putShouldFail = true;
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) propagateCalls += 1;
+        return answers(input, init);
+      });
+      const putErr = await rpc(origin, { method: "dusk_sendTransaction", params: txParams() }).catch((e) => e);
+      expect(putErr).toBeInstanceOf(Error);
+      expect(putErr?.data?.sent).toBe(false);
+      expect(propagateCalls).toBe(0);
+      expect(await txStore.listTxs({ walletId })).toEqual([]);
+      putShouldFail = false;
+
+      // 2) prePropagateFence flips false DURING _onBeforePropagate -> propagate MUST NOT be called, sent: false, pre-recorded unknown entry dropped.
+      propagateCalls = 0;
+      fenceOk = true;
+      beforeBroadcastHook = async () => {
+        fenceOk = false;
+      };
+      const fenceErr = await rpc(origin, { method: "dusk_sendTransaction", params: txParams() }, { onBeforeBroadcast: beforeBroadcastHook }).catch((e) => e);
+      expect(fenceErr).toBeInstanceOf(Error);
+      expect(fenceErr?.data?.sent).toBe(false);
+      expect(propagateCalls).toBe(0);
+      expect(await txStore.listTxs({ walletId })).toEqual([]);
+      fenceOk = true;
+      beforeBroadcastHook = null;
+
+      // 3) Clean node refusal at /propagate -> sent: false, pre-recorded unknown entry is dropped.
+      propagateCalls = 0;
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) {
+          propagateCalls += 1;
+          return new Response(
+            JSON.stringify({ error: `Invalid input: Tx ${"00".repeat(32)} not accepted: this transaction is invalid` }),
+            { status: 400, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return answers(input, init);
+      });
+      const refErr = await rpc(origin, { method: "dusk_sendTransaction", params: txParams() }).catch((e) => e);
+      expect(refErr).toBeInstanceOf(Error);
+      expect(refErr?.data?.sent).toBe(false);
+      expect(propagateCalls).toBe(1);
+      expect(await txStore.listTxs({ walletId })).toEqual([]);
+
+      // 4) Mid-propagate stall (simulating popup closed while /propagate is in flight) ->
+      //    txStore ALREADY holds status: "unknown" with signedTx, nonce, account BEFORE /propagate finishes,
+      //    and on success it upgrades to status: "submitted" with signedTx stripped.
+      propagateCalls = 0;
+      let releasePropagate;
+      let seenAtPropagate = null;
+      vi.stubGlobal("fetch", async (input, init) => {
+        if (String(input).endsWith("/on/transactions/propagate")) {
+          propagateCalls += 1;
+          seenAtPropagate = await txStore.listTxs({ walletId });
+          await new Promise((r) => {
+            releasePropagate = r;
+          });
+        }
+        return answers(input, init);
+      });
+      let broadcastedHash = "";
+      const sendPromise = rpc(
+        origin,
+        { method: "dusk_sendTransaction", params: txParams() },
+        {
+          onBeforeBroadcast: async ({ hash }) => {
+            broadcastedHash = hash;
+          },
+        }
+      );
+      await vi.waitFor(() => expect(typeof releasePropagate).toBe("function"));
+      expect(propagateCalls).toBe(1);
+      expect(broadcastedHash).toBeTruthy();
+      expect(seenAtPropagate).toHaveLength(1);
+      expect(seenAtPropagate[0]).toMatchObject({
+        hash: broadcastedHash,
+        status: "unknown",
+        account: walletId,
+        origin,
+      });
+      expect(typeof seenAtPropagate[0].signedTx).toBe("string");
+      expect(seenAtPropagate[0].signedTx.length).toBeGreaterThan(10);
+      expect(seenAtPropagate[0].nonce).toBeTruthy();
+
+      // Now let /propagate succeed -> record upgrades to "submitted" and strips signedTx.
+      releasePropagate();
+      const done = await sendPromise;
+      expect(done.hash).toBe(broadcastedHash);
+      const afterSuccess = await txStore.getTxMeta(broadcastedHash);
+      expect(afterSuccess).toMatchObject({ status: "submitted", origin });
+      expect(afterSuccess.signedTx).toBeUndefined();
+    } finally {
+      engine.setPrePropagateFence(null);
+      vi.stubGlobal("fetch", answers);
+    }
+  });
 });

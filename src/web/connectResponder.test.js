@@ -103,7 +103,7 @@ function setup({
     if (replay?.replayed) return replay.result;
     let result;
     try {
-      result = await signer(method, params, current);
+      result = await signer(method, params, current, opts);
     } catch (error) {
       await opts.onExecuteError?.({ method, executionContext, error });
       throw error;
@@ -193,7 +193,7 @@ describe("connect responder session", () => {
     const res = t.replyTo("r1");
     expect(res.target).toBe(APP);
     expect(res.msg).toMatchObject({ ok: true, sessionId: SID, boot: t.responder.boot, result: [{ profileId: "acct-1" }], state: { authorized: true } });
-    expect(t.ui.status).toHaveBeenLastCalledWith(CONNECT_TEXT.connected);
+    expect(t.ui.status).toHaveBeenLastCalledWith(CONNECT_TEXT.connected, { busy: true });
 
     t.dispatch({ ...msg, requestId: "r2", origin: undefined }, { origin: "https://other.example" });
     await flush();
@@ -584,5 +584,55 @@ describe("connect responder session", () => {
     expect(mid.responder.terminated).toBe(true);
     finishProve();
     await flush();
+  });
+
+  it("shows continuing status (without 'you can close this window') on non-terminal switchNetwork and records pre-broadcast receipt hash", async () => {
+    const sw = setup();
+    sw.req("sw-1", "dusk_switchNetwork", [{ chainId: "dusk:2" }]);
+    await vi.waitFor(() => expect(sw.replyTo("sw-1")).toBeTruthy());
+    expect(sw.ui.status).toHaveBeenLastCalledWith(CONNECT_TEXT.continuing, { busy: true });
+    expect(sw.ui.status.mock.lastCall[0]).not.toMatch(/close this window/i);
+    sw.responder.stop();
+
+    const SEND = { kind: "transfer", privacy: "public", to: "acct-dest", amount: "1000000000" };
+    const preHash = "cd".repeat(32);
+    const first = setup({
+      signerImpl: async (_method, _params, _cur, opts) => {
+        await opts.onBeforeBroadcast?.({ hash: preHash });
+        // Simulate untagged network drop (no error.data.hash) after broadcast handoff
+        throw new Error("Failed to fetch");
+      },
+    });
+    first.req("tx-prehash-1", "dusk_sendTransaction", SEND);
+    await vi.waitFor(() => expect(first.replyTo("tx-prehash-1")).toBeTruthy());
+    expect(first.replyTo("tx-prehash-1").msg.error).toMatchObject({
+      code: DISCONNECTED,
+      data: { reason: "outcome_unknown", requestId: "tx-prehash-1", hash: preHash },
+    });
+
+    // Replay of the same requestId recovers the pre-broadcast hash even though propagate threw untagged
+    const retry = setup();
+    retry.req("tx-prehash-1", "dusk_sendTransaction", SEND);
+    await vi.waitFor(() => expect(retry.replyTo("tx-prehash-1")).toBeTruthy());
+    expect(retry.replyTo("tx-prehash-1").msg.error).toMatchObject({
+      code: DISCONNECTED,
+      data: { reason: "outcome_unknown", requestId: "tx-prehash-1", hash: preHash },
+    });
+
+    // Clean sent:false refusal AFTER onBeforeBroadcast STILL releases the pending receipt so a retry runs cleanly
+    const refFirst = setup({
+      signerImpl: async (_method, _params, _cur, opts) => {
+        await opts.onBeforeBroadcast?.({ hash: "ef".repeat(32) });
+        throw Object.assign(new Error("Insufficient balance"), { data: { sent: false } });
+      },
+    });
+    refFirst.req("tx-prehash-refused", "dusk_sendTransaction", SEND);
+    await vi.waitFor(() => expect(refFirst.replyTo("tx-prehash-refused")).toBeTruthy());
+    expect(refFirst.replyTo("tx-prehash-refused").msg.error.data?.reason).not.toBe("outcome_unknown");
+
+    const refRetry = setup();
+    refRetry.req("tx-prehash-refused", "dusk_sendTransaction", SEND);
+    await vi.waitFor(() => expect(refRetry.replyTo("tx-prehash-refused")).toBeTruthy());
+    expect(refRetry.replyTo("tx-prehash-refused").msg.ok).toBe(true);
   });
 });

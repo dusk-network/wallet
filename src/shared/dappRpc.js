@@ -94,7 +94,7 @@ export function createDappRpc(host) {
   // supplies the engine, the approval window and the platform's side effects;
   // `beforeExecute`/`afterExecute` run inside WALLET_LIFECYCLE_LOCK, right before
   // and after a signature or send, for a host that binds more to it (web/connectResponder.js).
-  return async function handleRpc(origin, request, { pressed, approvalKey = "", resume = false, tabId, beforeExecute, afterExecute, onExecuteError, txMetaExtras } = {}) {
+  return async function handleRpc(origin, request, { pressed, approvalKey = "", resume = false, tabId, beforeExecute, afterExecute, onExecuteError, onBeforeBroadcast, txMetaExtras } = {}) {
   const {
     engineCall,
     ensureEngineConfigured,
@@ -111,6 +111,8 @@ export function createDappRpc(host) {
     handOverRequestLink,
     broadcastChainChangedAll,
     putTxMeta,
+    patchTxMeta,
+    dropUnclearTxMeta,
     handedOverTx,
   } = host;
   // A signature or send, between the host's own last checks and what it keeps of the result.
@@ -987,15 +989,36 @@ export function createDappRpc(host) {
         // What the host binds to the send's record (the web popup's request ID and site).
         ...(txMetaExtras && typeof txMetaExtras === "object" ? txMetaExtras : {}),
       };
+      let preRecordedHash = "";
+      if (typeof patchTxMeta === "function") {
+        engineParams._onBeforePropagate = async ({ hash: preHash, hex, nonce, account, profileIndex: pIdx }) => {
+          const h = String(preHash ?? "");
+          if (!h) throw new Error("Missing transaction hash before broadcast");
+          const signed = hex && account ? signedTxFields({ hex, nonce, account, profileIndex: pIdx }) : {};
+          const persisted = await putTxMeta(
+            h,
+            unclearTxMeta(finalParams, { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx }, { ...callExtras, ...signed }),
+            { epoch: txEpoch }
+          );
+          if (persisted === false) throw new Error("Could not persist transaction before broadcast");
+          preRecordedHash = h;
+          if (typeof onBeforeBroadcast === "function") {
+            await onBeforeBroadcast({ hash: h });
+          }
+        };
+      }
       let result;
       try {
         result = await engineCall("dusk_sendTransaction", engineParams);
       } catch (error) {
+        if (error?.data?.sent === false && preRecordedHash && typeof dropUnclearTxMeta === "function") {
+          await dropUnclearTxMeta(preRecordedHash, { epoch: txEpoch }).catch(() => {});
+        }
         // If broadcast failed ambiguously with a known tx hash, persist an unclear
         // Activity record (with signed bytes & connectRequestId) so the user can see
         // and reconcile it instead of losing track of a possibly-broadcast payment.
         const unclearHash = sentOf(error) === "unknown" ? String(error?.data?.hash ?? "") : "";
-        if (unclearHash) {
+        if (unclearHash && unclearHash !== preRecordedHash) {
           try {
             const signed = typeof handedOverTx === "function" ? signedTxFields(handedOverTx({ hash: unclearHash })) : {};
             await putTxMeta(
@@ -1015,15 +1038,16 @@ export function createDappRpc(host) {
       // and link to the right explorer even if the user switches networks.
       try {
         if (hash) {
-          await putTxMeta(
-            hash,
-            submittedTxMeta(
-              finalParams,
-              { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx, nullifiers: result?.nullifiers },
-              callExtras
-            ),
-            { epoch: txEpoch }
+          const submitted = submittedTxMeta(
+            finalParams,
+            { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx, nullifiers: result?.nullifiers },
+            callExtras
           );
+          if (preRecordedHash && preRecordedHash === hash && typeof patchTxMeta === "function") {
+            await patchTxMeta(hash, submitted, { epoch: txEpoch });
+          } else {
+            await putTxMeta(hash, submitted, { epoch: txEpoch });
+          }
         }
 
         // Best-effort system notification (extension).
