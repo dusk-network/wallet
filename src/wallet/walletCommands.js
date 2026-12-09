@@ -95,8 +95,9 @@ export async function openWalletName(status) {
  *   ensureEngineConfigured: () => Promise<any>,
  *   getEngineStatus: () => Promise<object>,
  *   lock: () => Promise<void>,
- *   beforeSwitch?: () => void,
+ *   beforeSwitch?: () => void | Promise<void>,
  *   afterSwitch?: (change: { oldPerms: object, oldStatus: object }) => Promise<void>,
+ *   withVaultMutation?: (reason: string, fn: (commit: object) => Promise<any>) => Promise<any>,
  *   walletsChanged?: () => void,
  * }} host - the engine, its lock, and what the host does around a switch:
  *   the background cancels sites' pending approvals before, and tells sites
@@ -111,6 +112,8 @@ export function handleWalletCommand(message, host) {
     if (!status?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
     const keys = (Array.isArray(status.wallets) ? status.wallets : []).map((w) => w.key);
     const held = (key) => keys.includes(key);
+    const runVaultMutation = (reason, fn) =>
+      typeof host.withVaultMutation === "function" ? host.withVaultMutation(reason, fn) : fn({});
 
     if (type === "DUSK_UI_SWITCH_WALLET") {
       const walletKey = String(message.walletKey ?? "");
@@ -125,7 +128,7 @@ export function handleWalletCommand(message, host) {
       // A phrase that isn't one is refused before the vault is touched.
       await host.engineCall("engine_walletId", { mnemonic }, { timeoutMs: UNLOCK_TIMEOUT_MS });
       // Under the password the wallets here were unlocked with.
-      const wallet = await addVaultWallet(mnemonic, password, { held: keys });
+      const wallet = await runVaultMutation("add_wallet", (commit) => addVaultWallet(mnemonic, password, { held: keys, ...commit }));
       // The vault holds it: the engine keeps it too, then switches to it, at its first profile.
       let switched;
       try {
@@ -159,7 +162,7 @@ export function handleWalletCommand(message, host) {
       const walletId = String(accounts[0] ?? kept?.[walletKey]?.walletId ?? "");
       // The vault first: the password must open the wallet it removes, and a
       // wrong one changes nothing.
-      await removeVaultWallet(walletKey, String(message.password ?? ""));
+      await runVaultMutation("remove_wallet", (commit) => removeVaultWallet(walletKey, String(message.password ?? ""), commit));
       if (active) {
         const next = status.wallets.find((w) => w.key !== walletKey);
         try {
@@ -190,7 +193,7 @@ export function handleWalletCommand(message, host) {
     // DUSK_UI_CHANGE_PASSWORD: every phrase sealed again under the new one.
     const newPassword = String(message.newPassword ?? "");
     if (newPassword.length < 8) throw rpcError(ERROR_CODES.INVALID_PARAMS, "Use at least 8 characters.");
-    await changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys });
+    await runVaultMutation("password_changed", (commit) => changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys, ...commit }));
     return { ok: true };
   });
 }
@@ -209,7 +212,7 @@ async function switchTo(walletKey, index, host, status) {
     return { accounts: selected?.accounts ?? status.accounts, walletKey, selectedAccountIndex: profile };
   }
   const oldPerms = await getPermissions(String(status.accounts?.[0] ?? "")).catch(() => ({}));
-  host.beforeSwitch?.();
+  await host.beforeSwitch?.();
   const previous = Number(settings?.selectedAccountIndex ?? 0) || 0;
   await setSettings({ selectedAccountIndex: profile });
   let unlocked;

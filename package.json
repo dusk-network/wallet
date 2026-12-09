@@ -48,6 +48,7 @@
     "rusk:logs": "docker compose -f docker-compose.rusk.yml logs -f --tail=200",
     "rusk:wait": "node scripts/wait-rusk.js",
     "e2e": "playwright test",
+    "e2e:web": "playwright test -c playwright.web.config.js",
     "e2e:rusk": "node scripts/e2e-with-rusk.js"
   },
   "dependencies": {

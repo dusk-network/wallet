@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
+import { WEB_PUBLIC_ROUTES, isAllowedWebRoutePath } from "./src/web/routes.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const TAURI_STUB_ID = "\0dusk-web-tauri-stub";
@@ -30,7 +31,7 @@ export const WEB_SECURITY_HEADERS = Object.freeze({
   "Referrer-Policy": "no-referrer",
   "Origin-Agent-Cluster": "?1",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* http://[::1]:* ws://127.0.0.1:* ws://localhost:* ws://[::1]:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';",
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';",
 });
 
 const WEB_BASE_SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
@@ -78,6 +79,17 @@ export function isAllowedWebAsset(relPath) {
   return WEB_PUBLIC_ASSETS.some((entry) => clean === entry || clean.startsWith(`${entry}/`));
 }
 
+/** True when a built or public static asset path under `dist-web/` is permitted in preview. */
+export function isAllowedBuiltWebAsset(relPath) {
+  const clean = String(relPath ?? "");
+  if (!clean || clean.startsWith("/") || clean.includes("\\") || clean.includes("\0") || clean.includes("%") || clean.endsWith(".map")) {
+    return false;
+  }
+  if (clean === "index.js") return true;
+  if (/^(?:chunks|assets)\/[A-Za-z0-9._-]+$/.test(clean)) return true;
+  return isAllowedWebAsset(clean);
+}
+
 /** Stub all `@tauri-apps/*` dynamic imports so web bundles contain zero Tauri code. */
 export function stubTauriPlugin() {
   return {
@@ -117,11 +129,21 @@ function webHtmlAndAssetsPlugin(base) {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.method !== "GET" && req.method !== "HEAD") return next();
-        const urlPath = (req.url || "/").split("?")[0];
-        if (!urlPath.startsWith(base)) return next();
+        const rawUrl = req.url || "/";
+        const qIndex = rawUrl.indexOf("?");
+        const rawPath = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
+        const search = qIndex >= 0 ? rawUrl.slice(qIndex) : "";
+
+        // Exact-allowlist rewrite for bookmarkable standalone web routes (delegates to Vite's HTML pipeline).
+        if (rawPath !== base && rawPath !== `${base}index.html` && isAllowedWebRoutePath(rawPath, base)) {
+          req.url = `${base}index.html${search}`;
+          return next();
+        }
+
+        if (!rawPath.startsWith(base)) return next();
         let rel;
         try {
-          rel = decodeURIComponent(urlPath.slice(base.length));
+          rel = decodeURIComponent(rawPath.slice(base.length));
         } catch {
           return next();
         }
@@ -146,6 +168,51 @@ function webHtmlAndAssetsPlugin(base) {
         fs.createReadStream(filePath).pipe(res);
       });
     },
+    configurePreviewServer(server) {
+      const distRoot = path.resolve(ROOT, "dist-web");
+      const send404 = (req, res) => {
+        res.statusCode = 404;
+        for (const [k, v] of Object.entries(WEB_SECURITY_HEADERS)) {
+          res.setHeader(k, v);
+        }
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end(req.method === "HEAD" ? "" : "Not Found");
+      };
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== "GET" && req.method !== "HEAD") return next();
+        const rawUrl = req.url || "/";
+        const qIndex = rawUrl.indexOf("?");
+        const rawPath = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
+        if (isAllowedWebRoutePath(rawPath, base)) {
+          const indexFile = path.join(distRoot, "index.html");
+          let body;
+          try {
+            body = fs.readFileSync(indexFile);
+          } catch {
+            return send404(req, res);
+          }
+          res.statusCode = 200;
+          for (const [k, v] of Object.entries(WEB_SECURITY_HEADERS)) {
+            res.setHeader(k, v);
+          }
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Content-Length", body.length);
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          res.end(body);
+          return;
+        }
+        // Only serve allowlisted built/public static assets under `base`; explicitly 404
+        // non-canonical route paths such as `/dashboard/send/index.html`, `/dashboard/send//`,
+        // `/%64ashboard`, and extension filenames so Vite's static fallback never serves them.
+        if (rawPath.startsWith(base) && isAllowedBuiltWebAsset(rawPath.slice(base.length))) {
+          return next();
+        }
+        return send404(req, res);
+      });
+    },
     transformIndexHtml(html) {
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
@@ -165,6 +232,17 @@ function webHtmlAndAssetsPlugin(base) {
         const dest = path.join(outDir, rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.cpSync(src, dest, { recursive: true, filter: (p) => !p.endsWith(".map") });
+      }
+      // Emit static per-route index.html copies for allowlisted bookmarkable paths so
+      // any static host serves exact routes with 200 while unknown paths/extension files return 404.
+      const builtIndex = path.join(outDir, "index.html");
+      if (fs.existsSync(builtIndex)) {
+        const html = fs.readFileSync(builtIndex);
+        for (const entry of WEB_PUBLIC_ROUTES) {
+          const routeIndex = path.join(outDir, entry.path, "index.html");
+          fs.mkdirSync(path.dirname(routeIndex), { recursive: true });
+          fs.writeFileSync(routeIndex, html);
+        }
       }
     },
   };

@@ -1,4 +1,5 @@
 import { isAccount } from "@dusk-network/networks/account";
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 import {
   formatDusk,
   formatDuskExact,
@@ -1323,6 +1324,9 @@ export function sendFormView(ov, { state, actions } = {}) {
         // Keep any previously edited gas settings if the user goes back and forth.
         const prevGas = draft?.gas;
 
+        const prevLinkTaken = state.draft?.linkTaken;
+        const prevIntentId = state.draft?.intentId;
+
         state.draft = {
           to: recipient,
           duskName,
@@ -1355,6 +1359,10 @@ export function sendFormView(ov, { state, actions } = {}) {
             ? { replaces: draft.replaces }
             : {}),
         };
+        if (IS_WEB_BUILD) {
+          state.draft.linkTaken = prevLinkTaken;
+          state.draft.intentId = prevIntentId;
+        }
         state.route = "confirm";
         await actions?.render?.();
       } catch (e) {

@@ -18,7 +18,7 @@ export function isShieldedTxMeta(meta) {
  * @param {{ preserveRemoved?: boolean, epoch?: number }} [opts] - `epoch`: the
  *   store's reset count when the work began; after a reset since, nothing is kept
  */
-export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch } = {}) {
+export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch, fence, lock } = {}) {
   const meta = await getTxMeta(hash);
   // Nothing kept to reconcile: forgotten once the chain's history had it (as
   // Activity settles a send, in any window), or cleared by a reset. Where it
@@ -26,7 +26,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch
   // the Sent screen still hears its block and fee (Lena's, third time:
   // "Completed … Network fee Up to 0,0025" for good, Home opened meanwhile).
   if (!meta) return presenceOnly(hash);
-  const patchTxMeta = (h, patch) => patchStored(h, patch, { epoch });
+  const patchTxMeta = (h, patch) => patchStored(h, patch, { epoch, fence, lock });
   const settings = await getSettings();
   const nodeUrl = meta?.nodeUrl ?? settings?.nodeUrl ?? "";
   const origin = meta?.origin ?? "Wallet";
@@ -145,7 +145,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch
       ? (await handedOverState(nodeUrl, { hash, account: meta.account, nonce: meta.nonce, at: meta.submittedAt }).catch(() => null))?.state
       : null;
     if (where === "replaced") {
-      await forgetTxs([hash], { epoch });
+      await forgetTxs([hash], { epoch, fence, lock });
       return { status: "not_sent", origin, nodeUrl };
     }
     await patchTxMeta(hash, { lastCheckedAt: now });
@@ -227,13 +227,15 @@ async function presenceOnly(hash) {
  * says it, and the status event for the page.
  * @param {string} hash
  */
-export async function recheckTx(hash) {
+export async function recheckTx(hash, { fence, lock } = {}) {
   const epoch = await getTxEpoch();
   const meta = await getTxMeta(hash);
   const reconciled = await reconcileTxPresence(hash, {
     preserveRemoved:
       meta?.status === "removed" || meta?.recoveryReason === "removed_unconfirmed",
     epoch,
+    fence,
+    lock,
   });
   return {
     reconciled,

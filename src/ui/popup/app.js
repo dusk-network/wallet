@@ -2,13 +2,15 @@
 import { isPopupView, isFullView } from "./env.js";
 import { emptyAddressBook, state, ONBOARD_ROUTES } from "./state.js";
 import { switchContext } from "./context.js";
-import { refreshOverview, getActiveOrigin } from "./overview.js";
+import { invalidateOverviewReads, refreshOverview, getActiveOrigin } from "./overview.js";
 import { h, setChildren } from "../lib/dom.js";
 import { siteHostNodes } from "../lib/originDisplay.js";
 import { siteName } from "../lib/strings.js";
 import { MOTION } from "../lib/motion.js";
 import { screenShown } from "../lib/clickGuard.js";
 import { installSystemBack } from "../lib/systemBack.js";
+import { installWebHistory } from "../../web/history.js";
+import { WEB_LOCK_NOTICES } from "../../web/session.js";
 import { installKeyboardRoom } from "../lib/keyboard.js";
 import { isPhone } from "../lib/device.js";
 import { createToaster } from "../components/Toast.js";
@@ -19,7 +21,7 @@ import { txStatusToast } from "./txToast.js";
 import { createNetworkMenuController } from "../components/NetworkMenu.js";
 import { createAccountMenuController } from "../components/AccountMenu.js";
 import { createHeaderRenderer } from "./header.js";
-import { send as rawSend } from "../../wallet/bus.js";
+import { send as rawSend, teardownWebPageSync } from "../../wallet/bus.js";
 import { WALLET_MESSAGE_EVENT } from "../../shared/constants.js";
 import { ERROR_CODES } from "../../shared/errors.js";
 import { safeBigInt } from "../../shared/amount.js";
@@ -73,6 +75,9 @@ import {
   tabsCreate,
   tabsGetCurrent,
 } from "../../platform/extensionApi.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+const WEB_BASE = typeof import.meta !== "undefined" && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : "/";
 
 // Keep everything in dark mode for now.
 document.documentElement.classList.add("dark");
@@ -130,8 +135,26 @@ function afterLock(route) {
   return route.startsWith("wallet_add") ? state.onboard?.from || "home" : "options";
 }
 
-function applyLockedOverviewPatch() {
+// Monotonic UI render generation: advanced synchronously on lock/invalidation so
+// stale pre-lock Overview/render replies never repaint an unlocked view.
+let renderGeneration = 0;
+let lastKnownResetEpoch = null;
+
+function dismissBodyOverlays() {
   try {
+    for (const overlay of [...document.querySelectorAll(".qrscan-overlay")]) {
+      const cancel = overlay.querySelector("[data-back]");
+      if (cancel && typeof cancel.click === "function") cancel.click();
+      else overlay.remove();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function applyLockedOverviewPatch({ reason = "", fromOtherTab = false, pageHide = false } = {}) {
+  try {
+    const wasUnlockedBefore = Boolean(state.overview?.isUnlocked);
     // Locked here or elsewhere: whatever began unlocked is for nothing now;
     // but where the lock's own unlock returns to (leave), which is this lock's.
     const returning = state.returnTo?.context === state.context;
@@ -140,17 +163,92 @@ function applyLockedOverviewPatch() {
     acctMenu.close();
     cancelSendPassword();
     stopArrivalChecks();
-    // A wallet being added keeps nothing of its new phrase through a lock.
-    state.route = afterLock(state.route);
-    if (state.onboard?.adding) state.onboard = { mode: null, mnemonic: null, password: "", reveal: false };
-    state.overview = {
-      ...(state.overview ?? {}),
-      isUnlocked: false,
-      accounts: [],
-      addresses: [],
-      balance: null,
-      shieldedBalance: null,
-    };
+    // A wallet being added (or any onboarding/create screen on web pagehide) keeps nothing of its phrase/password.
+    state.route = pageHide && ONBOARD_ROUTES.has(state.route) ? "onboard_welcome" : afterLock(state.route);
+    if (state.onboard?.adding || pageHide) {
+      state.onboard = { mode: null, mnemonic: null, password: "", reveal: false };
+    }
+    if (IS_WEB_BUILD) {
+      renderGeneration += 1;
+      invalidateOverviewReads();
+      netMenu.close();
+      dismissBodyOverlays();
+      if (pageHide) state.addressBook = emptyAddressBook();
+      // Wipe secret fields, kept forms, and unlocked/onboarding DOM immediately before async refresh runs.
+      try {
+        for (const field of app?.querySelectorAll?.(SECRET_FIELDS) ?? []) field.value = "";
+        if (keptForm) {
+          wipeForm(keptForm);
+          keptForm = null;
+        }
+        if ((wasUnlockedBefore || pageHide) && app) {
+          app.innerHTML = "";
+          mounted = null;
+          document.body.dataset.walletReady = "false";
+        }
+      } catch {
+        // ignore
+      }
+      const prev = state.overview;
+      // Scrub all wallet-private fields (txs, wallets, accountNames, waitingSends, walletKey, balances).
+      state.overview = {
+        hasVault: reason === "reset" ? false : prev?.hasVault ?? false,
+        isUnlocked: false,
+        accounts: [],
+        addresses: [],
+        balance: null,
+        shieldedBalance: null,
+        txs: [],
+        wallets: [],
+        accountNames: {},
+        waitingSends: [],
+        walletKey: "",
+        nodeUrl: prev?.nodeUrl,
+        proverUrl: prev?.proverUrl,
+        archiverUrl: prev?.archiverUrl,
+        networkName: prev?.networkName,
+        networkStatus: prev?.networkStatus,
+        hideBalances: prev?.hideBalances,
+        autoLockTimeoutMinutes: prev?.autoLockTimeoutMinutes,
+        vaultRevision: prev?.vaultRevision,
+        resetEpoch: prev?.resetEpoch,
+      };
+      // Redraw #header-actions synchronously from the scrubbed locked overview so the
+      // profile chip never lingers in a pagehide/bfcache snapshot before async render runs.
+      try {
+        renderHeader(headerOf(state.overview));
+      } catch {
+        // ignore if called before header initializes
+      }
+      if (wasUnlockedBefore && fromOtherTab) {
+        if (reason === "reset") {
+          state.draft = null;
+          forgetRequestLink(page);
+          forgetSendDraft();
+          state.lockNotice = "";
+          showToast(WEB_LOCK_NOTICES.reset);
+        } else {
+          if (reason === "restore") {
+            state.draft = null;
+            forgetRequestLink(page);
+            forgetSendDraft();
+          }
+          if (Object.hasOwn(WEB_LOCK_NOTICES, reason)) {
+            state.lockNotice = WEB_LOCK_NOTICES[reason];
+            activeLockedView?.updateNotice?.(state.lockNotice);
+          }
+        }
+      }
+    } else {
+      state.overview = {
+        ...(state.overview ?? {}),
+        isUnlocked: false,
+        accounts: [],
+        addresses: [],
+        balance: null,
+        shieldedBalance: null,
+      };
+    }
     state.needsRefresh = true;
   } catch {
     // ignore
@@ -158,8 +256,8 @@ function applyLockedOverviewPatch() {
 }
 
 let lockRefreshTimer = null;
-function scheduleLockedRefresh() {
-  applyLockedOverviewPatch();
+function scheduleLockedRefresh(opts) {
+  applyLockedOverviewPatch(opts);
   if (lockRefreshTimer) clearTimeout(lockRefreshTimer);
   lockRefreshTimer = setTimeout(() => {
     lockRefreshTimer = null;
@@ -462,8 +560,11 @@ function setApp(children) {
   // filled in goes with it, not the next Send's. Not one that opened the app
   // before it had a wallet, which waits through the setup's screens.
   if (!onLinksScreens()) {
-    forgetRequestLink(page);
-    if (state.draft?.filledIn && !(state.draft.linkSetup && ONBOARD_ROUTES.has(state.route))) state.draft = null;
+    const waitingThroughSetup = Boolean(IS_WEB_BUILD && state.draft?.linkSetup && ONBOARD_ROUTES.has(state.route));
+    if (!waitingThroughSetup) {
+      forgetRequestLink(page);
+      if (state.draft?.filledIn && !(state.draft.linkSetup && ONBOARD_ROUTES.has(state.route))) state.draft = null;
+    }
   }
   systemBack.sync();
 }
@@ -823,7 +924,7 @@ function installTxStatusListener() {
 
         if (msg?.type === "DUSK_UI_LOCK_STATE") {
           if (msg.isUnlocked === false) {
-            scheduleLockedRefresh();
+            scheduleLockedRefresh({ reason: String(msg.reason ?? ""), fromOtherTab: Boolean(msg.fromOtherTab) });
             return;
           }
 
@@ -848,6 +949,26 @@ function installTxStatusListener() {
         // is read again, and a menu showing the old one goes.
         if (msg?.type === "DUSK_UI_WALLETS_CHANGED") {
           acctMenu.close();
+          if (IS_WEB_BUILD && msg.fromOtherTab) {
+            const incomingEpoch = Number.isInteger(msg.resetEpoch) ? msg.resetEpoch : null;
+            const resetAdvanced = incomingEpoch !== null && lastKnownResetEpoch !== null && incomingEpoch > lastKnownResetEpoch;
+            if (incomingEpoch !== null) lastKnownResetEpoch = incomingEpoch;
+            if (msg.hasVault === false || resetAdvanced) {
+              const hadVault = state.overview?.hasVault === true;
+              state.draft = null;
+              forgetRequestLink(page);
+              forgetSendDraft();
+              if (msg.hasVault === false) {
+                state.lockNotice = "";
+                if (hadVault) showToast(WEB_LOCK_NOTICES.reset);
+              }
+            }
+            // Drop cached Restore form so it re-captures the latest vaultRevision.
+            if (activeLockedScreen === "restore") {
+              activeLockedView = null;
+              activeLockedScreen = "";
+            }
+          }
           state.needsRefresh = true;
           render({ forceRefresh: true }).catch(() => {});
           return;
@@ -856,6 +977,10 @@ function installTxStatusListener() {
         // The node's chain ID, read after the popup drew: its network's names,
         // explorer and bridge, from a fresh overview.
         if (msg?.type === "DUSK_UI_NETWORK_CHANGED") {
+          if (IS_WEB_BUILD && msg.fromOtherTab) {
+            state.hideBalances = null;
+            switchContext(state);
+          }
           state.needsRefresh = true;
           render({ forceRefresh: true }).catch(() => {});
           return;
@@ -1387,8 +1512,15 @@ function reopenSend(ov) {
     sendReopened = true;
     const values = takeOpenSend(ov);
     const request = isTauriRuntime() ? null : takeOpenRequest(ov);
-    if (values && state.route === "home") Object.assign(state, { route: "send", draft: asKept(values) });
-    else if (request && state.route === "home") Object.assign(state, { route: "receive", receive: { ...request, requestOpen: true, context: state.context } });
+    const canRestoreSend =
+      values &&
+      (state.route === "home" ||
+        (IS_WEB_BUILD &&
+          state.route === "send" &&
+          (!state.draft?.filledIn || !state.draft?.intentId || values.intentId === state.draft.intentId)));
+    const canRestoreRequest = request && (state.route === "home" || (IS_WEB_BUILD && state.route === "receive"));
+    if (canRestoreSend) Object.assign(state, { route: "send", draft: asKept(values) });
+    else if (canRestoreRequest) Object.assign(state, { route: "receive", receive: { ...request, requestOpen: true, context: state.context } });
     else if (values && !values.filledIn) keepSendDraft(values, ov, { pastPage: true });
     return;
   }
@@ -1411,13 +1543,37 @@ try {
     // In the app on a phone, a notice's tap first: what it opened is drawn
     // before the screen left is drawn again.
     if (isTauriRuntime() && isPhone()) openNoticed().catch(() => {}).finally(comeBack);
-    else comeBack();
+    else if (IS_WEB_BUILD) {
+      // Reconcile cross-tab ownership and idle expiry BEFORE rendering or restarting watchers.
+      send({ type: "DUSK_UI_WEB_RECONCILE" })
+        .catch(() => null)
+        .finally(comeBack);
+    } else comeBack();
   });
   window.addEventListener("pageshow", (event) => {
-    if (event?.persisted) resumeWatching();
+    if (!event?.persisted) return;
+    if (IS_WEB_BUILD) {
+      send({ type: "DUSK_UI_WEB_RECONCILE" })
+        .then((res) => {
+          if (res?.isUnlocked) resumeWatching();
+          else render({ forceRefresh: true }).catch(() => {});
+        })
+        .catch(() => {});
+      return;
+    }
+    resumeWatching();
   });
   // A tab reloading, seen or not, keeps its open Send and request form for after.
-  window.addEventListener("pagehide", keepSendOpen);
+  // On standalone web, save the eligible draft FIRST (while overview is still unlocked),
+  // trigger synchronous in-memory key clearing (zero localStorage lease writes), and
+  // scrub private DOM/state before bfcache captures the page.
+  window.addEventListener("pagehide", (event) => {
+    keepSendOpen(event);
+    if (IS_WEB_BUILD) {
+      teardownWebPageSync();
+      applyLockedOverviewPatch({ pageHide: true });
+    }
+  });
 } catch {
   // ignore
 }
@@ -1561,16 +1717,65 @@ function backStep() {
 // history (systemBack.js).
 const appBack = isTauriRuntime() && isPhone();
 if (appBack) listenForBack(() => (backStep() ?? moveAppToBack)());
+const screenKeyNow = () =>
+  [
+    state.route,
+    state.route === "stake" ? state.staking?.screen ?? "" : state.route === "contacts" ? state.addressBook?.view ?? "" : "",
+    app?.querySelector(".subnav-title")?.textContent ?? "",
+    overlays().length,
+    netMenu?.isOpen,
+    acctMenu?.isOpen,
+  ].join("|");
+const screenAsksNow = () => !overlays().length && !netMenu.isOpen && !acctMenu.isOpen && Boolean(app?.querySelector(".subnav-back[data-back-asks]"));
 const systemBack = appBack
   ? { sync() {}, stepIn() {} }
-  : installSystemBack({
-      // Which screen, by its route and its title, and how many dialogs and menus are open.
-      screenKey: () =>
-        [state.route, app?.querySelector(".subnav-title")?.textContent ?? "", overlays().length, netMenu?.isOpen, acctMenu?.isOpen].join("|"),
-      backStep,
-      // Import with words typed: its Back asks first.
-      asks: () => !overlays().length && !netMenu.isOpen && !acctMenu.isOpen && Boolean(app?.querySelector(".subnav-back[data-back-asks]")),
-    });
+  : IS_WEB_BUILD
+    ? installWebHistory({
+        base: WEB_BASE,
+        getScreen: () => ({
+          route: String(state.route || "home"),
+          hasVault: Boolean(state.overview?.hasVault),
+          isUnlocked: Boolean(state.overview?.isUnlocked),
+          context: state.context,
+          waitingLink: Boolean(state.draft?.filledIn === "link"),
+          txDetailFrom: state.txDetailFrom,
+          sentDoneRoute: state.sent?.doneRoute ?? null,
+          contactsMode: state.addressBook?.mode ?? null,
+          subScreen: Boolean(
+            (state.route === "stake" && state.staking?.screen && state.staking.screen !== "overview") ||
+            (state.route === "contacts" && state.addressBook?.view && state.addressBook.view !== "list")
+          ),
+          overlayCount: overlays().length,
+          menuOpen: Boolean(netMenu?.isOpen || acctMenu?.isOpen),
+          screenKey: screenKeyNow(),
+        }),
+        backStep,
+        asks: screenAsksNow,
+        onNavigate: (route) => {
+          netMenu.close();
+          acctMenu.close();
+          state.route = route;
+          if (route === "stake" && state.staking) state.staking.screen = "overview";
+          if (route === "contacts" && state.addressBook) {
+            state.addressBook.mode = "manage";
+            state.addressBook.view = "list";
+          }
+          if (route === "activity") state.activityFilter = "all";
+          if (route !== "home") state.highlightTx = null;
+          state.needsRefresh = true;
+          render({ cached: true })
+            .then(() => render({ forceRefresh: true }))
+            .catch(() => {});
+        },
+        win: page,
+      })
+    : installSystemBack({
+        // Which screen, by its route and its title, and how many dialogs and menus are open.
+        screenKey: screenKeyNow,
+        backStep,
+        // Import with words typed: its Back asks first.
+        asks: screenAsksNow,
+      });
 
 // --- Header actions -------------------------------------------------------
 async function onRefresh() {
@@ -1655,10 +1860,13 @@ function keepContactsToTheirWallet(ov) {
 
 // --- Main render ----------------------------------------------------------
 export async function render({ forceRefresh = false, cached = false } = {}) {
+  const myGen = renderGeneration;
   // `cached`: drawn from the overview read already, asking for none.
   const overviewRefreshed = cached ? false : await refreshOverview(send, { force: forceRefresh });
+  if (myGen !== renderGeneration) return;
   // Deposits to DuskEVM seen there before, for Activity's rows: the wallet's own.
   await loadArrivals(state.overview?.isUnlocked ? state.overview?.accounts?.[0] : "");
+  if (myGen !== renderGeneration) return;
   if (overviewRefreshed && state.staking) {
     state.staking.loaded = false;
     state.staking.error = null;
@@ -1668,13 +1876,19 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
     state.sozu.error = null;
   }
   const ov = state.overview;
+  if (IS_WEB_BUILD && Number.isInteger(ov?.resetEpoch)) {
+    lastKnownResetEpoch = ov.resetEpoch;
+  }
   if (overviewRefreshed) {
     await maybeAutoWatchDashboardStDusk(ov);
+    if (myGen !== renderGeneration) return;
   }
+  if (ov?.isUnlocked) state.lockNotice = "";
   keepContactsToTheirWallet(ov);
   returnAfterUnlock(ov);
   // What the page before this one kept as it went, read before Send can open on it.
   if (!sendReopened) await loadKeptSend();
+  if (myGen !== renderGeneration) return;
   reopenSend(ov);
   try {
     document.body.dataset.walletReady = ov?.hasVault && ov?.isUnlocked ? "true" : "false";
@@ -1784,6 +1998,7 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
         : screen === "restore"
         ? restoreWalletView({ state, actions })
         : lockedView({ state, actions });
+    if (screen === "unlock") children?.updateNotice?.(state.lockNotice || "");
     setApp(children);
     activeLockedView = children;
     activeLockedScreen = screen;
@@ -1840,6 +2055,8 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
   // After Confirm: the transaction's steps. Without one (a new popup), home.
   if (state.route === "sent") {
     if (state.sent) {
+      // Payment is submitted: consume any web payment-link intent immediately so a reload on Sent cannot resurrect it.
+      if (IS_WEB_BUILD) forgetRequestLink(page);
       followSent();
       // A stake or an unstake with Sozu, completed: what it got or gave back, once its pool's event is read.
       const sozu = state.sent.sozu && state.sent.hash ? sozuFactOfSent(ov, state, state.sent, { render, refresh: () => refreshActivitySoon({ state, render }, 0) }) : undefined;
@@ -2077,7 +2294,7 @@ export function mountPopup() {
     // Sends left on their way while the wallet was closed are looked up now.
     .then(() => resumeWatching())
     // A tab the popup opened to make its Activity export makes it now.
-    .then(() => (isPopupView ? null : saveHandedExport({ state, render, showToast }).catch((e) => showToast(e?.message ?? String(e), 3000))))
+    .then(() => (isPopupView || IS_WEB_BUILD ? null : saveHandedExport({ state, render, showToast }).catch((e) => showToast(e?.message ?? String(e), 3000))))
     .catch((e) => {
       setApp([showError(e)]);
     });

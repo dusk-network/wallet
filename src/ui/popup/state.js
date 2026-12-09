@@ -1,5 +1,21 @@
 import { isOptionsPage } from "./env.js";
 import { requestDraftOf } from "../lib/requestLink.js";
+import { routeFromPathname } from "../../web/routes.js";
+import { initWebPaymentLink } from "../../web/paymentLink.js";
+import { readWebResetEpoch } from "../../web/session.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+const WEB_BASE = typeof import.meta !== "undefined" && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : "/";
+
+const initialWebDraft = IS_WEB_BUILD
+  ? (() => {
+      try {
+        return initWebPaymentLink({ win: globalThis.window, base: WEB_BASE, resetEpoch: readWebResetEpoch() });
+      } catch {
+        return null;
+      }
+    })()
+  : null;
 
 export const ONBOARD_ROUTES = new Set([
   "onboard_welcome",
@@ -46,6 +62,14 @@ export const state = {
   // | asset_add_token | asset_add_nft | asset_token | asset_token_confirm | asset_nft
   // | receive | activity | tx | options | contacts | onboarding_*...
   route: (() => {
+    if (IS_WEB_BUILD) {
+      if (initialWebDraft) return "send";
+      try {
+        return routeFromPathname(location.pathname, WEB_BASE);
+      } catch {
+        return "home";
+      }
+    }
     if (isOptionsPage) return "options";
     try {
       const r = new URLSearchParams(location.search).get("route");
@@ -77,6 +101,7 @@ export const state = {
   })(),
   // Optional dashboard transaction highlight (e.g. opened from notifications)
   highlightTx: (() => {
+    if (IS_WEB_BUILD) return null;
     try {
       return new URLSearchParams(location.search).get("tx") || null;
     } catch {
@@ -85,6 +110,7 @@ export const state = {
   })(),
   // Selected tx hash for the Tx details view
   txDetailHash: (() => {
+    if (IS_WEB_BUILD) return null;
     try {
       return new URLSearchParams(location.search).get("hash") || null;
     } catch {
@@ -93,6 +119,7 @@ export const state = {
   })(),
   // The page a transaction's details were opened from, as an expanded popup passes it on.
   txDetailFrom: (() => {
+    if (IS_WEB_BUILD) return null;
     try {
       const from = new URLSearchParams(location.search).get("from");
       return ["activity", "contacts", "home"].includes(from) ? from : null;
@@ -101,11 +128,14 @@ export const state = {
     }
   })(),
   overview: null,
+  // Inline status notice displayed on lockedView after a cross-tab lock/invalidation (web target).
+  lockNotice: "",
   // Hide balances as chosen in this popup, once chosen: an overview read
   // before the choice was saved doesn't undo it.
   hideBalances: null,
   // Send, filled in by a request link the page was opened with, or nothing yet.
   draft: (() => {
+    if (IS_WEB_BUILD) return initialWebDraft;
     try {
       return requestDraftOf(location.search);
     } catch {

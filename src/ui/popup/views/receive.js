@@ -24,6 +24,8 @@ import { lookupPrimaryName, lookupShieldedName } from "../../../shared/duskNames
 import { safeText } from "../../../shared/safeText.js";
 import { numbersText, safeTextEl } from "../../components/SafeText.js";
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 function isTauriMobileLike() {
   try {
     const runtime = document?.body?.dataset?.runtime;
@@ -200,8 +202,16 @@ export function receiveView(ov, { state, actions } = {}) {
     if (!wantRequest) return;
     const asked = askedNow();
     if (paidAtOf(state, asked) !== null) return;
-    rememberRequest(String(ov?.accounts?.[0] ?? ""), asked)
+    const saveRequest =
+      IS_WEB_BUILD && actions?.send
+        ? actions.send({ type: "DUSK_UI_REMEMBER_REQUEST", request: asked, walletId: String(ov?.accounts?.[0] ?? "") }).then((res) => {
+            if (res?.error) throw new Error(res.error.message ?? "Couldn't save request");
+            return res?.result;
+          })
+        : rememberRequest(String(ov?.accounts?.[0] ?? ""), asked);
+    saveRequest
       .then((list) => {
+        if (!Array.isArray(list)) return;
         requestKept(state, list);
         drawRequests();
       })

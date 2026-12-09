@@ -43,6 +43,7 @@
 // and its pages.
 
 import { storage, STORAGE_KEYS } from "./storage.js";
+import { withStorageLock } from "./storageLock.js";
 import { SEND_CANCELLED_TEXT, unreachable, unreachableBeforeSent } from "./sendOutcome.js";
 
 export { SEND_CANCELLED_TEXT };
@@ -224,40 +225,66 @@ const active = (sendId) => firstTries.has(sendId) || queue.some((item) => item.s
 
 // Writes one after another: each reads what the one before wrote.
 let writes = Promise.resolve();
+let defaultWaitingFence = null;
+let defaultWaitingLock = null;
+
+/**
+ * Register a runtime-wide fail-closed write guard for WAITING_SENDS (used on
+ * standalone web so independent mutations acquire WALLET_LIFECYCLE_LOCK BEFORE
+ * joining the local `writes` queue and verify active tab ownership).
+ * Callers already holding WALLET_LIFECYCLE_LOCK pass `lock: false` explicitly.
+ * @param {{ fence?: (() => boolean) | null, lock?: ((fn: () => Promise<any>) => Promise<any>) | null }} [guard]
+ */
+export function setWaitingWriteGuard({ fence = null, lock = null } = {}) {
+  defaultWaitingFence = typeof fence === "function" ? fence : null;
+  defaultWaitingLock = typeof lock === "function" ? lock : null;
+}
 
 async function readKept() {
   const kept = (await storage.get(STORAGE_KEYS.WAITING_SENDS))?.[STORAGE_KEYS.WAITING_SENDS];
   return kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
 }
 
-function changeKept(change) {
-  const next = writes.then(async () => {
-    const kept = await readKept();
-    const answer = change(kept);
-    await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
-    return answer;
+function changeKept(change, { lock, fence, useDefaultFence = true } = {}) {
+  const effectiveLock = lock === false ? null : typeof lock === "function" ? lock : defaultWaitingLock;
+  const run = (fn) => (effectiveLock ? effectiveLock(fn) : fn());
+  const allowed = () => {
+    if (useDefaultFence && defaultWaitingFence && !defaultWaitingFence()) return false;
+    if (fence && !fence()) return false;
+    return true;
+  };
+  // Acquire any outer lifecycle lock BEFORE joining the local `writes` queue so
+  // callers holding WALLET_LIFECYCLE_LOCK (e.g. Reset/Restore -> clearWaitingSends)
+  // can never deadlock waiting on a queued writer that is waiting for that same lock.
+  return run(() => {
+    const next = writes.then(() =>
+      withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+        if (!allowed()) return false;
+        const kept = await readKept();
+        if (!allowed()) return false;
+        const answer = change(kept);
+        await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
+        return answer;
+      })
+    );
+    writes = next.catch(() => {});
+    return next;
   });
-  writes = next.catch(() => {});
-  return next;
 }
 
-const keep = (record) =>
-  changeKept((kept) => {
-    kept[record.sendId] = record;
-  });
-
-const forget = (sendId) =>
+const forget = (sendId, opts) =>
   changeKept((kept) => {
     delete kept[sendId];
-  });
+    return true;
+  }, opts);
 
 // Forgotten, and the payment it took the place of (`prior`, sent again from
 // Home's Send it now) back in its place: it never went out either.
-const forgetFor = (sendId, prior) =>
+const forgetFor = (sendId, prior, opts) =>
   changeKept((kept) => {
     delete kept[sendId];
     if (prior?.sendId && !kept[prior.sendId]) kept[prior.sendId] = prior;
-  });
+  }, opts);
 
 /** What a payment sent again in another's place says where it isn't that payment, from where it was made. */
 export const NOT_IN_PLACE_TEXT = "The wallet, profile or network changed. Check the send again.";
@@ -275,21 +302,24 @@ const samePayment = (kept, again) => SAME_PAYMENT.every((key) => (key === "accou
 // Another payment, or one from another wallet, profile or network, is refused,
 // and the one Home said wasn't sent stays as it was.
 const replacingNow = (sendId) => queue.some((item) => item.sendId === sendId && item.state === "replacing");
-const keepInPlace = (record, replaces) =>
-  changeKept((kept) => {
+async function keepInPlace(record, replaces, opts) {
+  const res = await changeKept((kept) => {
     const prior = replaces && replaces !== record.sendId && kept[replaces] && !kept[replaces].hash && (!active(replaces) || replacingNow(replaces)) ? kept[replaces] : null;
     if (prior && !samePayment(prior, record)) throw new Error(NOT_IN_PLACE_TEXT);
     if (prior) delete kept[replaces];
     kept[record.sendId] = record;
-    return prior;
-  });
+    return { prior };
+  }, opts);
+  if (res === false) throw new Error("Wallet locked");
+  return res.prior;
+}
 
 // Gone out after it waited: kept, with its transaction's ID, as went, for
 // Home to say Sent till its block is in and the balance read since
 // (forgetWent), so it never drops out of both Home and Activity as it goes
 // (Lena's: no card, no payment and the old balance for 20 s). One with no ID
 // kept is forgotten.
-const keepWent = (sendId) =>
+const keepWent = (sendId, opts) =>
   changeKept((kept) => {
     const record = kept[sendId];
     if (!record?.hash) {
@@ -299,7 +329,7 @@ const keepWent = (sendId) =>
     const { ended: _ended, error: _error, stopped: _stopped, held: _held, ...went } = record;
     kept[sendId] = { ...went, went: Date.now() };
     wentAfter.set(sendId, ++steps);
-  });
+  }, opts);
 
 // Reads of the wallet's sends begun, and payments kept as went, in order, in
 // this life of the queue: a read knows nothing of a payment that went out
@@ -315,13 +345,14 @@ const wentAfter = new Map();
 export const sendsReadBegins = () => ++steps;
 
 // Kept as not sent: whatever was being handed over for it never went.
-const endKept = (sendId, ended, error = "") =>
+const endKept = (sendId, ended, error = "", opts) =>
   changeKept((kept) => {
-    if (!kept[sendId]) return;
+    if (!kept[sendId]) return false;
     // (`usedSince`: kept by an earlier version.)
     const { hash: _hash, nonce: _nonce, stopped: _stopped, usedSince: _usedSince, ...record } = kept[sendId];
     kept[sendId] = { ...record, ended, ...(error ? { error } : {}) };
-  });
+    return true;
+  }, opts);
 
 // ----------------------------------------------------------------------------
 // The queue
@@ -430,25 +461,25 @@ async function sentWhileHeld(item, host, now) {
 // payment Home said wasn't sent gives that payment its place back; one sent
 // in the place of a held one (`replacing`) that never went out, called off or
 // turned down, gives it back held; one that went, that one goes.
-function settle(item, how, error) {
+function settle(item, how, error, opts) {
   item.state = "settled";
   const at = queue.indexOf(item);
   if (at >= 0) queue.splice(at, 1);
   const held = item.replacing;
   if (how === "cancelled" || (how === "failed" && held?.state === "replacing")) {
-    return forgetFor(item.sendId, item.prior)
+    return forgetFor(item.sendId, item.prior, opts)
       .then(() => heldAgain(held, item.host))
       .catch(() => {});
   }
   if (how === "out") {
     replacedBy(held);
-    return keepWent(item.sendId).catch(() => {});
+    return keepWent(item.sendId, opts).catch(() => {});
   }
   if (how === "followed") {
     replacedBy(held);
-    return forget(item.sendId).catch(() => {});
+    return forget(item.sendId, opts).catch(() => {});
   }
-  return endKept(item.sendId, how, how === "failed" ? String(error?.message ?? error ?? "") : "").catch(() => {});
+  return endKept(item.sendId, how, how === "failed" ? String(error?.message ?? error ?? "") : "", opts).catch(() => {});
 }
 
 // A payment held for Send it too that another was sent in the place of, from
@@ -491,13 +522,13 @@ async function keptRecord(sendId) {
 // Out of the queue, handed over or maybe, its record kept with its
 // transaction's ID: it's looked up on the node, or followed by that ID, the
 // next time the wallet asks (followHandedOver), and isn't said not sent.
-async function keepHandedOver(item, hash, stopped) {
+async function keepHandedOver(item, hash, stopped, opts) {
   item.state = "settled";
   const at = queue.indexOf(item);
   if (at >= 0) queue.splice(at, 1);
   await changeKept((kept) => {
     if (kept[item.sendId]) kept[item.sendId] = { ...kept[item.sendId], hash, ...(stopped ? { stopped } : {}) };
-  }).catch(() => {});
+  }, opts).catch(() => {});
 }
 
 // An error that says its payment may have gone out, with its ID.
@@ -557,9 +588,9 @@ function pause() {
 // One handed over without a clear answer, which a wallet stopping meanwhile
 // left: kept with its ID for the node to be asked once it's open again, never
 // said not sent, and whoever waits on it told it may have gone.
-async function leaveHandedOver(item, failure) {
+async function leaveHandedOver(item, failure, opts) {
   const hash = await handedOverHash(item.sendId, failure);
-  await keepHandedOver(item, hash, item.stopping);
+  await keepHandedOver(item, hash, item.stopping, opts);
   item.reject(maybeSent(failure ?? new Error(STOPPED_TEXT[item.stopping] ?? "The wallet stopped before the network answered."), hash));
 }
 
@@ -595,7 +626,13 @@ async function settleUnclear(item, host) {
       item.state = "unclear";
       return false;
     }
-    settle(item, "out");
+    if (item.state === "settled") return true;
+    if (result?.txPersisted === false) {
+      replacedBy(item.replacing);
+      await keepHandedOver(item, String(result?.result?.hash || hash || ""));
+    } else {
+      settle(item, "out");
+    }
     item.resolve(result);
     return true;
   }
@@ -620,7 +657,12 @@ async function settleUnclear(item, host) {
   }
   if (item.state === "settled") return true;
   if (!failure) {
-    settle(item, "out");
+    if (result?.txPersisted === false) {
+      replacedBy(item.replacing);
+      await keepHandedOver(item, String(result?.result?.hash || item.handedOverHash || item.record?.hash || ""));
+    } else {
+      settle(item, "out");
+    }
     item.resolve(result);
     return true;
   }
@@ -692,7 +734,12 @@ async function follow(host, { now = false } = {}) {
         // Called off, or ended by a lock, while it was tried: said already.
         if (item.state === "settled") continue;
         if (!failure) {
-          settle(item, "out");
+          if (result?.txPersisted === false) {
+            replacedBy(item.replacing);
+            await keepHandedOver(item, String(result?.result?.hash || item.handedOverHash || item.record?.hash || ""));
+          } else {
+            settle(item, "out");
+          }
           item.resolve(result);
           continue;
         }
@@ -724,7 +771,7 @@ async function follow(host, { now = false } = {}) {
             break;
           }
           // Its record goes once it's followed by its ID, never before.
-          const followed = !hash || (typeof host.follow === "function" && (await host.follow({ record: item.record, hash, unclear: true }).then(() => true, () => false)));
+          const followed = !hash || (typeof host.follow === "function" && (await host.follow({ record: item.record, hash, unclear: true }).then((ok) => ok !== false, () => false)));
           if (followed) await settle(item, "followed");
           else await keepHandedOver(item, hash);
           item.reject(maybeSent(failure, hash));
@@ -753,7 +800,7 @@ async function follow(host, { now = false } = {}) {
  * @param {{ sendId: string, record: Omit<WaitingRecord, "sendId" | "at">, attempt: (opts?: { waited?: boolean, resend?: boolean, found?: { hash: string, nonce: string } }) => Promise<T>, host: WaitingHost, replaces?: string }} send
  * @returns {Promise<T>}
  */
-export async function sendWhenReachable({ sendId, record, attempt, host, replaces = "" }) {
+export async function sendWhenReachable({ sendId, record, attempt, host, replaces = "", fence } = {}) {
   const kept = { ...record, sendId, at: Date.now() };
   // Send it too, from its Review: sent in the place of the one held for it.
   // That one stays held, out of reach, till this one goes out, and goes then,
@@ -766,22 +813,34 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
   // on finds it, and says what came of it. Not kept, it isn't sent.
   let prior;
   try {
-    prior = await keepInPlace(kept, String(replaces ?? ""));
+    prior = await keepInPlace(kept, String(replaces ?? ""), fence ? { fence } : undefined);
   } catch (error) {
     heldAgain(held, host);
     throw notSent(error);
   }
   let unclear = false;
+  let unclearHash = "";
   if (!queue.some((item) => item !== held)) {
     const first = { cancelled: false, handedOver: false, record: kept, replacing: held };
     firstTries.set(sendId, first);
     host.changed?.();
     try {
       const result = await attempt({ waited: false });
-      await forget(sendId).catch(() => {});
+      // Retain WAITING_SENDS if promoting to TXS failed/was skipped so recovery & nonce seeding keep the hash/nonce.
+      if (result?.txPersisted !== false) {
+        await forget(sendId).catch(() => {});
+      }
       replacedBy(held);
       return result;
     } catch (error) {
+      // Revoked tab teardown: do not mutate shared WAITING_SENDS or enter local retry queue.
+      // The new owner tab reconciles handed-over records (with hash) and treats un-handed ones as ended.
+      if (first.revoked) {
+        if (error?.data?.sent === "unknown" || first.handedOver) {
+          throw maybeSent(error, String(first.handedOverHash || error?.data?.hash || ""));
+        }
+        throw sendCancelled(NOT_SENT_TEXT[first.revokedWhy] ?? NOT_SENT_TEXT.locked);
+      }
       // Called off as it was tried: nothing went out, and it never waits after.
       if (first.cancelled && error?.data?.sent !== "unknown") {
         await forgetFor(sendId, prior).catch(() => {});
@@ -790,15 +849,18 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
       }
       // Handed over with no clear answer: a public one is looked up on the
       // node once it answers; a shielded one is followed by its ID (the
-      // host keeps it so), and its record goes. What it was sent in the
-      // place of goes: it may have gone out.
+      // host keeps it so), and its record goes only after TXS persistence succeeds.
       if (error?.data?.sent === "unknown") {
         replacedBy(held);
-        if (!checkedOnNode(kept) || !(await handedOverHash(sendId, error))) {
-          await forget(sendId).catch(() => {});
+        const h = await handedOverHash(sendId, error);
+        if (!checkedOnNode(kept) || !h) {
+          if (error?.data?.txPersisted !== false) {
+            await forget(sendId).catch(() => {});
+          }
           throw error;
         }
         unclear = true;
+        unclearHash = h;
       } else if (!unreachableBeforeSent(error)) {
         // Turned down: Send said why, and one sent again from Home is said
         // not sent there again, as it was, as is one held.
@@ -812,7 +874,7 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
     }
   }
   return new Promise((resolve, reject) => {
-    queue.push({ sendId, record: kept, attempt, resolve, reject, state: unclear ? "unclear" : "waiting", handedOver: unclear, prior: unclear ? null : prior, ...(held && !unclear ? { replacing: held, host } : {}) });
+    queue.push({ sendId, record: kept, attempt, resolve, reject, state: unclear ? "unclear" : "waiting", handedOver: unclear, ...(unclearHash ? { handedOverHash: unclearHash } : {}), prior: unclear ? null : prior, ...(held && !unclear ? { replacing: held, host } : {}) });
     tellWaits(host, sendId, true, unclear);
     wake();
     follow(host).catch(() => {});
@@ -899,7 +961,8 @@ export async function sendHeld(sendId, host) {
  * @param {WaitingHost} host
  * @param {{ engineGone?: boolean }} [opts] - the engine's gone: nothing's asked of it
  */
-export async function stopWaitingSends(why, host, { engineGone = false } = {}) {
+export async function stopWaitingSends(why, host, { engineGone = false, lock } = {}) {
+  const writeOpts = lock === false ? { lock: false } : undefined;
   const items = queue.filter((item) => item.state !== "settled");
   await Promise.all(
     items.map(async (item) => {
@@ -916,13 +979,41 @@ export async function stopWaitingSends(why, host, { engineGone = false } = {}) {
       if (item.state === "settled") return;
       if (item.state === "unclear") {
         item.stopping = why;
-        await leaveHandedOver(item);
+        await leaveHandedOver(item, undefined, writeOpts);
         return;
       }
-      settle(item, why);
+      await settle(item, why, undefined, writeOpts);
       item.reject(sendCancelled(NOT_SENT_TEXT[why]));
     })
   );
+  wake();
+}
+
+/**
+ * In-memory-only teardown for a tab whose cross-tab ownership lease was revoked:
+ * stops local first attempts and queued retries without mutating shared WAITING_SENDS
+ * storage (the new owner tab settles abandoned records under the lifecycle lock).
+ * Items already handed to the node (or unclear) reject with `sent: "unknown"` (never `sent: false`).
+ */
+export function dropLocalWaitingQueue(why = "locked") {
+  for (const first of firstTries.values()) {
+    first.revoked = true;
+    first.revokedWhy = why;
+    if (!first.handedOver) first.cancelled = true;
+  }
+  const items = queue.splice(0, queue.length);
+  for (const item of items) {
+    if (item.state === "settled") continue;
+    const wasUnclear = item.state === "unclear";
+    item.state = "settled";
+    item.stopping = why;
+    const hash = String(item.handedOverHash || item.record?.hash || "");
+    if (item.handedOver || wasUnclear || hash) {
+      item.reject(maybeSent(new Error(STOPPED_TEXT[why] ?? STOPPED_TEXT.locked), hash));
+    } else {
+      item.reject(sendCancelled(NOT_SENT_TEXT[why] ?? NOT_SENT_TEXT.locked));
+    }
+  }
   wake();
 }
 
@@ -946,7 +1037,7 @@ export function waitingForNetwork() {
     memo: String(record?.memo ?? ""),
   });
   return [
-    ...[...firstTries].filter(([, first]) => !first.handedOver && !first.cancelled).map(([sendId, first]) => of(sendId, first.record)),
+    ...[...firstTries].filter(([, first]) => !first.handedOver && !first.cancelled && !first.revoked).map(([sendId, first]) => of(sendId, first.record)),
     ...queue.filter((item) => (item.state === "waiting" || item.state === "sending") && !item.handedOver).map((item) => of(item.sendId, item.record)),
   ];
 }
@@ -1037,7 +1128,7 @@ export async function forgetWent({ walletId, nodeUrl }, txs, { balanceRead = tru
  * @param {WaitingHost} host
  * @returns {Promise<boolean>} whether it's kept
  */
-export async function noteHandingOver(sendId, sent, host) {
+export async function noteHandingOver(sendId, sent, host, { lock } = {}) {
   const id = String(sendId ?? "");
   const { hash, nonce } = sent && typeof sent === "object" ? sent : { hash: sent };
   const txHash = String(hash ?? "");
@@ -1047,16 +1138,22 @@ export async function noteHandingOver(sendId, sent, host) {
     if (!all[id]) return false;
     all[id] = { ...all[id], hash: txHash, ...(txNonce ? { nonce: txNonce } : {}) };
     return true;
-  });
+  }, lock === false ? { lock: false } : undefined);
   if (!kept) return false;
   const first = firstTries.get(id);
   const item = queue.find((each) => each.sendId === id && each.state !== "settled");
-  if (first) first.handedOver = true;
+  if (first) {
+    first.handedOver = true;
+    first.handedOverHash = txHash;
+  }
   // Handed over: what it took the place of never comes back.
-  if (item) Object.assign(item, { handedOver: true, prior: null });
+  if (item) Object.assign(item, { handedOver: true, handedOverHash: txHash, prior: null });
   replacedBy(first?.replacing ?? item?.replacing);
   if (first || item) tellWaits(host, id, false, true);
-  else await followHandedOver(host);
+  // Fire-and-forget: never await followHandedOver inside the handover hook because
+  // callers (e.g. attempt under WALLET_LIFECYCLE_LOCK) may hold a lock that an in-flight
+  // followHandedOver is waiting to acquire.
+  else followHandedOver(host).catch(() => {});
   return true;
 }
 
@@ -1080,34 +1177,42 @@ let lookedUpAt = -Infinity;
  * @param {WaitingHost} host
  * @param {{ every?: number }} [opts] - not again within this many milliseconds of the last
  */
-export async function followHandedOver(host, { every = 0 } = {}) {
+export async function followHandedOver(host, { every = 0, txEpoch } = {}) {
   if (lookingUp) return lookingUp;
   if (every > 0 && Date.now() - lookedUpAt < every) return;
   lookedUpAt = Date.now();
   lookingUp = (async () => {
     await writes;
+    const epoch = txEpoch !== undefined ? txEpoch : await host.txEpoch?.().catch(() => undefined);
+    const session = typeof host.session === "function" ? host.session() : null;
+    const canCommit = () => (typeof host.canRecover === "function" ? host.canRecover(session) : true);
+    const commitOpts = { ...(host.withWriteLock ? { lock: host.withWriteLock } : {}), fence: canCommit };
     const kept = await readKept().catch(() => ({}));
     for (const record of Object.values(kept)) {
       if (!record?.hash || record.went || active(record.sendId)) continue;
       try {
+        if (!canCommit()) break;
         // Still being handed over: neither said not sent nor followed, till it's done.
         if (typeof host.underWay === "function" && (await Promise.resolve().then(() => host.underWay(record.sendId)).catch(() => false))) continue;
         if (!checkedOnNode(record) || !record.account || !record.nonce || typeof host.check !== "function") {
-          await host.follow({ record, hash: record.hash, unclear: true });
-          await forget(record.sendId);
+          const followed = await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch, ...(session !== null ? { session } : {}) });
+          if (followed === false) break;
+          if ((await forget(record.sendId, commitOpts)) === false) break;
           continue;
         }
         const { state } = (await host.check(record).catch(() => null)) ?? { state: "unknown" };
         if (active(record.sendId)) continue;
+        if (!canCommit()) break;
         if (state === "in") {
-          await host.follow({ record, hash: record.hash });
-          await forget(record.sendId);
+          const followed = await host.follow({ record, hash: record.hash, txEpoch: epoch, ...(session !== null ? { session } : {}) });
+          if (followed === false) break;
+          if ((await forget(record.sendId, commitOpts)) === false) break;
         } else if (state === "absent") {
           await host.release?.(record.sendId).catch(() => {});
-          await endKept(record.sendId, record.stopped ?? "closed");
+          if ((await endKept(record.sendId, record.stopped ?? "closed", "", commitOpts)) === false) break;
         } else if (state === "replaced") {
           await host.release?.(record.sendId).catch(() => {});
-          await endKept(record.sendId, "failed", REPLACED_TEXT);
+          if ((await endKept(record.sendId, "failed", REPLACED_TEXT, commitOpts)) === false) break;
         } else {
           continue;
         }
@@ -1128,14 +1233,14 @@ export async function followHandedOver(host, { every = 0 } = {}) {
  * off; nor one handed over that may have gone, which the node is asked of.
  * @param {string} sendId
  */
-export async function dropUnsent(sendId) {
+export async function dropUnsent(sendId, opts) {
   const id = String(sendId ?? "");
   if (!id || active(id)) return false;
   return changeKept((kept) => {
     if (kept[id]?.hash) return false;
     delete kept[id];
     return true;
-  });
+  }, opts);
 }
 
 /**
@@ -1148,11 +1253,16 @@ export async function forgetWalletUnsent(walletId) {
     for (const [sendId, record] of Object.entries(kept)) {
       if (record?.walletId === walletId && !active(sendId)) delete kept[sendId];
     }
-  });
+  }, { lock: false, useDefaultFence: false });
 }
 
 /** Forgets every payment kept, as the wallet is reset. */
 export async function clearWaitingSends() {
-  await writes;
-  await storage.remove(STORAGE_KEYS.WAITING_SENDS);
+  const next = writes.then(() =>
+    withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+      await storage.remove(STORAGE_KEYS.WAITING_SENDS);
+    })
+  );
+  writes = next.catch(() => {});
+  return next;
 }

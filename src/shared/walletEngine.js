@@ -33,6 +33,8 @@ import {
   countNotes,
   ensureShieldedMeta,
   getNotesMap,
+  getShieldedEpoch,
+  getWalletShieldedEpoch,
   getSpentNotesMap,
   getSpendableNotesMap,
   getUnspentNullifiers,
@@ -44,6 +46,7 @@ import {
   metaCursor,
   putNotesMap,
   putShieldedMeta,
+  StaleShieldedEpochError,
 } from "./shieldedStore.js";
 import { contactsNamespace, deriveContactsKey, openContacts, sealContacts } from "./contactsCrypto.js";
 import { serializeStakeInfo } from "./transport.js";
@@ -72,6 +75,10 @@ const moonlightNonces = new Map();
 // which waitingSends.js follows), by their nonce's key: their nonce stays
 // taken only while the node may have them (settleUncertainNonce).
 const uncertainNonces = new Map();
+// Highest Moonlight nonce pinned for this unlocked session (confirmed accepted
+// by or observed on the node, or held by a hashless record that cannot be
+// queried), by nonce key: never downgraded back to uncertain by a reseed.
+const pinnedNonces = new Map();
 // Those same transactions as they were signed, by their ID, for the wallet to
 // keep with their record (handedOverTx): one the node turns out never to have
 // had is sent again as it is from there (rebroadcastTx). Gone with a lock; the
@@ -124,11 +131,13 @@ const heldWalletIds = new Map();
 // the end, after the node URL.
 function forgetNonces(walletId) {
   if (!walletId) return;
-  for (const key of [...moonlightNonces.keys()]) {
-    if (key.split("|").at(-2) === walletId) moonlightNonces.delete(key);
+  for (const map of [moonlightNonces, uncertainNonces, pinnedNonces]) {
+    for (const key of [...map.keys()]) {
+      if (key.split("|").at(-2) === walletId) map.delete(key);
+    }
   }
-  for (const key of [...uncertainNonces.keys()]) {
-    if (key.split("|").at(-2) === walletId) uncertainNonces.delete(key);
+  for (const [id, kept] of [...unclearSends.entries()]) {
+    if (kept.walletId === walletId) unclearSends.delete(id);
   }
 }
 
@@ -661,19 +670,121 @@ function withPhoenixSpendMutex(profileIndex, fn) {
   return withProfileLock(phoenixSpendLocks, profileIndex, fn);
 }
 
-// The nonce of a transaction handed over without a clear answer that nothing
-// else looks after, looked up on its node before the next transaction of the
-// profile is made: in the node's chain or mempool, it stays taken; never there
-// and the account's nonce not up to it, it's free again, where nothing was
-// made after it; its nonce used, the node's nonce says what's next. Where the
-// node can't be asked, it stays taken.
+function highestHeldNonce(key) {
+  let max = pinnedNonces.get(key) ?? null;
+  for (const kept of unclearSends.values()) {
+    if (kept.nonceKey === key && (max == null || kept.nonce > max)) max = kept.nonce;
+  }
+  const bucket = uncertainNonces.get(key);
+  if (bucket) {
+    for (const n of bucket.keys()) {
+      if (max == null || n > max) max = n;
+    }
+  }
+  return max;
+}
+
+function syncMoonlightNonce(key) {
+  const next = highestHeldNonce(key);
+  if (next == null) moonlightNonces.delete(key);
+  else moonlightNonces.set(key, next);
+}
+
+function recordUncertainNonce(key, { nonce, hash, nodeUrl }) {
+  if (!hash) return;
+  const pinned = pinnedNonces.get(key);
+  if (pinned != null && nonce <= pinned) return;
+  let bucket = uncertainNonces.get(key);
+  if (!bucket) {
+    bucket = new Map();
+    uncertainNonces.set(key, bucket);
+  }
+  let entry = bucket.get(nonce);
+  if (!entry) {
+    entry = { nonce, hashes: new Map() };
+    bucket.set(nonce, entry);
+  }
+  if (!entry.hashes.has(hash)) {
+    entry.hashes.set(hash, nodeUrl);
+  }
+  // Fold in any active sendId unclear handoff at the same nonce so settlement
+  // checks its hash too and can never release the nonce while it is live.
+  for (const kept of unclearSends.values()) {
+    if (kept.nonceKey === key && kept.nonce === nonce && kept.hash && !entry.hashes.has(kept.hash)) {
+      entry.hashes.set(kept.hash, kept.nodeUrl || nodeUrl);
+    }
+  }
+}
+
+function pinNonceUpTo(key, nonce) {
+  const prevPinned = pinnedNonces.get(key);
+  if (prevPinned == null || nonce > prevPinned) {
+    pinnedNonces.set(key, nonce);
+  }
+  const bucket = uncertainNonces.get(key);
+  if (!bucket) return;
+  for (const n of [...bucket.keys()]) {
+    if (n <= nonce) bucket.delete(n);
+  }
+  if (!bucket.size) uncertainNonces.delete(key);
+}
+
+// The nonce of a transaction handed over without a clear answer (or seeded from
+// persisted storage across a tab restart/handoff), looked up on its node before
+// the next transaction of the profile is made: if ANY candidate hash at that
+// nonce is in the node's chain or mempool, it stays taken; only when ALL
+// candidate hashes at that nonce are proven absent in one uninterrupted pass
+// and the account's nonce is not up to it, it's freed and we recompute the
+// high-water mark from remaining live nonces (pinned, unclearSends, and lower
+// uncertain entries); where the node can't be asked, entry.hashes stays intact.
 async function settleUncertainNonce(key, account) {
-  const uncertain = uncertainNonces.get(key);
-  if (!uncertain) return;
-  const { state: where } = await handedOverState(uncertain.nodeUrl, { hash: uncertain.hash, account, nonce: uncertain.nonce.toString() }, { prove: false }).catch(() => ({ state: "unknown" }));
-  if (where === "unknown" || uncertainNonces.get(key) !== uncertain) return;
-  uncertainNonces.delete(key);
-  if (where === "absent" && moonlightNonces.get(key) === uncertain.nonce) moonlightNonces.set(key, uncertain.nonce - 1n);
+  const absentHashes = new Set();
+  for (;;) {
+    const bucket = uncertainNonces.get(key);
+    if (!bucket || !bucket.size) return;
+    const current = moonlightNonces.get(key);
+    if (current == null) {
+      uncertainNonces.delete(key);
+      return;
+    }
+    const entry = bucket.get(current);
+    if (!entry || !entry.hashes.size) {
+      if (entry) bucket.delete(current);
+      if (!bucket.size) uncertainNonces.delete(key);
+      syncMoonlightNonce(key);
+      return;
+    }
+    const pending = [...entry.hashes.entries()].filter(([h]) => !absentHashes.has(h));
+    for (const [hash, nodeUrl] of pending) {
+      const { state: where } = await handedOverState(
+        nodeUrl,
+        { hash, account, nonce: entry.nonce.toString() },
+        { prove: false }
+      ).catch(() => ({ state: "unknown" }));
+      const liveBucket = uncertainNonces.get(key);
+      const liveEntry = liveBucket?.get(current);
+      if (!liveBucket || liveEntry !== entry) return;
+      if (where === "unknown") return;
+      if (where !== "absent") {
+        pinNonceUpTo(key, current);
+        syncMoonlightNonce(key);
+        return;
+      }
+      absentHashes.add(hash);
+    }
+    const liveBucket = uncertainNonces.get(key);
+    const liveEntry = liveBucket?.get(current);
+    if (!liveBucket || liveEntry !== entry) return;
+    if ([...liveEntry.hashes.keys()].some((h) => !absentHashes.has(h))) continue;
+    liveBucket.delete(current);
+    if (!liveBucket.size) uncertainNonces.delete(key);
+    for (const [sendId, kept] of [...unclearSends.entries()]) {
+      if (kept.nonceKey === key && kept.nonce === entry.nonce && kept.hash && absentHashes.has(kept.hash)) {
+        unclearSends.delete(sendId);
+      }
+    }
+    syncMoonlightNonce(key);
+  }
 }
 
 async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "") {
@@ -694,38 +805,161 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
     // next transaction comes after it, never with its nonce. One nothing else
     // looks after is looked up on the node before then (settleUncertainNonce).
     if (error?.data?.sent === "unknown") {
-      moonlightNonces.set(key, nonce > (moonlightNonces.get(key) ?? 0n) ? nonce : moonlightNonces.get(key));
       if (!sendId && error.data.hash) {
-        uncertainNonces.set(key, { nonce, hash: String(error.data.hash), nodeUrl: String(engineConfig.nodeUrl ?? "") });
+        recordUncertainNonce(key, {
+          nonce,
+          hash: String(error.data.hash),
+          nodeUrl: String(engineConfig.nodeUrl ?? ""),
+        });
         keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0 });
+      } else if (!sendId || !unclearSends.has(sendId)) {
+        pinNonceUpTo(key, nonce);
       }
+      syncMoonlightNonce(key);
     }
     throw error;
   }
   // ponytail: session-local nonce memory; add a durable submission journal for restart recovery.
-  moonlightNonces.set(key, BigInt(result?.nonce ?? nonce));
+  const confirmed = BigInt(result?.nonce ?? nonce);
+  pinNonceUpTo(key, confirmed);
+  syncMoonlightNonce(key);
   return result;
 }
 
+// Optional synchronous host fences checked before broadcasting a transaction,
+// writing shielded sync state, or persisting confirmed Phoenix nullifier
+// reservations (used on web to coordinate tab lease ownership and reset epochs).
+let prePropagateFence = null;
+let shieldedWriteFence = null;
+let pendingNullifierFence = null;
+
+/**
+ * Register a synchronous fence evaluated right before `network.transactions.preverify`
+ * and `network.transactions.propagate`. Returning false rejects the transaction before it leaves the wallet.
+ * @param {(() => boolean) | null} fn
+ */
+export function setPrePropagateFence(fn) {
+  prePropagateFence = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * Register a synchronous fence evaluated before shielded IndexedDB sync writes.
+ * Returning false aborts the sync without mutating shared IndexedDB state.
+ * @param {(() => boolean) | null} fn
+ */
+export function setShieldedWriteFence(fn) {
+  shieldedWriteFence = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * Register an optional factory invoked when a Phoenix send begins; its returned
+ * synchronous predicate gates persisting confirmed pending nullifiers after
+ * `network.execute(tx)` succeeds (alongside the durable IndexedDB reset epoch).
+ * Used on web so confirmed reservations survive non-destructive local key
+ * revocation (`pagehide` / cross-tab takeover) while still aborting on reset,
+ * wallet removal, or cleared storage.
+ * @param {(() => () => boolean) | null} fn
+ */
+export function setPendingNullifierFence(fn) {
+  pendingNullifierFence = typeof fn === "function" ? fn : null;
+}
+
+// Check-then-write ownership fence evaluated before each shielded IDB chunk/meta
+// write (not inside the IDB transaction; cross-tab resets are separately fenced
+// atomically inside the transaction via expectedEpoch). A newly revoked tab can
+// at most land one already-computed chunk from the same vault epoch before aborting.
+function assertShieldedWriteAllowed() {
+  if (!state.unlocked || (shieldedWriteFence && !shieldedWriteFence())) {
+    throw new StaleShieldedEpochError();
+  }
+}
+
+/**
+ * Synchronously abort any in-flight shielded note synchronization without locking the engine.
+ */
+export function abortShieldedSync() {
+  invalidateShieldedSync();
+}
+
+/**
+ * Seed in-memory Moonlight nonce high-water marks from unresolved public tx records
+ * (e.g. after a cross-tab ownership handoff so a new tab never reuses a pending nonce).
+ * Skips settled and confirmed-unsent records; registers every unresolved seeded record
+ * (submitted, mempool, pending, unknown, etc.) in `uncertainNonces` so `settleUncertainNonce`
+ * verifies it against the node before the next send and frees evicted nonces without gaps.
+ * @param {Array<{ hash?: string, nodeUrl?: string, walletId?: string, profileIndex?: number, privacy?: string, status?: string, nonce?: string | number }>} records
+ */
+export function seedMoonlightNonces(records) {
+  if (!Array.isArray(records)) return;
+  const touchedKeys = new Set();
+  for (const tx of records) {
+    if (!tx || tx.privacy === "shielded") continue;
+    const status = String(tx.status ?? "").toLowerCase();
+    if (
+      status === "executed" ||
+      status === "failed" ||
+      status === "removed" ||
+      status === "not_sent" ||
+      status === "unsent"
+    ) {
+      continue;
+    }
+    const rawNonce = tx.nonce != null ? String(tx.nonce) : "";
+    if (!/^\d+$/.test(rawNonce)) continue;
+    const nodeUrl = String(tx.nodeUrl || "").trim();
+    const netKey = nodeUrl.replace(/\/+$/, "");
+    const wid = String(tx.walletId || "").trim();
+    if (!netKey || !wid) continue;
+    const key = `${netKey}|${wid}|${Number(tx.profileIndex) || 0}`;
+    const n = BigInt(rawNonce);
+    touchedKeys.add(key);
+    if (tx.hash) {
+      recordUncertainNonce(key, { nonce: n, hash: String(tx.hash), nodeUrl });
+    } else {
+      pinNonceUpTo(key, n);
+    }
+  }
+  for (const key of touchedKeys) {
+    syncMoonlightNonce(key);
+  }
+}
+
 // The wallet a send began under, taken before it runs: what it keeps is kept
-// for that wallet only, and only while it is still the one unlocked.
+// for that wallet only, fenced by the durable shielded reset epoch and either
+// the host-provided pending-nullifier fence (web) or the active unlock session.
 function walletSession() {
-  return { generation: unlockGeneration, walletId: getWalletId(), netKey: getNetworkKey() };
+  const walletId = getWalletId();
+  return {
+    generation: unlockGeneration,
+    walletId,
+    netKey: getNetworkKey(),
+    shieldedEpochsPromise: Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]).catch(() => null),
+    pendingFence: pendingNullifierFence ? pendingNullifierFence() : null,
+  };
 }
 
 async function persistPendingNullifiersForTx(result, profileIndex, session) {
   if (!Array.isArray(result?.nullifiers) || !result.nullifiers.length) return 0;
   if (!session?.walletId) return 0;
-  // No lock, reset or other wallet since the send began.
-  const current = () => state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId;
-  if (!current()) return 0;
+  const epochs = await session.shieldedEpochsPromise;
+  if (!Array.isArray(epochs)) return 0;
+  const [expectedEpoch, expectedWalletEpoch] = epochs;
+  if (!Number.isInteger(expectedEpoch) || !Number.isInteger(expectedWalletEpoch)) return 0;
+  // Default (extension/Tauri): require same unlocked session + durable IDB epochs.
+  // Host-provided pendingFence (web): preserve confirmed reservations across
+  // non-destructive key revocation (pagehide / cross-tab takeover) while fencing
+  // destructive reset, wallet removal, and storage clear via pendingFence + durable epochs.
+  const fence =
+    session.pendingFence ??
+    (() => state.unlocked && unlockGeneration === session.generation && getWalletId() === session.walletId);
+  if (!fence()) return 0;
   return await putPendingNullifiers(
     session.netKey,
     session.walletId,
     Number(profileIndex) || 0,
     result.nullifiers,
     result.hash,
-    { fence: current }
+    { fence, expectedEpoch, expectedWalletEpoch }
   );
 }
 
@@ -849,6 +1083,7 @@ export function lock() {
   clearWalletState();
   moonlightNonces.clear();
   uncertainNonces.clear();
+  pinnedNonces.clear();
   handedOverTxs.clear();
   unclearSends.clear();
   heldWalletIds.clear();
@@ -1527,9 +1762,20 @@ function sayRefusalsPlainly(network) {
         throw isRefusal(error?.message ?? error) ? markSent(said, { sent: false }) : said;
       });
     txs[step] = (...args) => {
+      if (step === "preverify") {
+        // Pre-verify ownership/lock fence: never leak signed tx bytes from a revoked/hidden tab.
+        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
+          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
+        }
+        return asked(...args);
+      }
       if (step !== "propagate" || !args[0] || typeof args[0] !== "object") return asked(...args);
       const bytes = args[0];
       const handTo = () => {
+        // Final pre-propagation ownership/lock fence (covers all txs, with or without sendId).
+        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
+          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
+        }
         // A send called off is refused here, before it reaches the node; one
         // not called off can't be from here on.
         if (!handOver(bytes)) return Promise.reject(markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true }));
@@ -1801,14 +2047,11 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   // nonce of its own, and made the next one at its nonce).
   const key = `${getNetworkKey()}|${wallet}|${Number(profileIndex) || 0}`;
   const its = BigInt(String(nonce));
-  const taken = () => {
-    const previous = moonlightNonces.get(key);
-    if (previous == null || previous < its) moonlightNonces.set(key, its);
-  };
   const { state: where } = await handedOverState(on, { hash: id, account, nonce, at });
   stillHere();
   if (where === "in") {
-    taken();
+    pinNonceUpTo(key, its);
+    syncMoonlightNonce(key);
     return { hash: id, nonce: String(nonce) };
   }
   if (where === "replaced") {
@@ -1832,13 +2075,13 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
     // Handed over with no clear answer, it may be in the node's mempool: its
     // nonce taken, and looked up on the node before the next transaction of
     // the profile is made, as a send's is (settleUncertainNonce).
-    taken();
-    uncertainNonces.set(key, { nonce: its, hash: id, nodeUrl: on });
+    recordUncertainNonce(key, { nonce: its, hash: id, nodeUrl: on });
+    syncMoonlightNonce(key);
     throw markSent(error, { sent: "unknown", hash: id });
   }
   // The node has it now: its nonce is taken, whatever was uncertain of it.
-  taken();
-  if (uncertainNonces.get(key)?.hash === id) uncertainNonces.delete(key);
+  pinNonceUpTo(key, its);
+  syncMoonlightNonce(key);
   handedOverTxs.delete(id);
   return { hash: id, nonce: String(nonce) };
 }
@@ -1846,7 +2089,16 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
 function keepUnclear(sendId, built, nonceKey) {
   unclearSends.delete(sendId);
   unclearSends.set(sendId, { buffer: built.buffer, hash: String(built.hash ?? ""), nonce: BigInt(built.nonce), nonceKey, walletId: getWalletId(), nodeUrl: String(engineConfig.nodeUrl ?? "") });
-  while (unclearSends.size > UNCLEAR_SENDS_KEPT) unclearSends.delete(unclearSends.keys().next().value);
+  while (unclearSends.size > UNCLEAR_SENDS_KEPT) {
+    const oldestKey = unclearSends.keys().next().value;
+    const evicted = unclearSends.get(oldestKey);
+    unclearSends.delete(oldestKey);
+    if (evicted?.hash) {
+      recordUncertainNonce(evicted.nonceKey, { nonce: evicted.nonce, hash: evicted.hash, nodeUrl: evicted.nodeUrl });
+    } else if (evicted) {
+      pinNonceUpTo(evicted.nonceKey, evicted.nonce);
+    }
+  }
 }
 
 /**
@@ -1883,8 +2135,8 @@ export async function resendSend({ sendId } = {}) {
     throw markSent(error, error?.data?.sent === false ? { sent: false } : { sent: "unknown", hash: kept.hash });
   }
   unclearSends.delete(id);
-  const previous = moonlightNonces.get(kept.nonceKey);
-  if (previous == null || previous < kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce);
+  pinNonceUpTo(kept.nonceKey, kept.nonce);
+  syncMoonlightNonce(kept.nonceKey);
   return { hash: kept.hash, nonce: kept.nonce };
 }
 
@@ -1901,7 +2153,16 @@ export function forgetHandedOver({ sendId } = {}) {
   const kept = unclearSends.get(id);
   if (!kept) return { forgotten: false };
   unclearSends.delete(id);
-  if (moonlightNonces.get(kept.nonceKey) === kept.nonce) moonlightNonces.set(kept.nonceKey, kept.nonce - 1n);
+  const bucket = uncertainNonces.get(kept.nonceKey);
+  const entry = bucket?.get(kept.nonce);
+  if (entry && kept.hash) {
+    entry.hashes.delete(kept.hash);
+    if (!entry.hashes.size) {
+      bucket.delete(kept.nonce);
+      if (!bucket.size) uncertainNonces.delete(kept.nonceKey);
+    }
+  }
+  syncMoonlightNonce(kept.nonceKey);
   return { forgotten: true };
 }
 
@@ -2784,13 +3045,14 @@ function normalizeNullifierList(list) {
  * - spent reconciliation checks which cached nullifiers are now spent on chain
  *   (and can also "unspend" on reorg).
  */
-async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, signal }) {
+async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, signal, expectedEpoch, expectedWalletEpoch }) {
   const idx = Number(profileIndex) || 0;
   const unspent = await getUnspentNullifiers(netKey, walletId, idx);
   signal.throwIfAborted();
   if (unspent.length) {
     const spent = normalizeNullifierList(await syncer.spent(unspent));
-    await markNullifiersSpent(netKey, walletId, idx, spent, signal);
+    assertShieldedWriteAllowed();
+    await markNullifiersSpent(netKey, walletId, idx, spent, signal, expectedEpoch, expectedWalletEpoch);
   }
 
   const spentCached = await getSpentNullifiers(netKey, walletId, idx);
@@ -2800,7 +3062,8 @@ async function reconcileSpentNotes(syncer, { netKey, walletId, profileIndex, sig
     signal.throwIfAborted();
     const stillSet = new Set(stillSpent.map((u8) => bytesToHex(u8)));
     const toRestore = spentCached.filter((n) => !stillSet.has(bytesToHex(n)));
-    await unspendNullifiers(netKey, walletId, idx, toRestore, signal);
+    assertShieldedWriteAllowed();
+    await unspendNullifiers(netKey, walletId, idx, toRestore, signal, expectedEpoch, expectedWalletEpoch);
   }
 }
 
@@ -2814,17 +3077,25 @@ async function ensureShieldedMetaForIndex(profileIndex) {
   const netKey = getNetworkKey();
   const walletId = getWalletId();
   if (!walletId) throw new Error("No walletId (wallet locked?)");
+  if (shieldedWriteFence && !shieldedWriteFence()) throw new Error("Wallet locked");
   const profile = getCurrentProfile();
-  const isCurrent = () => state.unlocked && getWalletId() === walletId && getNetworkKey() === netKey && getLoadedProfiles()[getSelectedProfileIndex()] === profile;
+  const isCurrent = () =>
+    state.unlocked &&
+    (!shieldedWriteFence || shieldedWriteFence()) &&
+    getWalletId() === walletId &&
+    getNetworkKey() === netKey &&
+    getLoadedProfiles()[getSelectedProfileIndex()] === profile;
   const idx = resolveProfileIndex(profileIndex);
   let meta;
   try {
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
+    if (!isCurrent()) throw new Error("Wallet locked");
     meta = await ensureShieldedMeta(netKey, walletId, idx, {
       checkpointBookmark: 0n,
       checkpointBlock: 0n,
       cursorBookmark: 0n,
       cursorBlock: 0n,
-    });
+    }, storeEpoch, walletEpoch);
   } catch (err) {
     // Surface current meta failures without republishing an invalidated session.
     if (!isCurrent() || epoch !== state.shielded.epoch) throw err;
@@ -2860,7 +3131,7 @@ async function ensureShieldedMetaForCurrent() {
 }
 
 export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
-  if (!state.unlocked) throw new Error("Wallet locked");
+  if (!state.unlocked || (shieldedWriteFence && !shieldedWriteFence())) throw new Error("Wallet locked");
   invalidateShieldedSync();
   const controller = new AbortController();
   state.shielded.controller = controller;
@@ -2871,6 +3142,7 @@ export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
   const idx = resolveProfileIndex(profileIndex);
   state.shielded.starting = true;
   try {
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
     const network = await ensureNetwork();
     signal.throwIfAborted();
     const block = toBigIntLike(await network.blockHeight);
@@ -2882,14 +3154,16 @@ export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
       throw new Error("Chain changed while creating checkpoint; retry");
     }
     signal.throwIfAborted();
+    assertShieldedWriteAllowed();
 
     // Only newly created wallets deliberately skip historical notes.
-    await clearNotes(netKey, walletId, idx, { signal, resetMeta: true });
+    await clearNotes(netKey, walletId, idx, { signal, resetMeta: true, expectedEpoch: storeEpoch, expectedWalletEpoch: walletEpoch });
+    assertShieldedWriteAllowed();
     await putShieldedMeta(netKey, walletId, idx, {
       checkpointBookmark: bookmark.toString(), checkpointBlock: block.toString(),
       cursorBookmark: bookmark.toString(), cursorBlock: block.toString(),
       anchorBlock: block.toString(), anchorHash,
-    }, signal);
+    }, signal, storeEpoch, walletEpoch);
     signal.throwIfAborted();
     if (idx === getSelectedProfileIndex()) {
       setShieldedStatus({ state: "idle", progress: 0, notes: 0, cursorBookmark: bookmark.toString(), cursorBlock: block.toString(), lastError: "" });
@@ -2901,7 +3175,7 @@ export async function setShieldedCheckpointNow({ profileIndex = 0 } = {}) {
 }
 
 export async function startShieldedSync({ force = false } = {}) {
-  if (!state.unlocked) throw new Error("Wallet locked");
+  if (!state.unlocked || (shieldedWriteFence && !shieldedWriteFence())) throw new Error("Wallet locked");
 
   // Prevent races where both the popup and the full view trigger an overview
   // refresh at the same time. Without this, both calls can pass the "not
@@ -2926,6 +3200,7 @@ export async function startShieldedSync({ force = false } = {}) {
   const profile = getCurrentProfile();
   state.shielded.starting = true;
   try {
+    const [storeEpoch, walletEpoch] = await Promise.all([getShieldedEpoch(), getWalletShieldedEpoch(walletId)]);
     const network = await ensureNetwork();
     signal.throwIfAborted();
     const meta = await getShieldedMeta(netKey, walletId, idx);
@@ -2938,7 +3213,16 @@ export async function startShieldedSync({ force = false } = {}) {
     signal.throwIfAborted();
     if (targetBookmark === null || targetBookmark < 0n) throw new Error("Cannot read note-tree size");
 
-    const resetCache = () => clearNotes(netKey, walletId, idx, { signal, resetMeta: true, preservePending: true });
+    const resetCache = () => {
+      assertShieldedWriteAllowed();
+      return clearNotes(netKey, walletId, idx, {
+        signal,
+        resetMeta: true,
+        preservePending: true,
+        expectedEpoch: storeEpoch,
+        expectedWalletEpoch: walletEpoch,
+      });
+    };
     const assertAnchor = async () => {
       const hash = await readBlockHash(network, tipHeight);
       signal.throwIfAborted();
@@ -2972,11 +3256,27 @@ export async function startShieldedSync({ force = false } = {}) {
 
     // Avoid a syncing flash when discovery is caught up, but still verify spends.
     if (!force && cursor.bookmark === targetBookmark) {
-      await reconcileSpentNotes(createAddressSyncer(network), { netKey, walletId, profileIndex: idx, signal });
+      await reconcileSpentNotes(createAddressSyncer(network), {
+        netKey,
+        walletId,
+        profileIndex: idx,
+        signal,
+        expectedEpoch: storeEpoch,
+        expectedWalletEpoch: walletEpoch,
+      });
       await assertAnchor();
       const n = await countNotes(netKey, walletId, idx);
       signal.throwIfAborted();
-      await putShieldedMeta(netKey, walletId, idx, { ...anchor, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString() }, signal);
+      assertShieldedWriteAllowed();
+      await putShieldedMeta(
+        netKey,
+        walletId,
+        idx,
+        { ...anchor, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString() },
+        signal,
+        storeEpoch,
+        walletEpoch
+      );
       signal.throwIfAborted();
       setShieldedStatus({ state: "done", progress: 1, notes: n, cursorBookmark: cursor.bookmark.toString(), cursorBlock: cursor.block.toString(), lastError: "" });
       broadcastShieldedStatus("up_to_date");
@@ -3067,11 +3367,12 @@ export async function startShieldedSync({ force = false } = {}) {
           // ponytail: one header RPC per chunk; batch verified commits if latency dominates.
           await assertAnchor();
           if (!(owned?.[0] instanceof Map)) throw new Error("Invalid shielded notes");
+          assertShieldedWriteAllowed();
           await putNotesMap(netKey, walletId, idx, owned[0], signal, {
             ...anchor,
             cursorBookmark: b.toString(),
             cursorBlock: h.toString(),
-          });
+          }, storeEpoch, walletEpoch);
           signal.throwIfAborted();
           lastBookmark = b;
 
@@ -3127,9 +3428,16 @@ export async function startShieldedSync({ force = false } = {}) {
         if (isStale()) return;
 
         if (lastBookmark < targetBookmark) throw new Error("Node did not provide notes through the scan target");
-        if (tap) keepNoteHeights(tap, targetBookmark, tapEpoch).catch(() => {});
+        if (tap && (!shieldedWriteFence || shieldedWriteFence())) keepNoteHeights(tap, targetBookmark, tapEpoch).catch(() => {});
         // After discovery, reconcile spent/unspent state.
-        await reconcileSpentNotes(syncer, { netKey, walletId, profileIndex: idx, signal });
+        await reconcileSpentNotes(syncer, {
+          netKey,
+          walletId,
+          profileIndex: idx,
+          signal,
+          expectedEpoch: storeEpoch,
+          expectedWalletEpoch: walletEpoch,
+        });
         await assertAnchor();
 
         if (isStale()) return;
@@ -3145,7 +3453,7 @@ export async function startShieldedSync({ force = false } = {}) {
         });
         broadcastShieldedStatus("done");
       } catch (e) {
-        if (epoch !== state.shielded.epoch) return;
+        if (epoch !== state.shielded.epoch || e instanceof StaleShieldedEpochError) return;
         setShieldedStatus({
           state: "error",
           lastError: e?.message ? String(e.message) : String(e),

@@ -72,7 +72,7 @@ async function getDerivedKey(pwd, salt, iterations = DEFAULT_PBKDF2_ITERATIONS) 
     },
     await getKeyMaterial(pwd),
     { name: "AES-GCM", length: 256 },
-    true,
+    false,
     ["encrypt", "decrypt"]
   );
 }

@@ -19,6 +19,8 @@ import { switchContext } from "../context.js";
 import { fingerprintPassword, fingerprintStatus, showKeyboard, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { focusOnOpen } from "../../lib/focusOnOpen.js";
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 // A wrong password, or one that has to wait, is said under the password.
 const passwordRefusal = (message) => /^Incorrect password$|^Too many attempts/.test(String(message ?? ""));
 
@@ -132,6 +134,13 @@ export const resetKeptText = () => (platform.capabilities.dapp ? "contacts, name
  * recovery phrase gets the funds back.
  */
 export function resetWalletView(ov, { state, actions } = {}) {
+  // On standalone web, bind the reset confirmation to the vault revision observed when
+  // the form opened so a stale tab cannot erase a replacement vault restored in another tab.
+  let resetVaultRevision = "";
+  if (IS_WEB_BUILD) {
+    const rev = ov?.vaultRevision ?? state?.overview?.vaultRevision;
+    if (typeof rev === "string") resetVaultRevision = rev;
+  }
   const pwd = unlockPasswordField({ onEnter: () => btn.click() });
   const err = formError();
   let busy = false;
@@ -145,7 +154,9 @@ export function resetWalletView(ov, { state, actions } = {}) {
     btn.textContent = "Resetting…";
     try {
       switchContext(state);
-      const res = await actions?.send?.({ type: "DUSK_UI_RESET_WALLET", password });
+      const payload = { type: "DUSK_UI_RESET_WALLET", password };
+      if (IS_WEB_BUILD && resetVaultRevision) payload.expectedVaultRevision = resetVaultRevision;
+      const res = await actions?.send?.(payload);
       pwd.input.value = "";
       if (res?.error) throw new Error(res.error.message ?? "Wallet reset failed");
       // No wallet, no password to keep for a fingerprint.

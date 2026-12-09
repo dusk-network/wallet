@@ -21,6 +21,8 @@ const BACKEND =
       ? "extension"
       : "local";
 
+let localBusMod = null;
+
 /**
  * @param {any} message
  * @returns {Promise<any>}
@@ -32,6 +34,21 @@ export async function send(message) {
     return runtimeSendMessage(message, { allowLastError: true });
   }
 
-  const mod = await import("./localBus.js");
-  return await mod.localSend(message);
+  if (!localBusMod) {
+    localBusMod = await import("./localBus.js");
+  }
+  return await localBusMod.localSend(message);
+}
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
+/**
+ * Synchronous web pagehide teardown: revokes local tab ownership and wipes
+ * in-memory secrets before the `pagehide` handler returns (no dynamic import
+ * await or microtask deferral). No-op when localBus has not been loaded or on
+ * non-web builds.
+ */
+export function teardownWebPageSync() {
+  if (!IS_WEB_BUILD || BACKEND === "extension") return;
+  localBusMod?.teardownWebPageSync?.();
 }

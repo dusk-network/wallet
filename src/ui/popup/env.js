@@ -19,9 +19,12 @@ export const isOptionsPage = path.endsWith("options.html");
 export const isFullView = hasClass("page--full") || isOptionsPage || isTauriRuntime();
 
 export let fixedOrigin = null;
-try {
-  const p = new URLSearchParams(location.search).get("origin");
-  if (p) fixedOrigin = new URL(p).origin;
-} catch {
-  // ignore
+const isWebBuild = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+if (!isWebBuild) {
+  try {
+    const p = new URLSearchParams(location.search).get("origin");
+    if (p) fixedOrigin = new URL(p).origin;
+  } catch {
+    // ignore
+  }
 }

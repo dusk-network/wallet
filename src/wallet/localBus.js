@@ -4,9 +4,10 @@
 // This lets the same UI (popup/full) run without chrome.runtime messaging,
 // which is how we reuse it in Tauri desktop/mobile.
 
-import { checkResetPassword, clearVault, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
+import { armVaultClearCheck, checkResetPassword, checkVaultPassword, clearVault, committedVaultRecord, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
 import { getSettings, normalizeAutoLock, rememberNodeChain, setSettings } from "../shared/settings.js";
-import { getAccountNames } from "../shared/accountNames.js";
+import { getAccountNames, setAccountName } from "../shared/accountNames.js";
+import { rememberRequest } from "../shared/paymentRequests.js";
 import { clearAllPermissions } from "../shared/permissions.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { applyTxDefaults, defaultGasPriceOf } from "../shared/txDefaults.js";
@@ -17,7 +18,7 @@ import { chainIdForChoice, checkAllEndpoints, checkEveryMs, checkNode, getNetwor
 import { WALLET_MESSAGE_EVENT } from "../shared/constants.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { serializeError } from "../shared/transport.js";
-import { forgetTxs, getTxEpoch, getTxMeta, listTxs, onTxSettled, patchTxMeta, putTxMeta } from "../shared/txStore.js";
+import { forgetTxs, getTxEpoch, getTxMeta, listTxs, onTxSettled, patchTxMeta, putTxMeta, setTxWriteGuard } from "../shared/txStore.js";
 import { sendingProfile, signedTxFields, submittedTxMeta, typedRecipientName, unclearTxMeta, walletSendFields } from "../shared/txRecord.js";
 import { beginReset, clearWalletData, endReset, finishPendingReset, finishReset } from "../shared/walletReset.js";
 import {
@@ -27,8 +28,8 @@ import {
 } from "../shared/txExecution.js";
 import { accountNonce, accountNonceNow, classifyTxPresence, finalizedTxMetadata, handedOverState, sentMeanwhileOf } from "../shared/txLifecycle.js";
 import { isShieldedTxMeta, recheckTx } from "../shared/txReconcile.js";
-import { engineContactsVault, handleUiCommand, sendParams } from "./uiCommands.js";
-import { sendPasswordLimit, sendPasswordOnce } from "../shared/sendPassword.js";
+import { assertScreenWallet, engineContactsVault, handleUiCommand, sendParams } from "./uiCommands.js";
+import { clearSendPasswordTickets, sendPasswordLimit, sendPasswordOnce, setSendPasswordLimit } from "../shared/sendPassword.js";
 import { handleWalletCommand, keepWalletShown, walletsShown } from "./walletCommands.js";
 import { getWalletDirectory } from "../shared/wallets.js";
 import { arrivalNotice, askForNotices, mayNotify, noticesState, saidNoticesOff, waitingNotice } from "../shared/phoneNotices.js";
@@ -38,10 +39,11 @@ import { isPhone } from "../ui/lib/device.js";
 import { clearContacts, contactsStore, keepOnlyContactsOf, moveLegacyContacts } from "../shared/contactsStore.js";
 import { formatDusk } from "../shared/amount.js";
 import { shortAddress } from "../ui/lib/strings.js";
-import { cancelWaitingSend, checkedOnNode, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, stopWaitingSends, waitingForNetwork, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
+import { cancelWaitingSend, checkedOnNode, dropLocalWaitingQueue, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, setWaitingWriteGuard, stopWaitingSends, waitingForNetwork, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
 import { withKeptBalances } from "../shared/keptBalances.js";
 import { TX_KIND } from "../shared/constants.js";
 import {
+  abortShieldedSync,
   configure,
   getAccounts,
   getAddresses,
@@ -72,7 +74,11 @@ import {
   rebroadcastTx,
   sendUnderWay,
   lastOwnNonce,
+  seedMoonlightNonces,
   setHandOverHook,
+  setPendingNullifierFence,
+  setPrePropagateFence,
+  setShieldedWriteFence,
   selectAccountIndex,
   setShieldedCheckpointNow,
   startShieldedSync,
@@ -91,6 +97,148 @@ import {
   getStakeOwnerStatus,
   getSozuStatus,
 } from "../shared/walletEngine.js";
+import { createWebSessionController } from "../web/session.js";
+
+// Build-time target guard so web multi-tab coordination tree-shakes cleanly out of Tauri/extension builds.
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
+function withLifecycleLock(fn, { timeout = true } = {}) {
+  return IS_WEB_BUILD && timeout
+    ? withStorageLock(WALLET_LIFECYCLE_LOCK, fn, { timeoutMs: webSession.lockTimeoutMs })
+    : withStorageLock(WALLET_LIFECYCLE_LOCK, fn);
+}
+
+function runWebOwner(fn, { notify = false, expectedSessionId = null } = {}) {
+  if (!IS_WEB_BUILD) return fn();
+  return withLifecycleLock(async () => {
+    assertWebOwner(expectedSessionId);
+    const res = await fn();
+    if (notify) webSession.notifyOtherTabs();
+    return res;
+  });
+}
+
+let webRevokeDrain = Promise.resolve();
+const webSession = IS_WEB_BUILD
+  ? createWebSessionController({
+      onRevoked: (reason) => {
+        // Synchronously abort shielded sync, drop in-memory tickets and queued retries
+        // (zero shared storage writes), notify the UI immediately, and drain any in-flight
+        // critical section under WALLET_LIFECYCLE_LOCK before calling engine lock().
+        abortShieldedSync();
+        clearSendPasswordTickets();
+        dropLocalWaitingQueue("locked");
+        tellPage({ type: "DUSK_UI_LOCK_STATE", isUnlocked: false, reason, fromOtherTab: true });
+        webRevokeDrain = webRevokeDrain
+          .then(() =>
+            withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+              if (!webSession?.isCurrentOwner() && isUnlocked()) {
+                lock();
+                tellWaitingForApp();
+              }
+            })
+          )
+          .catch(() => {});
+      },
+      onExternalChange: ({ hasVault, resetEpoch, reason, settingsChanged, walletsChanged }) => {
+        if (settingsChanged) {
+          tellPage({ type: "DUSK_UI_NETWORK_CHANGED", fromOtherTab: true, settingsChanged: true });
+        }
+        if (walletsChanged) {
+          tellPage({ type: "DUSK_UI_WALLETS_CHANGED", fromOtherTab: true, hasVault, resetEpoch, reason });
+        }
+      },
+    })
+  : null;
+
+if (IS_WEB_BUILD && webSession) {
+  webSession.start();
+  setPrePropagateFence(() => webSession.isCurrentOwner());
+  setShieldedWriteFence(() => webSession.isCurrentOwner());
+  setPendingNullifierFence(() => {
+    const startResetEpoch = webSession.resetEpoch();
+    return () => webSession.hasRawVault() && webSession.resetEpoch() === startResetEpoch;
+  });
+  setTxWriteGuard({
+    fence: () => webSession.isCurrentOwner(),
+    // Independent txStore writers always acquire WALLET_LIFECYCLE_LOCK (with no 15s
+    // interactive timeout); awaited nested writers that already hold WALLET_LIFECYCLE_LOCK
+    // pass `lock: false` explicitly so unrelated concurrent writes can never skip locking.
+    lock: (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
+  });
+  setWaitingWriteGuard({
+    fence: () => webSession.isCurrentOwner(),
+    lock: (fn) => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
+  });
+}
+
+const WEB_OWNER_UI_COMMANDS = /*#__PURE__*/ new Set([
+  "DUSK_UI_SET_CUSTOM_GAS",
+  "DUSK_UI_SET_NFT_SETTINGS",
+  "DUSK_UI_SET_HIDE_BALANCES",
+  "DUSK_UI_SET_LOCK_ON_LEAVE",
+]);
+
+function requireScreenWalletId(message) {
+  const status = engineStatus();
+  if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+  if (!String(message.walletId ?? "").trim()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet ID required");
+  assertScreenWallet(message, status);
+  return String(status.accounts?.[0] ?? "").trim();
+}
+
+function assertWebLifecycleReady(entryLifecycleGen) {
+  if (!IS_WEB_BUILD) return;
+  webSession.requireCapabilities();
+  if (webSession.lifecycleGen() !== entryLifecycleGen) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+}
+
+function assertWebVaultRevision(message, actionWord) {
+  if (!IS_WEB_BUILD) return;
+  const expectedRevision = typeof message.expectedVaultRevision === "string" ? message.expectedVaultRevision.trim() : "";
+  if (!expectedRevision || expectedRevision !== webSession.currentVaultRevision()) {
+    throw rpcError(ERROR_CODES.UNAUTHORIZED, `Your wallet changed in another tab. Refresh and try ${actionWord} again.`);
+  }
+}
+
+async function claimAndUnlockWallets({ wallets, walletKey, claimOpts, failReason }) {
+  if (IS_WEB_BUILD) webSession.claim(claimOpts);
+  try {
+    await unlockWallets({ wallets, walletKey });
+  } catch (err) {
+    lock();
+    if (IS_WEB_BUILD) webSession.release({ reason: failReason });
+    throw err;
+  }
+  if (IS_WEB_BUILD && !webSession.isCurrentOwner()) {
+    lock();
+    webSession.reconcile();
+    throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+  }
+}
+
+function assertWebOwner(expectedSessionId = null) {
+  if (!IS_WEB_BUILD) return;
+  if (webSession.isCurrentOwner(expectedSessionId)) return;
+  webSession.reconcile();
+  throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+}
+
+async function seedPendingMoonlightNonces(walletId, nodeUrl) {
+  if (!IS_WEB_BUILD || !walletId || !nodeUrl) return;
+  try {
+    const [txs, waiting] = await Promise.all([
+      listTxs({ walletId, nodeUrl }).catch(() => []),
+      waitingSendsOf({ walletId, nodeUrl }).catch(() => []),
+    ]);
+    const handedOverWaiting = waiting
+      .filter((r) => r && r.hash && r.nonce && r.privacy !== "shielded" && !r.ended)
+      .map((r) => ({ ...r, status: r.went ? "submitted" : "unknown" }));
+    seedMoonlightNonces([...txs, ...handedOverWaiting]);
+  } catch {
+    // best-effort
+  }
+}
 
 // A node's chain ID being asked for again: the app has no status checks, so
 // a node whose chain ID couldn't be read when it was chosen is asked as the
@@ -189,13 +337,18 @@ tellAppAmounts().catch(() => {});
 // (watchArrival); one found on the node after a hand-over with no clear
 // answer (`found`) is looked up at once; and the wallet waits for its block,
 // or for it to drop out, keeping what came of it on its record.
-function followSent(hash, { record, nodeUrl, txEpoch, found = false }) {
-  const patch = (txHash, value) => patchTxMeta(txHash, value, { epoch: txEpoch });
+function followSent(hash, { record, nodeUrl, txEpoch, found = false, originSession = null }) {
+  const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+  const patch = (txHash, value) => patchTxMeta(txHash, value, { epoch: txEpoch, fence });
   const pendingNullifiers = Array.isArray(record?.pendingNullifiers) ? record.pendingNullifiers : [];
   watchArrival(hash, record).catch(() => {});
   if (found) {
-    recheckTx(hash)
-      .then(({ event }) => tellPage({ type: "DUSK_UI_TX_STATUS", ...event }))
+    recheckTx(hash, { fence })
+      .then(({ event }) => {
+        if (!IS_WEB_BUILD || webSession.isCurrentOwner(originSession)) {
+          tellPage({ type: "DUSK_UI_TX_STATUS", ...event });
+        }
+      })
       .catch(() => {});
   }
 
@@ -312,8 +465,13 @@ function followSent(hash, { record, nodeUrl, txEpoch, found = false }) {
         });
       }
     } finally {
-      // Reconcile shielded state after tx execution.
-      startShieldedSync({ force: false }).catch(() => {});
+      // Reconcile shielded state after tx execution only while this tab still owns the same epoch.
+      const stillCurrent =
+        engineStatus().isUnlocked &&
+        (txEpoch === undefined || (await getTxEpoch().catch(() => -1)) === txEpoch);
+      if (stillCurrent) {
+        startShieldedSync({ force: false }).catch(() => {});
+      }
     }
   })().catch(() => {});
 }
@@ -362,19 +520,35 @@ const waitingHost = {
   meanwhile: (record, range) => sentMeanwhileOf(record.nodeUrl, { account: record.account, ...range, at: record.at }),
   chainNonce: (record) => accountNonce(record.nodeUrl, record.account),
   ownNonce: async (record) => lastOwnNonce({ profileIndex: Number(record.profileIndex) || 0 }).nonce,
+  txEpoch: () => getTxEpoch(),
+  session: IS_WEB_BUILD ? () => webSession.currentSessionId() : undefined,
+  canRecover: (expectedSession = null) => !IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner(expectedSession)),
   // Handed to the node: kept as a sent one, from when it was made, and looked
   // up by its ID at once; `unclear`, as a send with no clear answer.
-  follow: async ({ record, hash, unclear = false }) => {
+  follow: async ({ record, hash, unclear = false, txEpoch, session = null }) => {
+    const originSession = IS_WEB_BUILD ? (session ?? webSession.currentSessionId()) : null;
+    if (IS_WEB_BUILD && !originSession) return false;
+    const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+    const epoch = txEpoch !== undefined ? txEpoch : await getTxEpoch();
     const params = { kind: TX_KIND.TRANSFER, privacy: record.privacy, to: record.to, amount: record.lux, memo: record.memo };
-    const sent = { walletId: record.walletId, origin: "Wallet", nodeUrl: record.nodeUrl, profileIndex: Number(record.profileIndex) || 0 };
+    const sent = { walletId: record.walletId, origin: "Wallet", nodeUrl: record.nodeUrl, profileIndex: Number(record.profileIndex) || 0, nonce: record.nonce };
     const extras = { toName: typedRecipientName(record.toName) };
     const meta = unclear ? unclearTxMeta(params, sent, extras) : { ...submittedTxMeta(params, sent, extras), submittedAt: Number(record.at) || Date.now() };
-    await putTxMeta(hash, meta, { epoch: await getTxEpoch() });
-    if (!unclear) {
-      recheckTx(hash)
-        .then(({ event }) => tellPage({ type: "DUSK_UI_TX_STATUS", ...event }))
+    const persisted = await putTxMeta(hash, meta, { epoch, fence });
+    if (!persisted) return false;
+    if (IS_WEB_BUILD && record.privacy !== "shielded" && record.nonce) {
+      seedMoonlightNonces([{ ...meta, hash }]);
+    }
+    if (!unclear && (!IS_WEB_BUILD || webSession?.isCurrentOwner(originSession))) {
+      recheckTx(hash, { fence })
+        .then(({ event }) => {
+          if (!IS_WEB_BUILD || webSession?.isCurrentOwner(originSession)) {
+            tellPage({ type: "DUSK_UI_TX_STATUS", ...event });
+          }
+        })
         .catch(() => {});
     }
+    return true;
   },
   tell: (message) => {
     tellPage(message);
@@ -391,9 +565,14 @@ const waitingHost = {
 // be kept isn't handed over. Those being handed over as the app stopped are
 // looked up on the node.
 setHandOverHook(async ({ sendId, hash, nonce }) => {
-  if (!(await noteHandingOver(sendId, { hash, nonce }, waitingHost))) throw new Error("Not kept");
+  // Always invoked inside DUSK_UI_SEND_TX's WALLET_LIFECYCLE_LOCK attempt.
+  if (!(await noteHandingOver(sendId, { hash, nonce }, waitingHost, { lock: false }))) throw new Error("Not kept");
 });
-followHandedOver(waitingHost).catch(() => {});
+// On standalone web, only the lease-owning tab reconciles handed-over payments
+// (opening a second locked tab must never mark another tab's in-flight send "not sent").
+if (!IS_WEB_BUILD) {
+  followHandedOver(waitingHost).catch(() => {});
+}
 
 // As the app starts, nothing waits here: the payments waiting for the network
 // live in this page, and one that waited as Android ended the app, or as the
@@ -405,7 +584,9 @@ tellWaitingForApp();
 
 // The wallet locks: a payment waiting for the network goes out only while its wallet is open.
 async function lockWallet() {
-  await stopWaitingSends("locked", waitingHost).catch(() => {});
+  clearSendPasswordTickets();
+  // Always invoked inside WALLET_LIFECYCLE_LOCK (DUSK_UI_LOCK, lockIfIdle, Reset, Restore, removeWallet).
+  await stopWaitingSends("locked", waitingHost, { lock: false }).catch(() => {});
   lock();
   tellWaitingForApp();
 }
@@ -419,12 +600,15 @@ const AUTO_LOCK_CHECK_MS = 30_000;
 let lastActivity = Date.now();
 
 async function lockIfIdle() {
-  if (!isUnlocked()) return false;
+  if (!engineStatus().isUnlocked) return false;
   const minutes = Number((await getSettings())?.autoLockTimeoutMinutes ?? 0);
   if (!(minutes > 0) || Date.now() - lastActivity < minutes * 60_000) return false;
-  return withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-    if (!isUnlocked()) return false;
+  return withLifecycleLock(async () => {
+    if (!engineStatus().isUnlocked) return false;
+    const latestMinutes = Number((await getSettings())?.autoLockTimeoutMinutes ?? 0);
+    if (!(latestMinutes > 0) || Date.now() - lastActivity < latestMinutes * 60_000) return false;
     await lockWallet();
+    if (IS_WEB_BUILD) webSession.release({ reason: "auto_lock" });
     tellPage({ type: "DUSK_UI_LOCK_STATE", isUnlocked: false, reason: "auto_lock" });
     return true;
   });
@@ -486,13 +670,14 @@ async function networkStatusFor(settings, { failing, read }) {
 }
 
 function engineStatus() {
+  const unlocked = isUnlocked() && (!IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner()));
   return {
-    isUnlocked: isUnlocked(),
-    accounts: isUnlocked() ? getAccounts() : [],
-    addresses: isUnlocked() ? getAddresses() : [],
-    selectedAccountIndex: isUnlocked() ? getSelectedAccountIndex() : 0,
-    walletKey: getWalletKey(),
-    wallets: getWallets(),
+    isUnlocked: unlocked,
+    accounts: unlocked ? getAccounts() : [],
+    addresses: unlocked ? getAddresses() : [],
+    selectedAccountIndex: unlocked ? getSelectedAccountIndex() : 0,
+    walletKey: unlocked ? getWalletKey() : "",
+    wallets: unlocked ? getWallets() : [],
   };
 }
 
@@ -524,40 +709,147 @@ const localEngineMethods = {
   engine_addWallet: addWallet,
   engine_removeWallet: removeWallet,
   engine_walletAccounts: walletAccountsOf,
-  engine_contactsOpen: ({ records }) => openContactsRecords(records),
-  engine_contactsSeal: ({ text }) => sealContactsRecord(text),
+  engine_contactsOpen: ({ records }) => {
+    if (IS_WEB_BUILD) assertWebOwner();
+    return openContactsRecords(records);
+  },
+  engine_contactsSeal: ({ text }) => {
+    if (IS_WEB_BUILD) assertWebOwner();
+    return sealContactsRecord(text);
+  },
 };
 
 const localEngineCall = (method, params) => localEngineMethods[method](params ?? {});
+
+/**
+ * Synchronous web pagehide teardown: clears local ownership, bumps the page
+ * lifecycle generation, aborts shielded sync, drops in-memory send-password
+ * tickets and waiting-send retries, and wipes unlocked key material before
+ * `pagehide` returns (zero localStorage writes).
+ */
+export function teardownWebPageSync() {
+  if (!IS_WEB_BUILD) return;
+  webSession.revokeLocally();
+  abortShieldedSync();
+  clearSendPasswordTickets();
+  dropLocalWaitingQueue("closed");
+  lock();
+}
 
 /**
  * @param {any} message
  */
 export async function localSend(message) {
   try {
-    // A use of the wallet: a press or a key, or an unlock.
+    // Capture page lifecycle generation synchronously before ANY await (including lockIfIdle)
+    // so a pagehide firing at any point during unlock/create/restore/reset aborts cleanly.
+    const entryLifecycleGen = IS_WEB_BUILD ? webSession.lifecycleGen() : null;
+    // Web tab lifecycle hooks (reconcile on visibility/pageshow; in-memory teardown on pagehide).
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_WEB_RECONCILE") {
+      webSession.reconcile();
+      await lockIfIdle().catch(() => {});
+      return { ok: true, isUnlocked: engineStatus().isUnlocked };
+    }
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_WEB_PAGEHIDE") {
+      teardownWebPageSync();
+      return { ok: true };
+    }
+    // On web, check idle expiry BEFORE accepting resumed activity (prevents a woken tab
+    // from extending an expired session). On non-web, preserve original DUSK_UI_ACTIVITY ordering.
     if (message?.type === "DUSK_UI_ACTIVITY") {
+      if (IS_WEB_BUILD && (await lockIfIdle().catch(() => false))) {
+        return { ok: true };
+      }
       lastActivity = Date.now();
       return { ok: true };
     }
     // Gone long enough without one: locked before anything is answered.
     await lockIfIdle().catch(() => {});
     if (message?.type === "DUSK_UI_SET_AUTO_LOCK") {
-      const next = await setSettings({ autoLockTimeoutMinutes: normalizeAutoLock(message.autoLockTimeoutMinutes ?? 0) });
-      lastActivity = Date.now();
-      return { ok: true, autoLockTimeoutMinutes: next.autoLockTimeoutMinutes };
+      return await runWebOwner(
+        async () => {
+          const next = await setSettings({ autoLockTimeoutMinutes: normalizeAutoLock(message.autoLockTimeoutMinutes ?? 0) });
+          lastActivity = Date.now();
+          return { ok: true, autoLockTimeoutMinutes: next.autoLockTimeoutMinutes };
+        },
+        { notify: true }
+      );
     }
-    const common = await handleUiCommand(message, {
-      engineCall: localEngineCall,
-      ensureEngineConfigured,
-      getEngineStatus: engineStatus,
-    });
+    const uiCtx = { engineCall: localEngineCall, ensureEngineConfigured, getEngineStatus: engineStatus };
+    // Fenced wallet-private writes from Settings/Receive on standalone web.
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_ACCOUNT_NAME") {
+      return await runWebOwner(
+        async () => ({ ok: true, result: await setAccountName(requireScreenWalletId(message), Number(message.index) || 0, message.name) }),
+        { notify: true }
+      );
+    }
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_REMEMBER_REQUEST") {
+      return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
+    }
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_SEND_PASSWORD") {
+      const originSession = webSession.currentSessionId();
+      assertWebOwner(originSession);
+      return await runWebOwner(
+        async () => {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          const limit = message.limitLux === null ? null : String(message.limitLux ?? "");
+          if (limit !== null && !/^\d+$/.test(limit)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That isn't an amount.");
+          await checkVaultPassword(message.password, status.walletKey);
+          assertWebOwner(originSession);
+          await setSendPasswordLimit(limit);
+          return { ok: true };
+        },
+        { notify: true, expectedSessionId: originSession }
+      );
+    }
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_SEND_PASSWORD_PROVE") {
+      const originSession = webSession.currentSessionId();
+      assertWebOwner(originSession);
+      return await runWebOwner(
+        async () => {
+          const res = await handleUiCommand(message, uiCtx);
+          if (!webSession.isCurrentOwner(originSession)) {
+            clearSendPasswordTickets();
+            webSession.reconcile();
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          }
+          return res;
+        },
+        { expectedSessionId: originSession }
+      );
+    }
+    if (IS_WEB_BUILD && WEB_OWNER_UI_COMMANDS.has(message?.type)) {
+      return await runWebOwner(
+        async () => {
+          const res = await handleUiCommand(message, uiCtx);
+          if (message?.type === "DUSK_UI_SET_HIDE_BALANCES") {
+            await Promise.all([tellWaitingForApp(), tellAppAmounts().catch(() => {})]);
+          }
+          return res;
+        },
+        { notify: true }
+      );
+    }
+    if (IS_WEB_BUILD && message?.type === "DUSK_UI_CONTACTS") {
+      assertWebOwner();
+      // uiCommands.js acquires WALLET_LIFECYCLE_LOCK when op === "clear" or message.walletId is set.
+      if (message.op !== "list" && message.op !== "clear" && !message.walletId) {
+        return await runWebOwner(() => handleUiCommand(message, uiCtx));
+      }
+    }
+    const common = await handleUiCommand(message, uiCtx);
     // Balances hidden or shown: a waiting payment's notice says its amount,
     // or not, from now on, the app put away next included (round 40's
     // second review: it kept the amount, balances hidden); and Android's
     // told, for the notice of a payment on its way, which it words as it
     // posts it.
-    if (message?.type === "DUSK_UI_SET_HIDE_BALANCES") await Promise.all([tellWaitingForApp(), tellAppAmounts().catch(() => {})]);
+    if (message?.type === "DUSK_UI_SET_HIDE_BALANCES") {
+      await Promise.all([tellWaitingForApp(), tellAppAmounts().catch(() => {})]);
+    }
+    if (IS_WEB_BUILD && common && message?.type === "DUSK_UI_SET_ACCOUNT_INDEX") {
+      webSession.notifyOtherTabs();
+    }
     if (common) return common;
     // Switch, add, remove and rename wallets, and change the password.
     const wallets = await handleWalletCommand(message, {
@@ -568,50 +860,126 @@ export async function localSend(message) {
       // and shows the unlock form (a switch that failed, a removal cut short).
       lock: async (reason = "remove") => {
         await lockWallet();
+        if (IS_WEB_BUILD) webSession.release({ reason });
         tellPage({ type: "DUSK_UI_LOCK_STATE", isUnlocked: false, reason });
       },
       // Another wallet: what waited to go out on the one before doesn't.
-      beforeSwitch: () => {
-        stopWaitingSends("switched", waitingHost).catch(() => {});
+      beforeSwitch: () => stopWaitingSends("switched", waitingHost, { lock: false }).catch(() => {}),
+      afterSwitch: IS_WEB_BUILD
+        ? async () => {
+            const settings = await getSettings().catch(() => null);
+            await seedPendingMoonlightNonces(String(getAccounts()?.[0] ?? ""), settings?.nodeUrl);
+          }
+        : undefined,
+      withVaultMutation: IS_WEB_BUILD ? (reason, fn) => webSession.withVaultMutation(reason, fn) : undefined,
+      walletsChanged: () => {
+        tellPage({ type: "DUSK_UI_WALLETS_CHANGED" });
+        if (IS_WEB_BUILD) webSession.notifyOtherTabs();
       },
-      walletsChanged: () => tellPage({ type: "DUSK_UI_WALLETS_CHANGED" }),
     });
     if (wallets) return wallets;
     // Wallet lifecycle operations share one lock so persisted and in-memory
     // identities cannot be changed independently.
     if (message?.type === "DUSK_UI_UNLOCK") {
-      return await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-        if (isUnlocked()) return { ok: true, accounts: getAccounts() };
-        // Every wallet the password opens, the one unlocked last unlocked again.
-        const { wallets } = await unlockVault(message.password);
+      return await withLifecycleLock(async () => {
+        if (engineStatus().isUnlocked) return { ok: true, accounts: getAccounts() };
+        if (isUnlocked()) lock();
+        let preVault = null;
+        if (IS_WEB_BUILD) {
+          assertWebLifecycleReady(entryLifecycleGen);
+          if (!webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "No wallet found");
+          preVault = webSession.snapshotVault();
+        }
+        // Password verification runs BEFORE touching WEB_SESSION so a wrong password never revokes the owner tab.
+        const unlocked = await unlockVault(message.password);
+        const { wallets } = unlocked;
+        let expectedVaultSig = null;
+        if (IS_WEB_BUILD) {
+          if (webSession.lifecycleGen() !== entryLifecycleGen) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          if (!webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet vault is missing or was cleared.");
+          const verified = webSession.resolveExpectedVaultState(preVault, committedVaultRecord(unlocked));
+          if (!verified) {
+            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try again.");
+          }
+          expectedVaultSig = verified.sig;
+        }
         lastActivity = Date.now();
         await ensureEngineConfigured();
-        await unlockWallets({ wallets, walletKey: (await getWalletDirectory().catch(() => ({}))).active });
+        await claimAndUnlockWallets({
+          wallets,
+          walletKey: (await getWalletDirectory().catch(() => ({}))).active,
+          claimOpts: { reason: "unlock", expectedLifecycleGen: entryLifecycleGen, expectedVaultSig },
+          failReason: "unlock_failed",
+        });
         await keepWalletShown(unlockedNow());
         // Contacts kept in plain text before they were encrypted move into
         // this wallet's record (background/index.js does the same).
         await moveLegacyContacts(engineContactsVault(localEngineCall)).catch(() => {});
+        if (IS_WEB_BUILD) {
+          const settings = await getSettings().catch(() => null);
+          await seedPendingMoonlightNonces(String(getAccounts()?.[0] ?? ""), settings?.nodeUrl);
+          followHandedOver(waitingHost).catch(() => {});
+        }
         return { ok: true, accounts: getAccounts() };
       });
     }
 
     if (message?.type === "DUSK_UI_LOCK") {
-      return await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-        await lockWallet();
-        if (isUnlocked()) throw new Error("Wallet lock did not complete");
-        return { ok: true };
-      });
+      return await withLifecycleLock(
+        async () => {
+          await lockWallet();
+          if (IS_WEB_BUILD) webSession.release({ reason: "manual_lock" });
+          if (isUnlocked()) throw new Error("Wallet lock did not complete");
+          return { ok: true };
+        },
+        { timeout: false }
+      );
     }
 
     if (message?.type === "DUSK_UI_RESET_WALLET") {
-      return await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      return await withLifecycleLock(async () => {
+        const existingVault = await loadVault();
+        assertWebLifecycleReady(entryLifecycleGen);
+        if (existingVault) assertWebVaultRevision(message, "resetting");
+        const preVault = IS_WEB_BUILD ? webSession.snapshotVault() : null;
         // The password first, as for removing a wallet: a reset wipes them all.
-        if (await loadVault()) await checkResetPassword(message.password);
+        const resetCheck = existingVault ? await checkResetPassword(message.password) : null;
+        let authorizedVaultKeys = null;
+        if (IS_WEB_BUILD) {
+          if (existingVault) {
+            const verified = webSession.resolveExpectedVaultState(preVault, committedVaultRecord(resetCheck));
+            if (!verified) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+            authorizedVaultKeys = verified.keysSig;
+          } else {
+            const emptyKeys = webSession.vaultKeysSignatureForV2(null);
+            if (!preVault || preVault.sig === "unavailable" || preVault.keysSig !== emptyKeys || webSession.hasRawVault()) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+            authorizedVaultKeys = emptyKeys;
+          }
+          // Advance durable resetEpoch and clear ownership BEFORE the first destructive write,
+          // re-validating entryLifecycleGen so a pagehide during password verification aborts cleanly.
+          webSession.beginDestructiveReset({ reason: "reset", expectedLifecycleGen: entryLifecycleGen });
+        }
         await lockWallet();
         if (isUnlocked()) throw new Error("Wallet lock did not complete");
         await beginReset();
         await clearAllPermissions();
-        await clearVault();
+        if (IS_WEB_BUILD) {
+          armVaultClearCheck(() => {
+            const liveKeys = webSession.vaultKeysSignature();
+            if (authorizedVaultKeys === "unavailable" || liveKeys === "unavailable" || liveKeys !== authorizedVaultKeys) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try resetting again.");
+            }
+          });
+        }
+        try {
+          await clearVault();
+        } finally {
+          if (IS_WEB_BUILD) armVaultClearCheck(null);
+        }
         // Nothing of the old wallet stays: its transactions, shielded notes
         // and history, its names and addresses, and the node it was on. A
         // store that can't be cleared fails the reset and keeps it pending
@@ -621,36 +989,41 @@ export async function localSend(message) {
         await ensureEngineConfigured();
         // Balances shown again, as the reset left them: Android's told, as a toggle tells it.
         await tellAppAmounts().catch(() => {});
+        if (IS_WEB_BUILD) webSession.notifyOtherTabs();
         return { ok: true };
       });
     }
 
     if (message?.type === "DUSK_UI_CREATE_WALLET") {
-      return await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      return await withLifecycleLock(async () => {
         const { mnemonic, password } = message;
         if (!mnemonic || !password) {
           throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
         }
+        assertWebLifecycleReady(entryLifecycleGen);
         if (await loadVault()) {
           throw rpcError(ERROR_CODES.UNAUTHORIZED, "Reset the existing wallet before replacing it");
         }
-        if (isUnlocked()) {
+        if (engineStatus().isUnlocked) {
           throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock or reset the current wallet first");
         }
-        // A reset that couldn't clear the old wallet's data finishes first.
+        if (isUnlocked()) lock();
         const { pending, keepContactsOf } = await finishPendingReset();
-        if (keepContactsOf) {
-          // A restore cut short before its vault: its wallet's contacts stay
-          // if this is that wallet, and go if it's another.
-          await keepOnlyContactsOf(await walletIdOf(String(mnemonic)));
-        } else {
-          // A new wallet starts with no contacts: any kept here are another's.
-          await clearContacts();
+        if (keepContactsOf) await keepOnlyContactsOf(await walletIdOf(String(mnemonic)));
+        else await clearContacts();
+        if (IS_WEB_BUILD && webSession.lifecycleGen() !== entryLifecycleGen) {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
         }
         const wallet = await createVault(mnemonic, password);
         if (pending) await endReset();
+        const expectedVaultSig = IS_WEB_BUILD ? webSession.vaultSignatureForV2(committedVaultRecord(wallet)) : null;
         await ensureEngineConfigured();
-        await unlockWallets({ wallets: [{ ...wallet, mnemonic: String(mnemonic) }], walletKey: wallet.id });
+        await claimAndUnlockWallets({
+          wallets: [{ ...wallet, mnemonic: String(mnemonic) }],
+          walletKey: wallet.id,
+          claimOpts: { reason: "create", bumpReset: pending, expectedLifecycleGen: entryLifecycleGen, expectedVaultSig },
+          failReason: "create_failed",
+        });
         // A phrase made here has no history: its shielded sync starts now.
         if (message.fresh === true) await setShieldedCheckpointNow({ profileIndex: 0 }).catch(() => {});
         await keepWalletShown(unlockedNow());
@@ -663,30 +1036,58 @@ export async function localSend(message) {
     // A forgotten password: the wallet restored from its recovery phrase in
     // place of the one here, as background/index.js does it.
     if (message?.type === "DUSK_UI_RESTORE_WALLET") {
-      return await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      return await withLifecycleLock(async () => {
         const { mnemonic, password } = message;
         if (!mnemonic || !password) {
           throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
         }
-        if (isUnlocked()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock the wallet first");
+        assertWebLifecycleReady(entryLifecycleGen);
+        assertWebVaultRevision(message, "restoring");
+        const authorizedVaultKeys = IS_WEB_BUILD ? webSession.vaultKeysSignature() : null;
+        if (IS_WEB_BUILD && authorizedVaultKeys === "unavailable") {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Browser storage is unavailable.");
+        }
+        if (engineStatus().isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock the wallet first");
+        if (isUnlocked()) lock();
         const walletId = await walletIdOf(String(mnemonic));
-        // Mainnet, Testnet or Devnet stays: a restore isn't a move to another network.
+        if (IS_WEB_BUILD && webSession.lifecycleGen() !== entryLifecycleGen) {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+        }
         const network = listedSettings(String((await getSettings())?.nodeUrl ?? ""));
+        assertWebVaultRevision(message, "restoring");
+        if (IS_WEB_BUILD) webSession.beginDestructiveReset({ reason: "restore", expectedLifecycleGen: entryLifecycleGen });
         await lockWallet();
-        // Noted with the wallet it makes until that wallet's vault is.
         await beginReset({ keepContactsOf: walletId });
         await clearAllPermissions();
         await clearWalletData({ keepContactsOf: walletId });
-        await clearVault();
-        const restored = await createVault(mnemonic, password);
-        await endReset();
-        if (network) await setSettings(network);
-        await ensureEngineConfigured();
-        await unlockWallets({ wallets: [{ ...restored, mnemonic: String(mnemonic) }], walletKey: restored.id });
-        await keepWalletShown(unlockedNow());
-        // Whether balances are hidden, as the restore left them: Android's told.
-        await tellAppAmounts().catch(() => {});
-        return { ok: true, accounts: getAccounts() };
+        if (IS_WEB_BUILD) {
+          armVaultClearCheck(() => {
+            const liveKeys = webSession.vaultKeysSignature();
+            if (authorizedVaultKeys === "unavailable" || liveKeys === "unavailable" || liveKeys !== authorizedVaultKeys) {
+              throw rpcError(ERROR_CODES.UNAUTHORIZED, "Your wallet changed in another tab. Refresh and try restoring again.");
+            }
+          });
+        }
+        try {
+          await clearVault();
+          const restored = await createVault(mnemonic, password);
+          await endReset();
+          const expectedVaultSig = IS_WEB_BUILD ? webSession.vaultSignatureForV2(committedVaultRecord(restored)) : null;
+          if (network) await setSettings(network);
+          await ensureEngineConfigured();
+          await claimAndUnlockWallets({
+            wallets: [{ ...restored, mnemonic: String(mnemonic) }],
+            walletKey: restored.id,
+            claimOpts: { reason: "restore", expectedLifecycleGen: entryLifecycleGen, expectedVaultSig },
+            failReason: "restore_failed",
+          });
+          await keepWalletShown(unlockedNow());
+          // Whether balances are hidden, as the restore left them: Android's told.
+          await tellAppAmounts().catch(() => {});
+          return { ok: true, accounts: getAccounts() };
+        } finally {
+          if (IS_WEB_BUILD) armVaultClearCheck(null);
+        }
       });
     }
 
@@ -716,23 +1117,49 @@ export async function localSend(message) {
       const problem = endpointProblem(nodeUrl, "node") || (proverUrl && endpointProblem(proverUrl, "prover")) || (archiverUrl && endpointProblem(archiverUrl, "archiver"));
       if (problem) throw rpcError(ERROR_CODES.INVALID_PARAMS, problem);
 
+      // On standalone web, network changes are allowed only before any vault exists (initial setup)
+      // or by the currently active unlocked owner tab — re-verified inside WALLET_LIFECYCLE_LOCK.
+      let webHadVault = false;
+      let webOriginSession = null;
+      if (IS_WEB_BUILD) {
+        webHadVault = webSession.hasRawVault();
+        if (webHadVault) {
+          webOriginSession = webSession.currentSessionId();
+          assertWebOwner(webOriginSession);
+        }
+      }
+
       // The chain ID the node signs for, fixed with it, as the background fixes it.
       const chainId = await chainIdForChoice(nodeUrl, { accept: Number.isInteger(message?.acceptChain) ? message.acceptChain : null });
-      // What a check said of the network before is for that one.
-      await resetNetworkStatus();
-      const nextSettings = await setSettings({
-        nodeUrl,
-        chainId,
-        ...(proverUrl ? { proverUrl } : {}),
-        ...(archiverUrl ? { archiverUrl } : {}),
-      });
-      // Apply immediately.
-      configure({
-        nodeUrl: nextSettings.nodeUrl,
-        proverUrl: nextSettings.proverUrl,
-        archiverUrl: nextSettings.archiverUrl,
-        chainId: nextSettings.chainId,
-      });
+      const commitNetwork = async () => {
+        if (IS_WEB_BUILD) {
+          if (webHadVault) assertWebOwner(webOriginSession);
+          else if (webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+        }
+        // What a check said of the network before is for that one.
+        await resetNetworkStatus();
+        const nextSettings = await setSettings({
+          nodeUrl,
+          chainId,
+          ...(proverUrl ? { proverUrl } : {}),
+          ...(archiverUrl ? { archiverUrl } : {}),
+        });
+        // Apply immediately.
+        configure({
+          nodeUrl: nextSettings.nodeUrl,
+          proverUrl: nextSettings.proverUrl,
+          archiverUrl: nextSettings.archiverUrl,
+          chainId: nextSettings.chainId,
+        });
+        if (IS_WEB_BUILD) {
+          webSession.notifyOtherTabs();
+          if (engineStatus().isUnlocked) {
+            await seedPendingMoonlightNonces(String(getAccounts()?.[0] ?? ""), nextSettings.nodeUrl);
+          }
+        }
+        return nextSettings;
+      };
+      const nextSettings = IS_WEB_BUILD ? await withLifecycleLock(commitNetwork) : await commitNetwork();
 
       return {
         ok: true,
@@ -829,12 +1256,20 @@ export async function localSend(message) {
       }
 
       const networkStatus = await networkStatusFor(settings, { failing: Boolean(balanceError) || !Number.isInteger(settings.chainId), read: Boolean(balance) && !balanceError });
+      const sameUnlockedNow = () => {
+        if (!status.isUnlocked) return false;
+        const live = engineStatus();
+        return live.isUnlocked && String(live.accounts?.[0] ?? "") === String(status.accounts?.[0] ?? "");
+      };
       // Payments handed over as the app stopped, asked of the node as the
       // wallet draws, at most every 10 seconds: the page hears what changed.
-      followHandedOver(waitingHost, { every: 10_000 }).catch(() => {});
+      // On web, only the owning unlocked tab runs recovery.
+      if (!IS_WEB_BUILD || sameUnlockedNow()) {
+        followHandedOver(waitingHost, { every: 10_000 }).catch(() => {});
+      }
       // What couldn't be read now, as with no signal: what was read last on
       // this phone, said to be maybe out of date; what was read, kept.
-      const kept = status.isUnlocked
+      const kept = sameUnlockedNow()
         ? await withKeptBalances(
             { nodeUrl: settings.nodeUrl, account: String(status.accounts?.[Number(status.selectedAccountIndex) || 0] ?? "") },
             { balance, shieldedBalance }
@@ -842,22 +1277,24 @@ export async function localSend(message) {
         : {};
       // A payment said Sent on Home after it waited goes once its block's in,
       // by the sends read above, and the balance was read after them.
-      if (status.isUnlocked) {
+      if (sameUnlockedNow()) {
         await forgetWent({ walletId: String(status.accounts?.[0] ?? ""), nodeUrl: settings.nodeUrl }, txsRead ? txs : null, { balanceRead: Boolean(balance) && !balanceError, read: txsReadBegan }).catch(() => {});
       }
-      return {
+      // Re-check ownership before returning unlocked fields so a concurrent revocation never paints unlocked data.
+      const finalUnlocked = sameUnlockedNow();
+      const overview = {
         hasVault: Boolean(vault),
-        isUnlocked: status.isUnlocked,
-        accounts: status.accounts,
-        selectedAccountIndex: status.selectedAccountIndex,
+        isUnlocked: finalUnlocked,
+        accounts: finalUnlocked ? status.accounts : [],
+        selectedAccountIndex: finalUnlocked ? status.selectedAccountIndex : 0,
         accountCount: settings.accountCount ?? 1,
-        addresses,
-        balance,
-        balanceError,
-        shieldedBalance,
-        shieldedSync,
-        shieldedError,
-        ...kept,
+        addresses: finalUnlocked ? addresses : [],
+        balance: finalUnlocked ? balance : null,
+        balanceError: finalUnlocked ? balanceError : null,
+        shieldedBalance: finalUnlocked ? shieldedBalance : null,
+        shieldedSync: finalUnlocked ? shieldedSync : null,
+        shieldedError: finalUnlocked ? shieldedError : null,
+        ...(finalUnlocked ? kept : {}),
         nodeUrl: settings.nodeUrl,
         proverUrl: settings.proverUrl,
         archiverUrl: settings.archiverUrl,
@@ -875,16 +1312,21 @@ export async function localSend(message) {
         networkStatus,
         activeOrigin,
         activeConnected,
-        txs,
-        accountNames,
+        txs: finalUnlocked ? txs : [],
+        accountNames: finalUnlocked ? accountNames : {},
         // Payments from Send waiting for the network, or not sent: this wallet's on this node.
-        waitingSends: status.isUnlocked ? await waitingSendsOf({ walletId: String(status.accounts?.[0] ?? ""), nodeUrl: settings.nodeUrl }).catch(() => []) : [],
+        waitingSends: finalUnlocked ? await waitingSendsOf({ walletId: String(status.accounts?.[0] ?? ""), nodeUrl: settings.nodeUrl }).catch(() => []) : [],
         // Each wallet the switcher shows, and the one unlocked.
-        wallets: await walletsShown(status).catch(() => []),
-        walletKey: status.walletKey,
+        wallets: finalUnlocked ? await walletsShown(status).catch(() => []) : [],
+        walletKey: finalUnlocked ? status.walletKey : "",
         // Every wallet the vault holds, those another password opens too.
         walletsHere: await countVaultWallets().catch(() => null),
       };
+      if (IS_WEB_BUILD) {
+        overview.vaultRevision = webSession.currentVaultRevision();
+        overview.resetEpoch = webSession.resetEpoch();
+      }
+      return overview;
     }
 
     // Arrival notices on a phone: where they stand, the question Android asks
@@ -906,8 +1348,13 @@ export async function localSend(message) {
     // Notices for money coming in (android/ArrivalJob.kt): turned on or off in
     // Settings, and the open wallet's token for their taps.
     if (message?.type === "DUSK_UI_SET_INCOMING_NOTICES") {
-      const next = await setSettings({ incomingNotices: message.on === true });
-      return { ok: true, incomingNotices: next.incomingNotices !== false };
+      return await runWebOwner(
+        async () => {
+          const next = await setSettings({ incomingNotices: message.on === true });
+          return { ok: true, incomingNotices: next.incomingNotices !== false };
+        },
+        { notify: true }
+      );
     }
     if (message?.type === "DUSK_UI_INCOMING_TOKEN") {
       const status = engineStatus();
@@ -969,27 +1416,45 @@ export async function localSend(message) {
     // A send looked up again by its ID, as the extension's background does:
     // the page hears what came of it.
     if (message?.type === "DUSK_UI_RECHECK_TX") {
+      let originSession = null;
+      if (IS_WEB_BUILD) {
+        originSession = webSession.currentSessionId();
+        assertWebOwner(originSession);
+      }
       const hash = String(message.hash ?? "").trim();
       if (!hash) throw rpcError(ERROR_CODES.INVALID_PARAMS, "hash is required");
-      const { reconciled, event } = await recheckTx(hash);
-      tellPage({ type: "DUSK_UI_TX_STATUS", ...event });
+      const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+      const { reconciled, event } = await recheckTx(hash, { fence });
+      if (!IS_WEB_BUILD || webSession.isCurrentOwner(originSession)) {
+        tellPage({ type: "DUSK_UI_TX_STATUS", ...event });
+      }
       return { ok: true, result: reconciled };
     }
 
     // Don't send on a payment from Send, waiting for the network or being sent:
     // whether it was called off before it went out.
     if (message?.type === "DUSK_UI_CANCEL_SEND") {
+      assertWebOwner();
       return { ok: true, result: { cancelled: await cancelWaitingSend(String(message.sendId ?? ""), waitingHost) } };
     }
 
     // Send it too, on a payment held as its account sent something else while it waited.
     if (message?.type === "DUSK_UI_SEND_HELD") {
+      assertWebOwner();
       return { ok: true, result: { sending: await sendHeld(String(message.sendId ?? ""), waitingHost) } };
     }
 
     // Don't send on a payment from Send that wasn't sent.
     if (message?.type === "DUSK_UI_DROP_UNSENT") {
-      return { ok: true, result: { dropped: await dropUnsent(String(message.sendId ?? "")) } };
+      const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+      assertWebOwner(originSession);
+      const fence = IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined;
+      const dropped = await dropUnsent(String(message.sendId ?? ""), fence ? { fence } : undefined);
+      if (IS_WEB_BUILD && !webSession.isCurrentOwner(originSession)) {
+        webSession.reconcile();
+        throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+      }
+      return { ok: true, result: { dropped } };
     }
 
     // Send it now, on a send of the wallet's own the node never had after a
@@ -1002,7 +1467,9 @@ export async function localSend(message) {
     // the node says it never had it.
     if (message?.type === "DUSK_UI_RESEND_TX") {
       const hash = String(message.hash ?? "");
-      const { meta, result, txEpoch } = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+      const { meta, result, txEpoch } = await withLifecycleLock(async () => {
+        assertWebOwner(originSession);
         const status = engineStatus();
         if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
         const meta = await getTxMeta(hash);
@@ -1020,14 +1487,14 @@ export async function localSend(message) {
           nodeUrl: meta.nodeUrl,
           at: meta.submittedAt,
         }).catch(async (error) => {
-          if (error?.data?.replaced) await patchTxMeta(hash, { status: "not_sent", recoveryReason: "replaced", signedTx: undefined }, { epoch: txEpoch }).catch(() => {});
-          else if (error?.data?.sent === "unknown") await patchTxMeta(hash, { status: "unknown", recoveryReason: "handover_unclear", lastCheckedAt: Date.now() }, { epoch: txEpoch }).catch(() => {});
+          if (error?.data?.replaced) await patchTxMeta(hash, { status: "not_sent", recoveryReason: "replaced", signedTx: undefined }, { epoch: txEpoch, lock: false }).catch(() => {});
+          else if (error?.data?.sent === "unknown") await patchTxMeta(hash, { status: "unknown", recoveryReason: "handover_unclear", lastCheckedAt: Date.now() }, { epoch: txEpoch, lock: false }).catch(() => {});
           throw error;
         });
-        await patchTxMeta(hash, { status: "submitted", lastCheckedAt: Date.now() }, { epoch: txEpoch });
+        await patchTxMeta(hash, { status: "submitted", lastCheckedAt: Date.now() }, { epoch: txEpoch, lock: false });
         return { meta, result, txEpoch };
       });
-      followSent(hash, { record: { ...meta, status: "submitted" }, nodeUrl: String(meta.nodeUrl ?? ""), txEpoch });
+      followSent(hash, { record: { ...meta, status: "submitted" }, nodeUrl: String(meta.nodeUrl ?? ""), txEpoch, originSession });
       return { ok: true, result: { hash: result?.hash ?? hash } };
     }
 
@@ -1037,19 +1504,30 @@ export async function localSend(message) {
     // went after all (txReconcile.js). One another took the place of goes.
     if (message?.type === "DUSK_UI_DROP_TX") {
       const hash = String(message.hash ?? "");
-      const meta = await getTxMeta(hash);
-      if (meta?.status === "unsent" && !meta.dontSendAt) {
-        // As the record is when it's written: one that went meanwhile isn't marked.
-        const stored = await patchTxMeta(hash, { dontSendAt: Date.now(), signedTx: undefined });
-        return { ok: true, result: stored?.dontSendAt ? { dropped: true, followed: true } : { dropped: false, went: stored?.status === "executed" || stored?.status === "failed" } };
-      }
-      const dropped = meta?.status === "not_sent";
-      if (dropped) await forgetTxs([hash]);
-      return { ok: true, result: { dropped } };
+      return await runWebOwner(async () => {
+        const meta = await getTxMeta(hash);
+        if (IS_WEB_BUILD) {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          if (meta && String(meta.walletId ?? "") !== String(status.accounts?.[0] ?? "")) {
+            return { ok: true, result: { dropped: false } };
+          }
+        }
+        if (meta?.status === "unsent" && !meta.dontSendAt) {
+          // As the record is when it's written: one that went meanwhile isn't marked.
+          const stored = await patchTxMeta(hash, { dontSendAt: Date.now(), signedTx: undefined }, { lock: false });
+          return { ok: true, result: stored?.dontSendAt ? { dropped: true, followed: true } : { dropped: false, went: stored?.status === "executed" || stored?.status === "failed" } };
+        }
+        const dropped = meta?.status === "not_sent";
+        if (dropped) await forgetTxs([hash], { lock: false });
+        return { ok: true, result: { dropped } };
+      });
     }
 
     // UI initiated transaction (from the wallet popup)
     if (message?.type === "DUSK_UI_SEND_TX") {
+      const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+      assertWebOwner(originSession);
       // A payment from Send (`sendId`) waits for the network where it
       // couldn't reach it before it went out, and can be called off until it
       // goes (waitingSends.js); any other send is tried once.
@@ -1090,11 +1568,18 @@ export async function localSend(message) {
         const hash = tried.result?.hash ?? "";
         if (!hash) return tried;
         const nodeUrl = tried.nodeUrl || (await getSettings())?.nodeUrl || "";
-        const record = submittedTxMeta(tried.baseParams, { walletId: String(tried.status.accounts?.[0] ?? ""), origin: "Wallet", nodeUrl, profileIndex: sendingProfile(tried.baseParams, tried.status), nullifiers: tried.result?.nullifiers }, walletSendFields(tried.baseParams, message));
-        await putTxMeta(hash, record, { epoch: tried.txEpoch }).catch(() => {});
-        return { ...tried, record };
+        const record = submittedTxMeta(tried.baseParams, { walletId: String(tried.status.accounts?.[0] ?? ""), origin: "Wallet", nodeUrl, profileIndex: sendingProfile(tried.baseParams, tried.status), nullifiers: tried.result?.nullifiers, nonce: tried.result?.nonce }, walletSendFields(tried.baseParams, message));
+        const persisted = await putTxMeta(hash, record, {
+          epoch: tried.txEpoch,
+          lock: false,
+          useDefaultFence: !IS_WEB_BUILD,
+          fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
+        }).catch(() => false);
+        return { ...tried, record, txPersisted: Boolean(persisted) };
       };
-      const attempt = ({ resend = false, found = null } = {}) => withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      const attempt = ({ waited = false, resend = false, found = null } = {}) => withLifecycleLock(async () => {
+        // Re-verify originating tab session inside the critical section on every attempt & retry.
+        assertWebOwner(originSession);
         const status = engineStatus();
         if (!status.isUnlocked) {
           throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
@@ -1134,18 +1619,33 @@ export async function localSend(message) {
             // A public one as it was signed: asked of the node by its nonce,
             // and sent again as it is where the node never had it (txReconcile.js).
             const signed = signedTxFields(handedOverTx({ hash }));
-            await putTxMeta(hash, unclearTxMeta(baseParams, sent, { ...walletSendFields(baseParams, message), ...signed }), { epoch: txEpoch }).catch(() => {});
+            const persisted = await putTxMeta(hash, unclearTxMeta(baseParams, sent, { ...walletSendFields(baseParams, message), ...signed }), {
+              epoch: txEpoch,
+              lock: false,
+              useDefaultFence: !IS_WEB_BUILD,
+              fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
+            }).catch(() => false);
+            if (!persisted) {
+              try {
+                error.data = { ...(error.data && typeof error.data === "object" ? error.data : {}), txPersisted: false };
+              } catch {
+                const wrapped = new Error(error?.message ?? String(error));
+                wrapped.data = { ...(error?.data && typeof error.data === "object" ? error.data : {}), txPersisted: false };
+                throw wrapped;
+              }
+            }
           }
           throw error;
         });
         return keptSent({ status, txEpoch, baseParams, result, nodeUrl });
-      });
+      }, { timeout: !waited });
       const { txEpoch, result, nodeUrl: sentOn, record } = sendId
         ? await sendWhenReachable({
             sendId,
             record: waitingRecordOf(message, await getSettings().then((settings) => ({ nodeUrl: settings.nodeUrl, profileIndex: Number(settings.selectedAccountIndex ?? 0) || 0 }))),
             attempt,
             host: waitingHost,
+            fence: IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined,
             // Sent again from Home's Send it now, in the place of the one Home said wasn't sent.
             replaces: typeof message.replaces === "string" && /^[\w-]{8,64}$/.test(message.replaces) ? message.replaces : "",
             // Gone out, or ended without: Android's notice of it waiting goes.
@@ -1157,7 +1657,7 @@ export async function localSend(message) {
       const hash = result?.hash ?? "";
       try {
         const nodeUrl = sentOn || (await getSettings())?.nodeUrl || "";
-        if (hash && record) followSent(hash, { record, nodeUrl, txEpoch, found: Boolean(result?.found) });
+        if (hash && record) followSent(hash, { record, nodeUrl, txEpoch, found: Boolean(result?.found), originSession });
       } catch {
         // best-effort
       }

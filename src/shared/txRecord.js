@@ -29,7 +29,7 @@ export function typedRecipientName(value) {
  * @param {{ walletId?: string, origin: string, nodeUrl: string, profileIndex: number, nullifiers?: unknown }} sent
  * @param {object} [extras] - what only the caller knows
  */
-export function submittedTxMeta(params, { walletId, origin, nodeUrl, profileIndex, nullifiers }, extras = {}) {
+export function submittedTxMeta(params, { walletId, origin, nodeUrl, profileIndex, nullifiers, nonce }, extras = {}) {
   const kind = String(params?.kind ?? "");
   const call = kind === TX_KIND.CONTRACT_CALL;
   const pendingNullifiers = normalizeNullifiers(nullifiers);
@@ -45,6 +45,7 @@ export function submittedTxMeta(params, { walletId, origin, nodeUrl, profileInde
     kind,
     privacy: params?.privacy ? String(params.privacy) : undefined,
     profileIndex,
+    nonce: nonce !== undefined && nonce !== null && /^\d+$/.test(String(nonce)) ? String(nonce) : undefined,
     to: params?.to ? String(params.to) : undefined,
     amount: text(params?.amount),
     deposit: text(params?.deposit),

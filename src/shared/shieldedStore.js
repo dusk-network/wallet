@@ -13,6 +13,68 @@ const STORE_META = "meta";
 const STORE_NOTES = "notes";
 const STORE_SPENT = "spent";
 const STORE_PENDING = "pending";
+const RESET_EPOCH_KEY = "__reset_epoch__";
+const walletEpochKey = (walletId) => `__wallet_epoch__::${String(walletId || "")}`;
+
+export class StaleShieldedEpochError extends Error {
+  constructor() {
+    super("Shielded store was reset while syncing");
+    this.name = "StaleShieldedEpochError";
+  }
+}
+
+async function readEpochKey(key, errorMessage) {
+  const db = await openDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_META], "readonly");
+    const req = tx.objectStore(STORE_META).get(key);
+    req.onsuccess = () => resolve(Number(req.result?.epoch ?? 0) || 0);
+    req.onerror = () => reject(req.error || new Error(errorMessage));
+  });
+}
+
+export const getShieldedEpoch = () => readEpochKey(RESET_EPOCH_KEY, "Failed to read shielded epoch");
+
+export function getWalletShieldedEpoch(walletId) {
+  const id = String(walletId ?? "").trim();
+  return id ? readEpochKey(walletEpochKey(id), "Failed to read wallet shielded epoch") : Promise.resolve(0);
+}
+
+const needsEpochMeta = (expectedEpoch, walletId, expectedWalletEpoch) =>
+  Number.isInteger(expectedEpoch) || (Boolean(String(walletId ?? "").trim()) && Number.isInteger(expectedWalletEpoch));
+
+// Run a readwrite IDB transaction with atomic reset + per-wallet epoch checks queued first.
+function runEpochWriteTx(db, baseStores, { signal, expectedEpoch, walletId = "", expectedWalletEpoch, errorMessage }, work) {
+  const txStores =
+    needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch) && !baseStores.includes(STORE_META)
+      ? [...baseStores, STORE_META]
+      : baseStores;
+  let staleEpoch = false;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(txStores, "readwrite");
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error(errorMessage));
+    abortWithSignal(tx, signal);
+    const abortIfStale = (actual, expected) => {
+      if (actual !== expected) {
+        staleEpoch = true;
+        try {
+          tx.abort();
+        } catch {}
+      }
+    };
+    if (Number.isInteger(expectedEpoch)) {
+      const req = tx.objectStore(STORE_META).get(RESET_EPOCH_KEY);
+      req.onsuccess = () => abortIfStale(Number(req.result?.epoch ?? 0) || 0, expectedEpoch);
+    }
+    const wid = String(walletId ?? "").trim();
+    if (wid && Number.isInteger(expectedWalletEpoch)) {
+      const wreq = tx.objectStore(STORE_META).get(walletEpochKey(wid));
+      wreq.onsuccess = () => abortIfStale(Number(wreq.result?.epoch ?? 0) || 0, expectedWalletEpoch);
+    }
+    work(tx, () => staleEpoch);
+  });
+}
 
 /** @type {Promise<IDBDatabase> | null} */
 let dbPromise = null;
@@ -121,46 +183,48 @@ export async function getShieldedMeta(networkKey, walletId, profileIndex = 0) {
   });
 }
 
-export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPatch, signal) {
+export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPatch, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   const key = ownerKey(networkKey, walletId, profileIndex);
 
-  const prev = (await getShieldedMeta(networkKey, walletId, profileIndex)) || {
-    ownerKey: key,
-    networkKey: String(networkKey),
-    walletId: String(walletId || ""),
-    profileIndex: Number(profileIndex),
-  };
-
   signal?.throwIfAborted();
-  const next = {
-    ...prev,
-    ...metaPatch,
-    ownerKey: key,
-    networkKey: String(networkKey),
-    walletId: String(walletId || ""),
-    profileIndex: Number(profileIndex),
-    updatedAt: Date.now(),
-  };
+  let written = null;
 
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_META], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to write meta"));
-    abortWithSignal(tx, signal);
-    tx.objectStore(STORE_META).put(next);
-  });
+  await runEpochWriteTx(
+    db,
+    [STORE_META],
+    { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to write meta" },
+    (tx) => {
+      const metaStore = tx.objectStore(STORE_META);
+      const req = metaStore.get(key);
+      req.onsuccess = () => {
+        const prev = req.result || {
+          ownerKey: key,
+          networkKey: String(networkKey),
+          walletId: String(walletId || ""),
+          profileIndex: Number(profileIndex),
+        };
+        written = {
+          ...prev,
+          ...metaPatch,
+          ownerKey: key,
+          networkKey: String(networkKey),
+          walletId: String(walletId || ""),
+          profileIndex: Number(profileIndex),
+          updatedAt: Date.now(),
+        };
+        metaStore.put(written);
+      };
+    }
+  );
 
-  return next;
+  return written;
 }
 
-export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0, defaults = {}) {
+export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0, defaults = {}, expectedEpoch, expectedWalletEpoch) {
   let cur = await getShieldedMeta(networkKey, walletId, profileIndex);
   if (cur) return cur;
 
-  // defaults:
-  // - checkpointBookmark, checkpointBlock
-  // - cursorBookmark, cursorBlock
   const created = {
     ownerKey: ownerKey(networkKey, walletId, profileIndex),
     networkKey: String(networkKey),
@@ -174,19 +238,20 @@ export async function ensureShieldedMeta(networkKey, walletId, profileIndex = 0,
   };
 
   const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_META], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to create meta"));
-    // Recheck within the write transaction: a sync may have committed since
-    // the initial lookup. Never replace its cursor/anchor with defaults.
-    const store = tx.objectStore(STORE_META);
-    const request = store.get(created.ownerKey);
-    request.onsuccess = () => {
-      cur = request.result;
-      if (!cur) store.put(created);
-    };
-  });
+  await runEpochWriteTx(
+    db,
+    [STORE_META],
+    { expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to create meta" },
+    (tx) => {
+      // Recheck within the write transaction: a sync may have committed since the initial lookup.
+      const store = tx.objectStore(STORE_META);
+      const request = store.get(created.ownerKey);
+      request.onsuccess = () => {
+        cur = request.result;
+        if (!cur) store.put(created);
+      };
+    }
+  );
   return cur || created;
 }
 
@@ -201,34 +266,33 @@ export function metaCursor(meta) {
 // Notes
 // ---------------------------------------------------------------------------
 
-export async function clearNotes(networkKey, walletId, profileIndex = 0, { signal, resetMeta = false, preservePending = false } = {}) {
+export async function clearNotes(networkKey, walletId, profileIndex = 0, { signal, resetMeta = false, preservePending = false, expectedEpoch, expectedWalletEpoch } = {}) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
-  const stores = [STORE_SPENT, STORE_NOTES];
-  if (!preservePending) stores.push(STORE_PENDING);
+  const stores = preservePending ? [STORE_SPENT, STORE_NOTES] : [STORE_SPENT, STORE_NOTES, STORE_PENDING];
+  const baseStores = resetMeta ? [...stores, STORE_META] : stores;
 
-  // Clear notes and their cursor atomically. Reorg recovery keeps reservations
-  // until the transaction lifecycle decides whether they can be released.
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(resetMeta ? [...stores, STORE_META] : stores, "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to clear shielded cache"));
-    abortWithSignal(tx, signal);
-    if (resetMeta) tx.objectStore(STORE_META).delete(ok);
-    for (const name of stores) {
-      const req = tx.objectStore(name).index("byOwner").openCursor(IDBKeyRange.only(ok));
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) return;
-        cursor.delete();
-        cursor.continue();
-      };
+  await runEpochWriteTx(
+    db,
+    baseStores,
+    { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to clear shielded cache" },
+    (tx) => {
+      if (resetMeta) tx.objectStore(STORE_META).delete(ok);
+      for (const name of stores) {
+        const req = tx.objectStore(name).index("byOwner").openCursor(IDBKeyRange.only(ok));
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          cursor.delete();
+          cursor.continue();
+        };
+      }
     }
-  });
+  );
 }
 
-export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, signal, syncMeta) {
+export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, signal, syncMeta, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -252,36 +316,49 @@ export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, 
   }
 
   if (!entries.length && !syncMeta) return 0;
-  const previousMeta = syncMeta ? await getShieldedMeta(networkKey, walletId, profileIndex) : null;
   signal?.throwIfAborted();
 
-  // Discovered notes must never be committed without their matching chain anchor.
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(syncMeta ? [STORE_NOTES, STORE_META] : [STORE_NOTES], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to write notes"));
-    abortWithSignal(tx, signal);
+  await runEpochWriteTx(
+    db,
+    syncMeta ? [STORE_NOTES, STORE_META] : [STORE_NOTES],
+    { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to write notes" },
+    (tx) => {
+      const writeNotes = () => {
+        const store = tx.objectStore(STORE_NOTES);
+        for (const e of entries) {
+          store.put({
+            id: noteId(ok, e.keyHex),
+            ownerKey: ok,
+            networkKey: String(networkKey),
+            walletId: String(walletId || ""),
+            profileIndex: Number(profileIndex),
+            noteKey: e.keyHex,
+            noteValue: e.buf,
+            updatedAt: Date.now(),
+          });
+        }
+      };
 
-    if (syncMeta) {
-      tx.objectStore(STORE_META).put({
-        ...previousMeta, ...syncMeta, ownerKey: ok, networkKey: String(networkKey),
-        walletId: String(walletId || ""), profileIndex: Number(profileIndex), updatedAt: Date.now(),
-      });
+      if (syncMeta) {
+        const metaStore = tx.objectStore(STORE_META);
+        const req = metaStore.get(ok);
+        req.onsuccess = () => {
+          metaStore.put({
+            ...(req.result || null),
+            ...syncMeta,
+            ownerKey: ok,
+            networkKey: String(networkKey),
+            walletId: String(walletId || ""),
+            profileIndex: Number(profileIndex),
+            updatedAt: Date.now(),
+          });
+          writeNotes();
+        };
+      } else {
+        writeNotes();
+      }
     }
-    const store = tx.objectStore(STORE_NOTES);
-    for (const e of entries) {
-      store.put({
-        id: noteId(ok, e.keyHex),
-        ownerKey: ok,
-        networkKey: String(networkKey),
-        walletId: String(walletId || ""),
-        profileIndex: Number(profileIndex),
-        noteKey: e.keyHex,
-        noteValue: e.buf,
-        updatedAt: Date.now(),
-      });
-    }
-  });
+  );
 
   return entries.length;
 }
@@ -478,7 +555,7 @@ export async function getSpentNullifiers(networkKey, walletId, profileIndex = 0)
  * `fence`, when given, is asked right before the write: false keeps nothing
  * (the wallet that sent it was locked or reset meanwhile).
  */
-export async function putPendingNullifiers(networkKey, walletId, profileIndex, nullifiers, txHash, { fence } = {}) {
+export async function putPendingNullifiers(networkKey, walletId, profileIndex, nullifiers, txHash, { fence, expectedEpoch, expectedWalletEpoch } = {}) {
   const db = await openDb();
   const ok = ownerKey(networkKey, walletId, profileIndex);
   const hash = String(txHash || "");
@@ -511,15 +588,20 @@ export async function putPendingNullifiers(networkKey, walletId, profileIndex, n
   // Asked with no wait before the write begins, so a reset's clear comes after it or refuses it.
   if (fence && !fence()) return 0;
 
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PENDING], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () =>
-      reject(tx.error || new Error("Failed to write pending"));
-
-    const store = tx.objectStore(STORE_PENDING);
-    for (const r of rows) store.put(r);
-  });
+  try {
+    await runEpochWriteTx(
+      db,
+      [STORE_PENDING],
+      { expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to write pending" },
+      (tx) => {
+        const store = tx.objectStore(STORE_PENDING);
+        for (const r of rows) store.put(r);
+      }
+    );
+  } catch (err) {
+    if (err instanceof StaleShieldedEpochError) return 0;
+    throw err;
+  }
 
   return rows.length;
 }
@@ -590,7 +672,7 @@ export async function clearPendingNullifiersForTx(networkKey, walletId, profileI
  * Move notes from unspent -> spent for the provided nullifiers, and clear any
  * pending reservation for them.
  */
-export async function markNullifiersSpent(networkKey, walletId, profileIndex, nullifiers, signal) {
+export async function markNullifiersSpent(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -607,47 +689,45 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
   }
   if (!hexes.length) return 0;
 
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_NOTES, STORE_SPENT, STORE_PENDING], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () =>
-      reject(tx.error || new Error("Failed to mark spent"));
-    abortWithSignal(tx, signal);
+  await runEpochWriteTx(
+    db,
+    [STORE_NOTES, STORE_SPENT, STORE_PENDING],
+    { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to mark spent" },
+    (tx, isStale) => {
+      const notes = tx.objectStore(STORE_NOTES);
+      const spent = tx.objectStore(STORE_SPENT);
+      const pending = tx.objectStore(STORE_PENDING);
 
-    const notes = tx.objectStore(STORE_NOTES);
-    const spent = tx.objectStore(STORE_SPENT);
-    const pending = tx.objectStore(STORE_PENDING);
-
-    for (const hex of hexes) {
-      const id = makeId(ok, hex);
-      const req = notes.get(id);
-      req.onsuccess = () => {
-        const row = req.result;
-        if (row) {
-          spent.put({
-            id,
-            ownerKey: ok,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-            nullifier: hex,
-            noteKey: row.noteKey,
-            noteValue: row.noteValue,
-            spentAt: Date.now(),
-          });
-          notes.delete(id);
-        }
-        // Always clear pending reservation if present.
-        pending.delete(id);
-      };
-      req.onerror = () => {
-        // still clear pending best-effort
-        try {
+      for (const hex of hexes) {
+        const id = makeId(ok, hex);
+        const req = notes.get(id);
+        req.onsuccess = () => {
+          const row = req.result;
+          if (row) {
+            spent.put({
+              id,
+              ownerKey: ok,
+              networkKey: String(networkKey),
+              walletId: String(walletId || ""),
+              profileIndex: Number(profileIndex),
+              nullifier: hex,
+              noteKey: row.noteKey,
+              noteValue: row.noteValue,
+              spentAt: Date.now(),
+            });
+            notes.delete(id);
+          }
           pending.delete(id);
-        } catch {}
-      };
+        };
+        req.onerror = () => {
+          if (isStale()) return;
+          try {
+            pending.delete(id);
+          } catch {}
+        };
+      }
     }
-  });
+  );
 
   return hexes.length;
 }
@@ -655,7 +735,7 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
 /**
  * Move notes from spent -> unspent.
  */
-export async function unspendNullifiers(networkKey, walletId, profileIndex, nullifiers, signal) {
+export async function unspendNullifiers(networkKey, walletId, profileIndex, nullifiers, signal, expectedEpoch, expectedWalletEpoch) {
   const db = await openDb();
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
@@ -672,36 +752,36 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
   }
   if (!hexes.length) return 0;
 
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_SPENT, STORE_NOTES], "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to unspend"));
-    abortWithSignal(tx, signal);
+  await runEpochWriteTx(
+    db,
+    [STORE_SPENT, STORE_NOTES],
+    { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to unspend" },
+    (tx) => {
+      const spent = tx.objectStore(STORE_SPENT);
+      const notes = tx.objectStore(STORE_NOTES);
 
-    const spent = tx.objectStore(STORE_SPENT);
-    const notes = tx.objectStore(STORE_NOTES);
-
-    for (const hex of hexes) {
-      const id = makeId(ok, hex);
-      const req = spent.get(id);
-      req.onsuccess = () => {
-        const row = req.result;
-        if (row) {
-          notes.put({
-            id,
-            ownerKey: ok,
-            networkKey: String(networkKey),
-            walletId: String(walletId || ""),
-            profileIndex: Number(profileIndex),
-            noteKey: row.noteKey ?? hex,
-            noteValue: row.noteValue,
-            updatedAt: Date.now(),
-          });
-          spent.delete(id);
-        }
-      };
+      for (const hex of hexes) {
+        const id = makeId(ok, hex);
+        const req = spent.get(id);
+        req.onsuccess = () => {
+          const row = req.result;
+          if (row) {
+            notes.put({
+              id,
+              ownerKey: ok,
+              networkKey: String(networkKey),
+              walletId: String(walletId || ""),
+              profileIndex: Number(profileIndex),
+              noteKey: row.noteKey ?? hex,
+              noteValue: row.noteValue,
+              updatedAt: Date.now(),
+            });
+            spent.delete(id);
+          }
+        };
+      }
     }
-  });
+  );
 
   return hexes.length;
 }
@@ -720,6 +800,15 @@ export async function forgetWalletNotes(walletId) {
     const tx = db.transaction([STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING], "readwrite");
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to clear the wallet's shielded cache"));
+    // Bump this wallet's durable epoch atomically with removing its rows so any late
+    // in-flight write for this removed wallet aborts cleanly without disturbing other wallets.
+    const metaStore = tx.objectStore(STORE_META);
+    const wKey = walletEpochKey(id);
+    const epochReq = metaStore.get(wKey);
+    epochReq.onsuccess = () => {
+      const nextEpoch = (Number(epochReq.result?.epoch ?? 0) || 0) + 1;
+      metaStore.put({ ownerKey: wKey, epoch: nextEpoch });
+    };
     for (const name of [STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING]) {
       const req = tx.objectStore(name).openCursor();
       req.onsuccess = () => {
@@ -739,7 +828,13 @@ export async function clearShieldedStore() {
     const tx = db.transaction([STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING], "readwrite");
     tx.oncomplete = () => resolve(true);
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("Failed to clear the shielded cache"));
-    for (const name of [STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING]) tx.objectStore(name).clear();
+    const metaStore = tx.objectStore(STORE_META);
+    const req = metaStore.get(RESET_EPOCH_KEY);
+    req.onsuccess = () => {
+      const nextEpoch = (Number(req.result?.epoch ?? 0) || 0) + 1;
+      for (const name of [STORE_META, STORE_NOTES, STORE_SPENT, STORE_PENDING]) tx.objectStore(name).clear();
+      metaStore.put({ ownerKey: RESET_EPOCH_KEY, epoch: nextEpoch });
+    };
   });
 }
 

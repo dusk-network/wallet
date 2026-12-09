@@ -141,6 +141,21 @@ const publicOf = ({ id, n }) => ({ id, n });
 // Extension/web: sealed phrases in platform storage
 // ---------------------------------------------------------------------------
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
+// Maps each wallet object returned by createVault() on web to the exact verified
+// v2 vault record written, so Create/Restore can bind session claims to it.
+const committedVaultRecords = IS_WEB_BUILD ? /*#__PURE__*/ new WeakMap() : null;
+let pendingVaultClearCheck = null;
+
+export function committedVaultRecord(wallet) {
+  return committedVaultRecords && wallet && typeof wallet === "object" ? (committedVaultRecords.get(wallet) ?? null) : null;
+}
+
+export function armVaultClearCheck(fn) {
+  if (IS_WEB_BUILD) pendingVaultClearCheck = typeof fn === "function" ? fn : null;
+}
+
 /** A phrase sealed as v1 seals it: what v1's vault is, and each v2 wallet holds. */
 function isSealed(value) {
   return Boolean(
@@ -229,8 +244,21 @@ async function readV2() {
 // open with their keyring to their phrase, every other wallet is as it was,
 // and those in `gone` are gone. Otherwise, a read back that failed included,
 // v2 is put back as it was (`previous`, null for none), and it throws.
-async function writeV2(next, { previous, changed = [], gone = [] }) {
-  await storage.set({ [STORAGE_KEYS.VAULT_V2]: next });
+async function writeV2(next, { previous, requireEmpty = false, changed = [], gone = [], beforeCommit, onCommitted, onAbort, canRollback }) {
+  if (IS_WEB_BUILD && requireEmpty) {
+    const { v1: curV1, v2: curV2 } = await readStored();
+    if (curV1 !== null || curV2 !== null) {
+      onAbort?.();
+      throw Object.assign(new Error("A wallet vault already exists. Reset it first."), { staleVault: true });
+    }
+  }
+  beforeCommit?.();
+  try {
+    await storage.set({ [STORAGE_KEYS.VAULT_V2]: next });
+  } catch (err) {
+    onAbort?.();
+    throw err;
+  }
   const ok = await (async () => {
     const back = await readV2();
     if (!isVaultV2(back) || back.wallets.length !== next.wallets.length) return false;
@@ -245,34 +273,82 @@ async function writeV2(next, { previous, changed = [], gone = [] }) {
     }
     return true;
   })().catch(() => false);
-  if (ok) return;
-  await (previous ? storage.set({ [STORAGE_KEYS.VAULT_V2]: previous }) : storage.remove(STORAGE_KEYS.VAULT_V2)).catch(() => {});
+  if (ok) {
+    onCommitted?.(next);
+    return;
+  }
+  // Re-read storage and roll back ONLY if our exact `next` record is still stored
+  // and the originating session (when fenced) still holds authority.
+  // Never resurrect `previous` into cleared storage, never overwrite or delete a
+  // concurrent v2 or future-version replacement vault, and fail closed if the re-read fails.
+  const current = await readV2().catch(() => undefined);
+  if (current !== undefined && current !== null && sameRecord(current, next) && (!canRollback || canRollback())) {
+    await (previous ? storage.set({ [STORAGE_KEYS.VAULT_V2]: previous }) : storage.remove(STORAGE_KEYS.VAULT_V2)).catch(() => {});
+  }
+  onAbort?.();
   throw new Error(NOT_SAVED);
 }
 
 // v1's phrase into v2, then v1 gone: v1's record copied over as it is, unless
 // v2 opens to the phrase already (a move cut short after its write, or the
 // same phrase), then v2 read back and opened with the password, and only then
-// v1 removed. Returns the wallet that holds the phrase.
-async function moveV1(v1, mnemonic, keys, opened) {
-  const v2 = await readV2();
+// v1 removed. Returns the wallet that holds the phrase and the exact migrated v2 record.
+async function moveV1(v1, mnemonic, keys, opened, commit = {}, expectedV2 = null) {
+  const { beforeCommit, onCommitted, onAbort, canRollback } = commit;
+  const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
+  // Compute the deterministic v1 wallet ID BEFORE reading storage so there is no
+  // async WebCrypto gap between the stale-vault check and writeV2's commit.
+  const id = same ? null : await v1WalletId(v1);
+  const { v1: currentV1, v2 } = await readStored();
+  const v2Changed = expectedV2 === null ? v2 !== null : !v2 || !sameRecord(v2, expectedV2);
+  if (!currentV1 || !sameRecord(currentV1, v1) || v2Changed) {
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+  }
   if (v2 !== null && !isVaultV2(v2)) throw new Error(UNSUPPORTED);
   const wallets = v2?.wallets ?? [];
-  const same = opened.find((w) => samePhrase(w.mnemonic, mnemonic));
   if (same) {
-    const back = (await readV2())?.wallets?.find((w) => w.id === same.id);
+    const back = wallets.find((w) => w.id === same.id);
     if (!back || !samePhrase(await openSealed(back, keys), mnemonic)) throw new Error("The wallet vault couldn't be moved");
-    await storage.remove(STORAGE_KEYS.VAULT);
-    return publicOf(same);
+    // Re-read BOTH keys after decryption: never delete v1 if v1 changed OR if
+    // any v2 wallet was removed or replaced while decrypting.
+    const after = await readStored();
+    if (!after.v1 || !sameRecord(after.v1, v1) || !after.v2 || !sameRecord(after.v2, v2)) {
+      throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+    }
+    beforeCommit?.();
+    try {
+      await storage.remove(STORAGE_KEYS.VAULT);
+    } catch (err) {
+      onAbort?.();
+      throw err;
+    }
+    onCommitted?.();
+    return { wallet: publicOf(same), migratedV2: v2 };
   }
-  const id = await v1WalletId(v1);
   // A copy of v1 that doesn't open is no copy: v1's record takes its place.
+  // Never overwrite a live decryptable v2 wallet that collides with v1's deterministic ID.
   const broken = wallets.find((w) => w.id === id);
+  if (broken && opened.some((o) => o.id === id)) {
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+  }
   const holder = { id, n: broken?.n ?? nextNumber([...wallets, ...opened]), ...sealedOf(v1) };
   const next = { version: VAULT_VERSION, wallets: broken ? wallets.map((w) => (w.id === id ? holder : w)) : [...wallets, holder] };
-  await writeV2(next, { previous: v2, changed: [{ id, mnemonic, keys }] });
-  await storage.remove(STORAGE_KEYS.VAULT);
-  return publicOf(holder);
+  await writeV2(next, { previous: v2, changed: [{ id, mnemonic, keys }], beforeCommit, onCommitted, onAbort, canRollback });
+  // Re-read BOTH keys after writeV2's async decryption check: never delete v1 if
+  // v1 changed OR if v2 was removed or replaced meanwhile.
+  const after = await readStored();
+  if (!after.v1 || !sameRecord(after.v1, v1) || !after.v2 || !sameRecord(after.v2, next)) {
+    throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+  }
+  beforeCommit?.();
+  try {
+    await storage.remove(STORAGE_KEYS.VAULT);
+  } catch (err) {
+    onAbort?.();
+    throw err;
+  }
+  onCommitted?.();
+  return { wallet: publicOf(holder), migratedV2: next };
 }
 
 // Every wallet the password opens, with v1's moved in when it opens: the
@@ -280,7 +356,7 @@ async function moveV1(v1, mnemonic, keys, opened) {
 // `opened` is empty for a password that opens nothing; `v1Left` says v1 opened
 // but couldn't be moved this time, and stays. `keys` are the password's, for
 // a change to seal with.
-async function openVault(password) {
+async function openVault(password, commit = {}) {
   const { v1, v2 } = await readStored();
   if (!v1 && !v2) throw new Error(NO_VAULT);
   // A vault this version can't read stays as it is; v1's phrase beside it
@@ -295,19 +371,41 @@ async function openVault(password) {
   ).filter((w) => w.mnemonic !== null);
   const fromV1 = isSealed(v1) ? await openSealed(v1, keys) : null;
   let v1Left = false;
+  let migratedV2 = null;
   if (fromV1 !== null) {
     let moved;
     try {
-      moved = await moveV1(v1, fromV1, keys, opened);
-    } catch {
+      const res = await moveV1(v1, fromV1, keys, opened, commit, v2);
+      moved = res.wallet;
+      migratedV2 = res.migratedV2;
+    } catch (err) {
+      // Never resurrect or unlock a v1 vault that was cleared, replaced, or revoked while decrypting/moving.
+      if (err?.staleVault || err?.vaultLocked) throw err;
+      // Compute v1's ID BEFORE re-checking storage below so a clear or replacement
+      // during the async WebCrypto digest cannot return a stale mnemonic.
+      const id = await v1WalletId(v1);
       // v1 stays, and opens this time as it did before: the next unlock moves it.
       v1Left = true;
-      moved = { id: await v1WalletId(v1), n: nextNumber([...wallets, ...opened]) };
+      moved = { id, n: nextNumber([...wallets, ...opened]) };
     }
     if (!opened.some((w) => w.id === moved.id || samePhrase(w.mnemonic, fromV1))) opened.push({ ...moved, mnemonic: fromV1 });
   }
   opened.sort(byNumber);
-  return { record: await readV2(), opened, v1Left, keys };
+  if (v1Left) {
+    // Only return the legacy fallback after positively verifying v1 and every pre-existing v2 wallet
+    // are still intact with no further async gaps; propagate storage read errors (fail-closed).
+    const { v1: currentV1, v2: currentV2 } = await readStored();
+    const preV2Wallets = isVaultV2(v2) ? v2.wallets : [];
+    const preV2Intact = preV2Wallets.every((want) => {
+      const got = isVaultV2(currentV2) ? currentV2.wallets.find((w) => w.id === want.id) : null;
+      return Boolean(got && sameRecord(got, want));
+    });
+    if (!currentV1 || !sameRecord(currentV1, v1) || !preV2Intact) {
+      throw Object.assign(new Error(NO_VAULT), { staleVault: true });
+    }
+    return { record: currentV2, opened, v1Left, keys, migratedV2: null };
+  }
+  return { record: await readV2(), opened, v1Left, keys, migratedV2 };
 }
 
 // ---------------------------------------------------------------------------
@@ -638,10 +736,9 @@ export function createVault(mnemonic, password) {
     const { v1, v2 } = await readStored();
     if (v1 || v2) throw new Error("A wallet vault already exists. Reset it first.");
     const keys = keyring(p);
-    await writeV2(
-      { version: VAULT_VERSION, wallets: [{ ...wallet, ...(await seal(m, keys, freshSalt())) }] },
-      { previous: null, changed: [{ id: wallet.id, mnemonic: m, keys }] }
-    );
+    const next = { version: VAULT_VERSION, wallets: [{ ...wallet, ...(await seal(m, keys, freshSalt())) }] };
+    await writeV2(next, { previous: null, requireEmpty: IS_WEB_BUILD, changed: [{ id: wallet.id, mnemonic: m, keys }] });
+    if (IS_WEB_BUILD) committedVaultRecords.set(wallet, next);
     await resetUnlockFailures();
     return wallet;
   });
@@ -660,10 +757,12 @@ export function unlockVault(password) {
       await resetUnlockFailures();
       return { wallets };
     }
-    const { opened } = await openVault(p);
+    const { opened, migratedV2 } = await openVault(p);
     if (!opened.length) throw await incorrectPassword();
     await resetUnlockFailures();
-    return { wallets: opened };
+    const result = { wallets: opened };
+    if (IS_WEB_BUILD && migratedV2) committedVaultRecords.set(result, migratedV2);
+    return result;
   });
 }
 
@@ -694,14 +793,26 @@ export function checkResetPassword(password) {
   return vaultLock(async () => {
     const p = String(password ?? "");
     let opened;
+    let migratedV2 = null;
     try {
-      opened = isTauriRuntime() ? (await tauriOpen(p)).wallets : (await openVault(p)).opened;
+      if (isTauriRuntime()) {
+        opened = (await tauriOpen(p)).wallets;
+      } else {
+        const res = await openVault(p);
+        opened = res.opened;
+        migratedV2 = res.migratedV2 ?? null;
+      }
     } catch (error) {
-      if (error?.message === UNSUPPORTED || error?.message === NO_VAULT) return;
+      if (!error?.staleVault && (error?.message === UNSUPPORTED || error?.message === NO_VAULT)) return;
       throw error;
     }
     if (!opened.length) throw await incorrectPassword();
     await resetUnlockFailures();
+    if (IS_WEB_BUILD && migratedV2) {
+      const token = {};
+      committedVaultRecords.set(token, migratedV2);
+      return token;
+    }
   });
 }
 
@@ -709,7 +820,7 @@ export function checkResetPassword(password) {
 // one that doesn't open every wallet in `held` (the IDs of those unlocked
 // with one password) included, and while v1 is still to move (a write just
 // failed; the next try moves it).
-async function openForChange(password, held = []) {
+async function openForChange(password, held = [], commit = {}) {
   const ofEvery = (opened) => held.every((id) => opened.some((w) => w.id === id));
   if (isTauriRuntime()) {
     const { wallets, v1Left } = await tauriOpen(password);
@@ -718,7 +829,7 @@ async function openForChange(password, held = []) {
     if (v1Left) throw new Error(NOT_SAVED);
     return { record: null, opened: wallets };
   }
-  const { record, opened, v1Left, keys } = await openVault(password);
+  const { record, opened, v1Left, keys } = await openVault(password, commit);
   if (!opened.length || !ofEvery(opened)) throw await incorrectPassword();
   await resetUnlockFailures();
   if (record !== null && !isVaultV2(record)) throw new Error(UNSUPPORTED);
@@ -731,15 +842,16 @@ async function openForChange(password, held = []) {
  * whose phrase is here already is refused (DUPLICATE_PHRASE).
  * @param {string} mnemonic
  * @param {string} password
- * @param {{ held?: string[] }} [opts] - the IDs of the wallets unlocked now:
+ * @param {{ held?: string[], beforeCommit?: () => void, onCommitted?: (next?: object) => void, onAbort?: () => void, canRollback?: () => boolean }} [opts] - the IDs of the wallets unlocked now:
  *   the password must open each of them
  * @returns {Promise<{ id: string, n: number }>}
  */
-export function addVaultWallet(mnemonic, password, { held = [] } = {}) {
+export function addVaultWallet(mnemonic, password, { held = [], beforeCommit, onCommitted, onAbort, canRollback } = {}) {
   return vaultLock(async () => {
     const m = String(mnemonic ?? "").trim();
     const p = String(password ?? "");
-    const { record, opened, keys } = await openForChange(p, held);
+    const commit = { beforeCommit, onCommitted, onAbort, canRollback };
+    const { record, opened, keys } = await openForChange(p, held, commit);
     if (opened.some((w) => samePhrase(w.mnemonic, m))) throw new Error(DUPLICATE_PHRASE);
     const wallet = { id: newWalletId(), n: nextNumber([...(record?.wallets ?? []), ...opened]) };
 
@@ -757,7 +869,7 @@ export function addVaultWallet(mnemonic, password, { held = [] } = {}) {
     const like = record.wallets.find((w) => opened.some((o) => o.id === w.id)) ?? freshSalt();
     await writeV2(
       { version: VAULT_VERSION, wallets: [...record.wallets, { ...wallet, ...(await seal(m, keys, like)) }] },
-      { previous: record, changed: [{ id: wallet.id, mnemonic: m, keys }] }
+      { previous: record, changed: [{ id: wallet.id, mnemonic: m, keys }], ...commit }
     );
     return wallet;
   });
@@ -768,12 +880,13 @@ export function addVaultWallet(mnemonic, password, { held = [] } = {}) {
  * are. The only wallet here isn't removed (Reset removes it).
  * @param {string} id
  * @param {string} password
+ * @param {{ beforeCommit?: () => void, onCommitted?: (next?: object) => void, onAbort?: () => void, canRollback?: () => boolean }} [commit]
  */
-export function removeVaultWallet(id, password) {
+export function removeVaultWallet(id, password, commit = {}) {
   return vaultLock(async () => {
     const key = String(id ?? "");
     const p = String(password ?? "");
-    const { record, opened } = await openForChange(p);
+    const { record, opened } = await openForChange(p, [], commit);
     // The password must open the wallet it removes.
     if (!opened.some((w) => w.id === key)) {
       if ((record?.wallets ?? []).some((w) => w.id === key)) throw await incorrectPassword();
@@ -793,7 +906,7 @@ export function removeVaultWallet(id, password) {
     if (record.wallets.filter(isWallet).length < 2) throw new Error("This is the only wallet here. Reset removes it.");
     await writeV2(
       { version: VAULT_VERSION, wallets: record.wallets.filter((w) => w.id !== key) },
-      { previous: record, gone: [key] }
+      { previous: record, gone: [key], ...commit }
     );
     return true;
   });
@@ -804,16 +917,17 @@ export function removeVaultWallet(id, password) {
  * phrase it doesn't open stays as it is.
  * @param {string} password
  * @param {string} newPassword
- * @param {{ held?: string[] }} [opts] - the IDs of the wallets unlocked now:
+ * @param {{ held?: string[], beforeCommit?: () => void, onCommitted?: (next?: object) => void, onAbort?: () => void, canRollback?: () => boolean }} [opts] - the IDs of the wallets unlocked now:
  *   the password must open each of them
  */
-export function changeVaultPassword(password, newPassword, { held = [] } = {}) {
+export function changeVaultPassword(password, newPassword, { held = [], beforeCommit, onCommitted, onAbort, canRollback } = {}) {
   return vaultLock(async () => {
     const p = String(password ?? "");
     const np = String(newPassword ?? "");
     if (!np) throw new Error("Enter a new password.");
 
-    const { record, opened } = await openForChange(p, held);
+    const commit = { beforeCommit, onCommitted, onAbort, canRollback };
+    const { record, opened } = await openForChange(p, held, commit);
     // The app: a new snapshot, sealed with the new password.
     if (isTauriRuntime()) {
       await strongholdReseal(np, opened);
@@ -831,6 +945,7 @@ export function changeVaultPassword(password, newPassword, { held = [] } = {}) {
       {
         previous: record,
         changed: [...phrases].map(([id, mnemonic]) => ({ id, mnemonic, keys })),
+        ...commit,
       }
     );
     return true;
@@ -859,6 +974,11 @@ export function vaultPhrase(password, id) {
 /** Remove every wallet's phrase: the vault, v1's too, and the unlock guard. */
 export function clearVault() {
   return vaultLock(async () => {
+    if (IS_WEB_BUILD && pendingVaultClearCheck) {
+      const check = pendingVaultClearCheck;
+      pendingVaultClearCheck = null;
+      check();
+    }
     if (isTauriRuntime()) {
       await tauriDeleteVaultSnapshot();
     }
