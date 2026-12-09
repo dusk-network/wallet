@@ -251,4 +251,22 @@ describe("txStore", () => {
     await putTxMeta("w2-b", { walletId: "w2", submittedAt: 3, status: "submitted" }, { epoch });
     await expect(listTxs({ walletId: "w2" })).resolves.toHaveLength(2);
   });
+
+  it("dropUnclearTxMeta deletes only unknown records and patchTxMeta upgrades unknown to submitted while clearing signedTx", async () => {
+    const { dropUnclearTxMeta, getTxMeta, patchTxMeta, putTxMeta } = await import("./txStore.js");
+    await putTxMeta("u-drop", { status: "unknown", signedTx: "deadbeef", submittedAt: 1 });
+    await putTxMeta("u-keep", { status: "unknown", signedTx: "cafebabe", submittedAt: 2 });
+
+    await expect(dropUnclearTxMeta("u-drop")).resolves.toBe(true);
+    await expect(getTxMeta("u-drop")).resolves.toBeNull();
+
+    await patchTxMeta("u-keep", { status: "submitted", submittedAt: 3 });
+    const upgraded = await getTxMeta("u-keep");
+    expect(upgraded).toMatchObject({ status: "submitted" });
+    expect(upgraded.signedTx).toBeUndefined();
+
+    // Must never delete a submitted transaction
+    await expect(dropUnclearTxMeta("u-keep")).resolves.toBe(false);
+    await expect(getTxMeta("u-keep")).resolves.toMatchObject({ status: "submitted" });
+  });
 });

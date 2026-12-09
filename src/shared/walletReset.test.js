@@ -249,6 +249,15 @@ describe("walletReset", () => {
       await activity.putShieldedHistoryRecord(`testnet::${id}::0`, { entries: [] });
       await requests.rememberRequest(id, { lux: null, memo: w, network: "testnet", to: id });
     }
+    await storage.set({
+      [STORAGE_KEYS.WEB_CONNECT_RECEIPTS]: {
+        v: 1,
+        entries: [
+          { k: JSON.stringify(["gone0", "0:v2(a)", "https://site.example", "dusk_signAuth", "r1"]), h: "h1", s: "done", r: { sig: "1" }, at: Date.now() },
+          { k: JSON.stringify(["kept0", "0:v2(a)", "https://site.example", "dusk_signAuth", "r2"]), h: "h2", s: "done", r: { sig: "2" }, at: Date.now() },
+        ],
+      },
+    });
     const [gonePlace, keptPlace] = await Promise.all([contactsNamespace("gone0"), contactsNamespace("kept0")]);
     await storage.set({ [STORAGE_KEYS.CONTACTS]: { [gonePlace]: { v: 1 }, [keptPlace]: { v: 1 } } });
 
@@ -256,6 +265,9 @@ describe("walletReset", () => {
 
     await expect(permissions.getPermissions("gone0")).resolves.toEqual({});
     await expect(permissions.getPermissions("kept0")).resolves.toHaveProperty(["https://site.example"]);
+    const keptReceipts = (await storage.get(STORAGE_KEYS.WEB_CONNECT_RECEIPTS))[STORAGE_KEYS.WEB_CONNECT_RECEIPTS];
+    expect(keptReceipts?.entries).toHaveLength(1);
+    expect(JSON.parse(keptReceipts.entries[0].k)[0]).toBe("kept0");
     await expect(getSiteRecords(["gone0"])).resolves.toEqual({ gone0: {} });
     expect((await getSiteRecords(["kept0"])).kept0).toHaveProperty(["https://site.example"]);
     await expect(txs.listTxs({ walletId: "gone0" })).resolves.toEqual([]);
