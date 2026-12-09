@@ -76,8 +76,20 @@ const reviewWords = (checks, what, act) =>
     `Only ${act} if you trust this site.`,
   ].filter(Boolean).join(" ");
 
+// How this window reaches the wallet, and goes once answered: the extension's
+// runtime and window.close() by default; the standalone web wallet's isolated
+// connect window supplies its own (mountNotificationApp, web/connect.js).
+let sendImpl = (msg) => runtimeSendMessage(msg, { allowLastError: true });
+let closeImpl = () => window.close();
+// In the web wallet's connect window: Approve also waits for a window big enough to review in.
+let popupConnect = false;
+
 async function send(msg) {
-  return runtimeSendMessage(msg, { allowLastError: true });
+  return sendImpl(msg);
+}
+
+function closeWindow() {
+  closeImpl();
 }
 
 function getRid() {
@@ -85,7 +97,7 @@ function getRid() {
   return url.searchParams.get("rid") || "";
 }
 
-const rid = getRid();
+let rid = getRid();
 
 // Reject and the approve button live in a bar under the page that scrolls,
 // so they show whatever the request's length. A page without the bar (a test
@@ -266,7 +278,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopActivityHeartbeat();
     // A tab that said its request ended goes once it's left: no dead tabs to pile up.
-    if (endedSaid && isPhone()) window.close();
+    if (endedSaid && isPhone()) closeWindow();
     return;
   }
   startActivityHeartbeat();
@@ -314,7 +326,7 @@ document.addEventListener(
 // The wallet locked while this waits, as its engine's tab closed in Firefox:
 // the request stays, and the window asks for the unlock before an answer,
 // rather than an Approve that can't do anything.
-getExtensionApi()?.runtime?.onMessage?.addListener?.((message) => {
+function onWalletMessage(message) {
   // An approved send of this window's that didn't go: why, in the wallet.
   if (message?.type === "DUSK_APPROVAL_SEND_FAILED" && message.rid === rid && handingOver) {
     notSent(message.error);
@@ -322,7 +334,8 @@ getExtensionApi()?.runtime?.onMessage?.addListener?.((message) => {
   }
   if (message?.type !== "DUSK_UI_LOCK_STATE" || message.isUnlocked !== false || !approvalLive) return;
   renderNotification().catch(() => {});
-});
+}
+getExtensionApi()?.runtime?.onMessage?.addListener?.(onWalletMessage);
 
 // A request this window no longer answers: the wallet stopped meanwhile (Firefox
 // for Android stops it in the background) and nothing took it up, or it was
@@ -400,7 +413,7 @@ function notSent(error) {
       : "It may not have gone through. Check Activity before you ask the site again.";
   show(
     [h("div", { class: "err", role: "alert", text })],
-    [h("button", { class: "btn-primary", type: "button", text: "Back to the site", onclick: () => send({ type: "DUSK_APPROVAL_CLOSE", rid }).catch(() => window.close()) })]
+    [h("button", { class: "btn-primary", type: "button", text: "Back to the site", onclick: () => send({ type: "DUSK_APPROVAL_CLOSE", rid }).catch(() => closeWindow()) })]
   );
 }
 
@@ -431,7 +444,7 @@ async function decide(decision, approvedParams, withAnswer = {}, { sends = false
     handOver();
     return;
   }
-  window.close();
+  closeWindow();
 }
 
 // The password again, in the bar with Approve, for a send above the amount chosen
@@ -536,7 +549,63 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
   });
   // A transaction waits for the connection: offline, nothing would go out.
   const offline = sends ? holdWhileOffline(approveBtn, { text: "You're offline.", className: "ap-actions__error" }) : null;
-  return { nodes: [error, offline, sendPassword.el, rejectBtn, approveBtn].filter(Boolean), approveBtn, rejectBtn, error, sendPassword };
+  const tooSmall = popupConnect ? holdWhileTooSmall(approveBtn) : null;
+  return { nodes: [error, offline, tooSmall, sendPassword.el, rejectBtn, approveBtn].filter(Boolean), approveBtn, rejectBtn, error, sendPassword };
+}
+
+/** What the web wallet's connect window says while it's too small to review a request in. */
+export const MIN_REVIEW_VIEWPORT = Object.freeze({ width: 320, height: 440 });
+export const VIEWPORT_TOO_SMALL_TEXT = `Enlarge this window to at least ${MIN_REVIEW_VIEWPORT.width}×${MIN_REVIEW_VIEWPORT.height} to review.`;
+
+const viewportTooSmall = () => {
+  const w = Number(window.innerWidth ?? 0);
+  const h = Number(window.innerHeight ?? 0);
+  return !(w >= MIN_REVIEW_VIEWPORT.width && h >= MIN_REVIEW_VIEWPORT.height);
+};
+
+// Approve stays off while the window is too small to show what it approves (a
+// shrunken popup hides the facts under it), re-checked as the window resizes;
+// it's as it was once the window is big enough again.
+function holdWhileTooSmall(button) {
+  const line = h("p", { class: "ap-sub ap-actions__error ap-viewport", role: "status", hidden: true, text: VIEWPORT_TOO_SMALL_TEXT });
+  let held = false;
+  let wasDisabled = false;
+  let shown = false;
+  const check = () => {
+    // A later screen replaced this bar: stop listening.
+    if (button.isConnected) shown = true;
+    else if (shown) {
+      window.removeEventListener?.("resize", check);
+      window.visualViewport?.removeEventListener?.("resize", check);
+      return;
+    }
+    const small = viewportTooSmall();
+    if (small && !held) {
+      held = true;
+      wasDisabled = button.disabled;
+      button.disabled = true;
+    } else if (!small && held) {
+      held = false;
+      button.disabled = wasDisabled;
+    }
+    button.toggleAttribute?.("data-viewport-held", held);
+    line.hidden = !held;
+  };
+  window.addEventListener?.("resize", check);
+  window.visualViewport?.addEventListener?.("resize", check);
+  check();
+  // A click that comes anyway (the button re-enabled meanwhile) does nothing while it's too small.
+  button.addEventListener(
+    "click",
+    (event) => {
+      if (!viewportTooSmall()) return;
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+      check();
+    },
+    true
+  );
+  return line;
 }
 
 export async function renderNotification() {
@@ -768,7 +837,7 @@ export async function renderNotification() {
             } catch {
               // ignore
             }
-            window.close();
+            closeWindow();
           },
         }),
       ]
@@ -885,7 +954,14 @@ export async function renderNotification() {
         site,
         requestHead({ title: summary.title, amount: summary.amount, node: summary.node, to: headTo(summary.to), sub: summary.sub }),
         // What's asked shows above; the field needs no words of its own.
-        h("div", { class: "ap-unlock" }, [h("label", { for: "approval-password", class: "sr-only", text: "Password" }), pwd, errLine]),
+        h("div", { class: "ap-unlock" }, [
+          h("label", { for: "approval-password", class: "sr-only", text: "Password" }),
+          pwd,
+          errLine,
+          popupConnect
+            ? h("div", { class: "muted", style: "font-size:12px;margin-top:8px;text-align:center;", text: "Each popup starts locked and clears keys when it closes." })
+            : null,
+        ].filter(Boolean)),
       ],
       [h("button", { class: "btn-outline", type: "button", text: "Reject", onclick: () => decide("reject").catch((e) => showError(answerFailedText(e))) }), unlockBtn]
     );
@@ -1935,4 +2011,41 @@ export function mountNotification() {
     installTheme();
   }
   renderNotification().catch((e) => renderError(e?.message ?? String(e)));
+}
+
+let unsubscribeWallet = null;
+
+/**
+ * Mounts the approval window on another transport: the standalone web wallet's
+ * isolated connect window (web/connect.js), which answers its own requests.
+ * The extension's notification.html keeps mounting through mountNotification.
+ * @param {{
+ *   send: (message: object) => Promise<any>,
+ *   subscribe?: (listener: (message: object) => void) => (() => void) | void,
+ *   rid: string,
+ *   closeWindow?: () => void,
+ *   isPopupConnect?: boolean,
+ * }} options
+ */
+export function mountNotificationApp({ send: sendFn, subscribe, rid: requestId, closeWindow: close, isPopupConnect = false } = {}) {
+  if (typeof sendFn === "function") sendImpl = sendFn;
+  if (typeof close === "function") closeImpl = close;
+  rid = String(requestId ?? "");
+  popupConnect = Boolean(isPopupConnect);
+  approvalLive = false;
+  endedSaid = false;
+  handingOver = false;
+  shownKind = "";
+  stopActivityHeartbeat();
+  try {
+    unsubscribeWallet?.();
+  } catch {
+    // ignore
+  }
+  unsubscribeWallet = null;
+  if (typeof subscribe === "function") {
+    const off = subscribe(onWalletMessage);
+    unsubscribeWallet = typeof off === "function" ? off : null;
+  }
+  mountNotification();
 }

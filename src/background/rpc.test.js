@@ -2540,4 +2540,105 @@ describe("background rpc handler", () => {
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(engineCall).not.toHaveBeenCalledWith("dusk_signTypedData", expect.anything());
   });
+
+  it("dusk_requestProfiles rejects and does not restore a shielded grant revoked while locked", async () => {
+    vi.resetModules();
+    const { handleRpc } = await import("./rpc.js");
+
+    // Pre-existing vault & permission with shieldedReceiveAddress granted, wallet currently locked.
+    vaultValue = { version: 2 };
+    perms["https://dapp.example"] = {
+      profileId: "account:0:acct0",
+      accountIndex: 0,
+      grants: { publicAccount: true, shieldedReceiveAddress: true },
+      connectedAt: 1_000,
+      updatedAt: 1_000,
+    };
+    engineStatus = { isUnlocked: false, accounts: [] };
+
+    requestUserApproval.mockImplementationOnce(async (_kind, _origin, _params, shown) => {
+      // Settings revokes the site while the popup is locked, then the user unlocks and approves.
+      delete perms["https://dapp.example"];
+      engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["shielded0"] };
+      showsWallet(shown);
+      return { accountIndex: 0 };
+    });
+
+    await expect(handleRpc("https://dapp.example", { method: "dusk_requestProfiles" })).rejects.toMatchObject({
+      code: ERROR_CODES.UNAUTHORIZED,
+      message: "Wallet changed while awaiting approval",
+    });
+    expect(requestUserApproval).toHaveBeenCalledTimes(1);
+    expect(approveOrigin).not.toHaveBeenCalled();
+    expect(perms["https://dapp.example"]).toBeUndefined();
+  });
+
+  it("dusk_sendTransaction persists unclear tx metadata with connectRequestId and invokes onExecuteError on ambiguous send failure", async () => {
+    vi.resetModules();
+    const { createDappRpc } = await import("../shared/dappRpc.js");
+
+    connectDapp(0);
+    engineStatus = { isUnlocked: true, accounts: ["acct0"], walletKey: "wk" };
+    const putTxMeta = vi.fn(async () => true);
+    const onExecuteError = vi.fn(async () => {});
+    const sendErr = Object.assign(new Error("Connection reset after broadcast"), {
+      data: { sent: "unknown", hash: "aa".repeat(32) },
+    });
+    const customRpc = createDappRpc({
+      engineCall: vi.fn(async (method) => {
+        if (method === "dusk_getCachedGasPrice") return null;
+        if (method === "dusk_sendTransaction") throw sendErr;
+        return null;
+      }),
+      ensureEngineConfigured: vi.fn(async () => {}),
+      getEngineStatus: async () => engineStatus,
+      getEngineStatusStrict: async () => engineStatus,
+      invalidateEngineConfig: vi.fn(),
+      requestUserApproval: vi.fn(async () => null),
+      cancelPendingApprovals: vi.fn(),
+      sendOutcome: vi.fn(),
+      siteWalletId: async () => "acct0",
+      notifyTxSubmitted: vi.fn(async () => {}),
+      readCurrent: (fn) => fn(),
+      siteNames: async () => new Map(),
+      handOverRequestLink: vi.fn(),
+      broadcastChainChangedAll: vi.fn(async () => {}),
+      putTxMeta,
+      handedOverTx: vi.fn(() => ({ hex: "deadbeef", nonce: "7", account: "acct0", profileIndex: 0 })),
+      walletVersion: () => "1.0.0",
+    });
+
+    await expect(
+      customRpc(
+        "https://dapp.example",
+        {
+          method: "dusk_sendTransaction",
+          params: {
+            kind: "transfer",
+            privacy: "public",
+            to: "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927",
+            amount: "1000000000",
+          },
+        },
+        {
+          onExecuteError,
+          txMetaExtras: { connectRequestId: "req-ambiguous-1", siteOrigin: "https://dapp.example" },
+        }
+      )
+    ).rejects.toThrow("Connection reset after broadcast");
+
+    expect(onExecuteError).toHaveBeenCalledTimes(1);
+    expect(putTxMeta).toHaveBeenCalledWith(
+      "aa".repeat(32),
+      expect.objectContaining({
+        status: "unknown",
+        recoveryReason: "handover_unclear",
+        connectRequestId: "req-ambiguous-1",
+        siteOrigin: "https://dapp.example",
+        signedTx: "deadbeef",
+        nonce: "7",
+      }),
+      expect.any(Object)
+    );
+  });
 });

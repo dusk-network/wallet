@@ -35,14 +35,17 @@ export async function openUrl(url) {
 }
 
 // Capabilities help the UI decide which features to show.
-// For now: dApp injection/connection only exists in the extension.
+// dApp connections exist in the extension (injected provider) and on standalone
+// web (sites connect through its isolated connect window, web/connect.js).
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 export const platform = {
   kind,
   isExtension: isExtensionRuntime(),
   isTauri: isTauriRuntime(),
 
   capabilities: Object.freeze({
-    dapp: kind === "extension",
+    dapp: kind === "extension" || (IS_WEB_BUILD && kind === "web"),
   }),
 
   kv,

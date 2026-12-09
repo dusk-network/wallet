@@ -80,7 +80,7 @@ export async function clearWalletData({ keepContactsOf } = {}) {
     // Each wallet's last payment, said in the tab the wallet runs in.
     forgetLastSends(),
     // Names checked and rates read, kept by account or by node, and the password on big sends.
-    storage.remove([STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES, STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD]),
+    storage.remove([STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES, STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD, STORAGE_KEYS.WEB_CONNECT_RECEIPTS]),
   ]);
   if (results.some((r) => r.status === "rejected")) {
     throw new Error("The old wallet's data couldn't be cleared. Try again.");
@@ -117,10 +117,26 @@ export async function finishPendingReset() {
   return { pending: true, keepContactsOf };
 }
 
+async function forgetWalletWebReceipts(walletId) {
+  const stored = (await storage.get(STORAGE_KEYS.WEB_CONNECT_RECEIPTS))?.[STORAGE_KEYS.WEB_CONNECT_RECEIPTS];
+  if (!stored || !Array.isArray(stored.entries) || !stored.entries.length) return;
+  const kept = stored.entries.filter((entry) => {
+    try {
+      const tuple = JSON.parse(entry?.k);
+      return !(Array.isArray(tuple) && tuple[0] === walletId);
+    } catch {
+      return false;
+    }
+  });
+  if (kept.length === stored.entries.length) return;
+  if (!kept.length) await storage.remove(STORAGE_KEYS.WEB_CONNECT_RECEIPTS);
+  else await storage.set({ [STORAGE_KEYS.WEB_CONNECT_RECEIPTS]: { v: 1, entries: kept } });
+}
+
 /**
  * Forget a removed wallet's data, and nothing of another's: its sites and
  * what they asked, transactions, arrivals, labels, tokens, contacts, notes,
- * history, and a payment typed in Send for it. Every
+ * history, web connect receipts, and a payment typed in Send for it. Every
  * store is tried; one that can't be cleared keeps that wallet's data, which
  * no other wallet reads.
  * @param {{ walletId: string, accounts: string[] }} wallet - its first public account, and its profiles' accounts
@@ -146,6 +162,7 @@ export async function forgetWalletData({ walletId, accounts }) {
     forgetWalletUnsent(id),
     forgetKeptBalances(Array.isArray(accounts) ? accounts : []),
     forgetLastSends(id),
+    forgetWalletWebReceipts(id),
   ]);
   return results.every((r) => r.status === "fulfilled");
 }

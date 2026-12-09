@@ -13,6 +13,7 @@ const TAURI_STUB_ID = "\0dusk-web-tauri-stub";
 /** Explicit allowlist of static runtime assets copied from `public/` into `dist-web/`. */
 export const WEB_PUBLIC_ASSETS = Object.freeze([
   "ui.css",
+  "notification.css",
   "theme-init.js",
   "exu-sandbox-worker.js",
   "wallet_core-1.7.1.wasm",
@@ -34,6 +35,19 @@ export const WEB_SECURITY_HEADERS = Object.freeze({
   "Content-Security-Policy":
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';",
 });
+
+/**
+ * Headers for the isolated cross-origin `/connect.html` window: the same strict set,
+ * WITHOUT Cross-Origin-Opener-Policy (`unsafe-none`), so a dApp serving
+ * `COOP: same-origin-allow-popups` keeps `window.opener` to talk to it. Every other
+ * web route keeps `COOP: same-origin`.
+ */
+export const WEB_CONNECT_SECURITY_HEADERS = Object.freeze(
+  Object.fromEntries(Object.entries(WEB_SECURITY_HEADERS).filter(([k]) => k !== "Cross-Origin-Opener-Policy"))
+);
+
+/** The connect window's one exact URL path under the deploy base: no trailing slash, query or variant. */
+export const webConnectPath = (base) => `${base}connect.html`;
 
 const WEB_BASE_SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
 
@@ -86,7 +100,7 @@ export function isAllowedBuiltWebAsset(relPath) {
   if (!clean || clean.startsWith("/") || clean.includes("\\") || clean.includes("\0") || clean.includes("%") || clean.endsWith(".map")) {
     return false;
   }
-  if (clean === "index.js") return true;
+  if (clean === "index.js" || clean === "connect.js") return true;
   if (/^(?:chunks|assets)\/[A-Za-z0-9._-]+$/.test(clean)) return true;
   return isAllowedWebAsset(clean);
 }
@@ -134,6 +148,17 @@ function webHtmlAndAssetsPlugin(base) {
         const qIndex = rawUrl.indexOf("?");
         const rawPath = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
         const search = qIndex >= 0 ? rawUrl.slice(qIndex) : "";
+
+        // The connect window: its exact path only, with its own headers (no COOP), through Vite's HTML pipeline.
+        if (rawPath === webConnectPath(base)) {
+          if (search) {
+            res.statusCode = 404;
+            res.end("Not Found");
+            return;
+          }
+          for (const [k, v] of Object.entries(WEB_CONNECT_SECURITY_HEADERS)) res.setHeader(k, v);
+          return next();
+        }
 
         // Exact-allowlist rewrite for bookmarkable standalone web routes (delegates to Vite's HTML pipeline).
         if (rawPath !== base && rawPath !== `${base}index.html` && isAllowedWebRoutePath(rawPath, base)) {
@@ -184,6 +209,28 @@ function webHtmlAndAssetsPlugin(base) {
         const rawUrl = req.url || "/";
         const qIndex = rawUrl.indexOf("?");
         const rawPath = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
+        // The connect window: exactly `${base}connect.html`, no query, with its own headers (no COOP).
+        if (rawPath === webConnectPath(base) && qIndex < 0) {
+          let body;
+          try {
+            body = fs.readFileSync(path.join(distRoot, "connect.html"));
+          } catch {
+            return send404(req, res);
+          }
+          res.statusCode = 200;
+          res.removeHeader("Cross-Origin-Opener-Policy");
+          for (const [k, v] of Object.entries(WEB_CONNECT_SECURITY_HEADERS)) {
+            res.setHeader(k, v);
+          }
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Content-Length", body.length);
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          res.end(body);
+          return;
+        }
         if (isAllowedWebRoutePath(rawPath, base)) {
           const indexFile = path.join(distRoot, "index.html");
           let body;
@@ -218,6 +265,7 @@ function webHtmlAndAssetsPlugin(base) {
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
         .replace('href="/ui.css"', `href="${base}ui.css"`)
+        .replace('href="/notification.css"', `href="${base}notification.css"`)
         .replace('src="/theme-init.js"', `src="${base}theme-init.js"`)
         .replace('src="icons/dusk-glyph.svg"', `src="${base}icons/dusk-glyph.svg"`)
         .replace(
@@ -280,6 +328,7 @@ export default defineConfig(() => {
       rollupOptions: {
         input: {
           index: path.resolve(ROOT, "index.html"),
+          connect: path.resolve(ROOT, "connect.html"),
         },
         output: {
           entryFileNames: "[name].js",
