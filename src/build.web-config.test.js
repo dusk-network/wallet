@@ -9,6 +9,7 @@ import webConfigFactory, {
   isAllowedWebAsset,
   normalizeWebBase,
   stubTauriPlugin,
+  WEB_CONNECT_SECURITY_HEADERS,
   WEB_PUBLIC_ASSETS,
   WEB_SECURITY_HEADERS,
 } from "../vite.web.config.js";
@@ -265,6 +266,47 @@ describe("standalone build:web config", () => {
       expect(headers["X-Frame-Options"], badPath).toBe("DENY");
       expect(headers["Cross-Origin-Opener-Policy"], badPath).toBe("same-origin");
       expect(headers["Content-Security-Policy"], badPath).toContain("frame-ancestors 'none'");
+    }
+  });
+
+  it("serves only the exact connect.html path, with every security header except COOP", () => {
+    const { "Cross-Origin-Opener-Policy": coop, ...rest } = WEB_SECURITY_HEADERS;
+    expect(coop).toBe("same-origin");
+    expect(WEB_CONNECT_SECURITY_HEADERS).toEqual(rest);
+    expect(isAllowedBuiltWebAsset("connect.js")).toBe(true);
+    expect(isAllowedBuiltWebAsset("connect.html")).toBe(false);
+    expect(WEB_PUBLIC_ASSETS).toContain("notification.css");
+
+    for (const base of ["/", "/wallet/"]) {
+      vi.stubEnv("DUSK_WEB_BASE", base);
+      const plugin = webConfigFactory().plugins.find((p) => p?.name === "dusk-web-html-assets");
+      let devMw;
+      plugin.configureServer({ middlewares: { use: (fn) => { devMw = fn; } } });
+
+      const headers = {};
+      const res = { statusCode: 0, setHeader: (k, v) => { headers[k] = v; }, end: vi.fn() };
+      const next = vi.fn();
+      devMw({ method: "GET", url: `${base}connect.html` }, res, next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(headers).toEqual(WEB_CONNECT_SECURITY_HEADERS);
+
+      const qRes = { statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
+      const qNext = vi.fn();
+      devMw({ method: "GET", url: `${base}connect.html?x=1` }, qRes, qNext);
+      expect(qNext).not.toHaveBeenCalled();
+      expect(qRes.statusCode).toBe(404);
+
+      let previewMw;
+      plugin.configurePreviewServer({ middlewares: { use: (fn) => { previewMw = fn; } } });
+      for (const bad of [`${base}connect.html?x=1`, `${base}connect.html/`, `${base}%63onnect.html`, `${base}Connect.html`]) {
+        const h = {};
+        const r = { statusCode: 0, setHeader: (k, v) => { h[k] = v; }, end: vi.fn(), removeHeader: vi.fn() };
+        const n = vi.fn();
+        previewMw({ method: "GET", url: bad }, r, n);
+        expect(n, bad).not.toHaveBeenCalled();
+        expect(r.statusCode, bad).toBe(404);
+        expect(h["Cross-Origin-Opener-Policy"], bad).toBe("same-origin");
+      }
     }
   });
 });

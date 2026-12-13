@@ -35,8 +35,14 @@
   const state = {
     profiles: [],
     chainId: null,
+    node: null,
     isAuthorized: false,
   };
+  // Monotonic epoch incremented on authoritative state pushes and state-mutating RPC
+  // completions so delayed read RPC replies (`dusk_profiles`, `dusk_chainId`) cannot
+  // revert newer network/session state.
+  let stateEpoch = 0;
+  const READ_ONLY_STATE_METHODS = new Set(["dusk_profiles", "dusk_chainId"]);
 
   // Discovery identity is per page/provider, not the stable bridge routing ID.
   // getRandomValues also works on HTTP pages where randomUUID is unavailable.
@@ -144,6 +150,9 @@
       return;
     }
     state.chainId = v;
+    if (state.node && state.node.chainId !== v) {
+      state.node = null;
+    }
     if (emitEvent && v) emit("chainChanged", v);
   }
 
@@ -157,6 +166,75 @@
     if (emitEvent) {
       if (v) emit("connect", data);
       else emit("disconnect", data);
+    }
+  }
+
+  function nodeEq(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.chainId === b.chainId && a.nodeUrl === b.nodeUrl && a.networkName === b.networkName;
+  }
+
+  function setNode(next, { emitEvent } = {}) {
+    const normalized =
+      next && typeof next.chainId === "string" && typeof next.nodeUrl === "string" && next.nodeUrl
+        ? {
+            chainId: next.chainId,
+            nodeUrl: next.nodeUrl,
+            networkName: typeof next.networkName === "string" ? next.networkName : "",
+          }
+        : null;
+    if (nodeEq(state.node, normalized)) {
+      state.node = normalized;
+      return false;
+    }
+    state.node = normalized;
+    if (emitEvent && normalized) emit("duskNodeChanged", { ...normalized });
+    return Boolean(normalized);
+  }
+
+  function applyProviderState(st, { emitEvents, disconnectData } = {}) {
+    if (!st || typeof st !== "object") return { changed: {} };
+    const connected = Boolean(st.isConnected);
+    const prevAuth = state.isAuthorized;
+    const prevChain = state.chainId;
+    const prevNode = state.node;
+    const prevProfiles = state.profiles;
+
+    const nextChain = connected && typeof st.chainId === "string" ? st.chainId : null;
+    const nextNode =
+      connected && nextChain && typeof st.nodeUrl === "string" && st.nodeUrl
+        ? { chainId: nextChain, nodeUrl: st.nodeUrl, networkName: typeof st.networkName === "string" ? st.networkName : "" }
+        : null;
+    const nextProfiles = connected && Array.isArray(st.profiles) ? st.profiles : [];
+
+    // Mutate all fields atomically before emitting any event so every listener
+    // observes a complete, consistent provider snapshot.
+    setChainId(nextChain, { emitEvent: false });
+    setNode(nextNode, { emitEvent: false });
+    setProfiles(nextProfiles, { emitEvent: false });
+    setAuthorized(connected, { emitEvent: false });
+
+    const changed = {
+      chain: state.chainId && state.chainId !== prevChain ? state.chainId : null,
+      node: state.node && !nodeEq(state.node, prevNode) ? { ...state.node } : null,
+      profiles: !shallowArrayEq(state.profiles, prevProfiles) ? state.profiles : null,
+      auth: state.isAuthorized !== prevAuth ? state.isAuthorized : null,
+      disconnectData,
+    };
+
+    if (emitEvents) emitStateDiff(changed);
+    return { changed };
+  }
+
+  function emitStateDiff(changed) {
+    if (!changed) return;
+    if (changed.chain) emit("chainChanged", changed.chain);
+    if (changed.node) emit("duskNodeChanged", changed.node);
+    if (changed.profiles) emit("profilesChanged", changed.profiles);
+    if (changed.auth === true) emit("connect", { chainId: state.chainId });
+    else if (changed.auth === false) {
+      emit("disconnect", changed.disconnectData ?? { code: 4900, message: "Disconnected" });
     }
   }
 
@@ -181,12 +259,17 @@
     return keys.every((key) => typeof key === "string" && key !== "__proto__") && keys.every((key) => plainData(value[key], depth + 1));
   }
 
-  async function request({ method, params } = {}) {
+  async function request({ method, params, expected } = {}) {
     if (!method || typeof method !== "string") {
       throw new Error("Invalid request: method must be a string");
     }
     if (!plainData(params)) {
       const err = new Error("The request's parameters must be plain data.");
+      err.code = -32602;
+      throw err;
+    }
+    if (expected !== undefined && !plainData(expected)) {
+      const err = new Error("The request's expected context must be plain data.");
       err.code = -32602;
       throw err;
     }
@@ -202,11 +285,12 @@
       walletId: DUSK_WALLET_ID,
       type: "DUSK_RPC_REQUEST",
       id,
-      request: { method, params },
+      request: expected !== undefined ? { method, params, expected } : { method, params },
     };
 
+    const reqEpoch = stateEpoch;
     const p = new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, method });
+      pending.set(id, { resolve, reject, method, reqEpoch });
     });
 
     window.postMessage(msg, window.location.origin);
@@ -229,6 +313,9 @@
     isConnected,
     get chainId() {
       return state.chainId;
+    },
+    get node() {
+      return state.node ? { ...state.node } : null;
     },
     get profiles() {
       return state.profiles;
@@ -258,10 +345,8 @@
     if (msg.walletId !== DUSK_WALLET_ID) return;
 
     if (msg.type === "DUSK_PROVIDER_STATE" && msg.state) {
-      const st = msg.state;
-      setChainId(st.chainId, { emitEvent: false });
-      setProfiles(st.profiles, { emitEvent: false });
-      setAuthorized(Boolean(st.isConnected), { emitEvent: false });
+      stateEpoch += 1;
+      applyProviderState(msg.state, { emitEvents: true });
       return;
     }
 
@@ -269,14 +354,25 @@
       const name = msg.name;
       const data = msg.data;
       if (name === "profilesChanged") {
+        stateEpoch += 1;
         setProfiles(data, { emitEvent: true });
         return;
       }
       if (name === "chainChanged") {
+        stateEpoch += 1;
         setChainId(data, { emitEvent: true });
         return;
       }
+      if (name === "duskNodeChanged") {
+        stateEpoch += 1;
+        if (data && typeof data.chainId === "string") {
+          setChainId(data.chainId, { emitEvent: false });
+        }
+        setNode(data, { emitEvent: true });
+        return;
+      }
       if (name === "connect") {
+        stateEpoch += 1;
         if (data && typeof data.chainId === "string") {
           setChainId(data.chainId, { emitEvent: false });
         }
@@ -284,10 +380,12 @@
         return;
       }
       if (name === "disconnect") {
-        setProfiles([], { emitEvent: true });
+        stateEpoch += 1;
         // A site not connected is told nothing of the network.
-        setChainId(null, { emitEvent: false });
-        setAuthorized(false, { emitEvent: true, data });
+        applyProviderState(
+          { isConnected: false, profiles: [], chainId: null, nodeUrl: null, networkName: "" },
+          { emitEvents: true, disconnectData: data }
+        );
         return;
       }
 
@@ -313,25 +411,34 @@
 
     const result = response?.result !== undefined ? response.result : response;
     const m = entry.method;
-    // A connection's answer brings the wallet's network: known as it resolves.
-    if ((m === "dusk_requestProfiles" || m === "dusk_requestShieldedAddress") && response?.state) {
-      setChainId(response.state.chainId, { emitEvent: false });
+    const isStaleRead = READ_ONLY_STATE_METHODS.has(m) && entry.reqEpoch !== stateEpoch;
+    let stateDiff = null;
+    if (!isStaleRead && response?.state && typeof response.state === "object") {
+      stateEpoch += 1;
+      stateDiff = applyProviderState(response.state, { emitEvents: false }).changed;
     }
     entry.resolve(result);
 
-    if (m === "dusk_requestProfiles" && Array.isArray(result)) {
-      setProfiles(result, { emitEvent: true });
+    if (stateDiff) {
+      emitStateDiff(stateDiff);
+    } else if (!isStaleRead) {
+      if (m === "dusk_requestProfiles" && Array.isArray(result)) {
+        stateEpoch += 1;
+        setProfiles(result, { emitEvent: true });
+      }
+      if (m === "dusk_profiles" && Array.isArray(result)) {
+        setProfiles(result, { emitEvent: false });
+      }
+      if (m === "dusk_chainId") {
+        setChainId(result, { emitEvent: false });
+      }
     }
-    if (m === "dusk_profiles" && Array.isArray(result)) {
-      setProfiles(result, { emitEvent: false });
-    }
-    if (m === "dusk_chainId") {
-      setChainId(result, { emitEvent: false });
-    }
-    if (m === "dusk_disconnect") {
-      setProfiles([], { emitEvent: true });
-      setChainId(null, { emitEvent: false });
-      setAuthorized(false, { emitEvent: true, data: { code: 4900, message: "Disconnected" } });
+    if (m === "dusk_disconnect" && result) {
+      stateEpoch += 1;
+      applyProviderState(
+        { isConnected: false, profiles: [], chainId: null, nodeUrl: null, networkName: "" },
+        { emitEvents: true }
+      );
     }
   });
 

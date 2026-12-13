@@ -1834,4 +1834,52 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.removeItem = origRemove;
     }
   });
+  it("lists Connected sites in Overview and disconnects them, poking other tabs so an open connect window notices", async () => {
+    const posted = [];
+    vi.stubGlobal(
+      "BroadcastChannel",
+      class {
+        postMessage(msg) {
+          posted.push(msg);
+        }
+        addEventListener() {}
+        removeEventListener() {}
+        close() {}
+      }
+    );
+    const { localSend } = await import("../wallet/localBus.js");
+    const { approveOrigin, getPermissions } = await import("../shared/permissions.js");
+    const created = await localSend({
+      type: "DUSK_UI_CREATE_WALLET",
+      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      password: "Password123!",
+    });
+    expect(created.ok).toBe(true);
+    const walletId = created.accounts[0];
+    const account = created.accounts[0];
+    for (const origin of ["https://a.example", "https://b.example"]) {
+      await approveOrigin(origin, { profileId: `account:0:${account}`, accountIndex: 0, grants: { publicAccount: true } }, walletId);
+    }
+
+    const overview = await localSend({ type: "DUSK_UI_OVERVIEW" });
+    expect(overview.permissions.map((p) => [p.origin, p.walletId])).toEqual([
+      ["https://a.example", walletId],
+      ["https://b.example", walletId],
+    ]);
+    expect(overview.siteRecords).toBeTypeOf("object");
+
+    posted.length = 0;
+    expect((await localSend({ type: "DUSK_UI_DISCONNECT_ORIGIN", origin: "https://a.example", walletId })).ok).toBe(true);
+    expect(Object.keys(await getPermissions(walletId))).toEqual(["https://b.example"]);
+    expect(posted).toContainEqual({ type: "sync" });
+
+    // Another wallet's screen can't disconnect this one's sites.
+    expect((await localSend({ type: "DUSK_UI_CLEAR_PERMISSIONS", walletId: "wrong-wallet" })).error).toBeTruthy();
+    expect(Object.keys(await getPermissions(walletId))).toEqual(["https://b.example"]);
+
+    posted.length = 0;
+    expect((await localSend({ type: "DUSK_UI_CLEAR_PERMISSIONS", walletId, siteWallets: [walletId] })).ok).toBe(true);
+    expect(await getPermissions(walletId)).toEqual({});
+    expect(posted).toContainEqual({ type: "sync" });
+  });
 });

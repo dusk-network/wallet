@@ -121,8 +121,8 @@ describe("Provider Surface Conformance", () => {
     ).toEqual(uniqSorted(DAPP_DISCOVERY_INFO_FIELDS));
   });
 
-  it("src/background/rpc.js implements all canonical dApp RPC methods", async () => {
-    const rpcPath = path.resolve(process.cwd(), "src", "background", "rpc.js");
+  it("src/shared/dappRpc.js (behind background/rpc.js) implements all canonical dApp RPC methods", async () => {
+    const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
     const impl = new Set(extractRpcSwitchCases(js));
     for (const m of DAPP_RPC_METHODS) {
@@ -135,7 +135,7 @@ describe("Provider Surface Conformance", () => {
     // reachable from a dApp, whether via the canonical method list or as a
     // live switch case in the RPC handler. See "Close the raw-digest
     // signing oracle" hardening work.
-    const rpcPath = path.resolve(process.cwd(), "src", "background", "rpc.js");
+    const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
     const impl = new Set(extractRpcSwitchCases(js));
 
@@ -148,7 +148,7 @@ describe("Provider Surface Conformance", () => {
     // `default:` case, since today both answer METHOD_NOT_FOUND — the allowlist
     // earns its keep on cases added *later*, which `default:` would not catch
     // because they would match a case. Assert it structurally instead.
-    const rpcPath = path.resolve(process.cwd(), "src", "background", "rpc.js");
+    const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
 
     const guardAt = js.indexOf("DAPP_RPC_METHODS.includes(method)");
@@ -163,7 +163,7 @@ describe("Provider Surface Conformance", () => {
     // The RPC handler rejects any method that is on neither list before it reaches
     // the switch, so a case that is on neither is dead code — and, before the
     // allowlist existed, was silently public. Keep the two views in agreement.
-    const rpcPath = path.resolve(process.cwd(), "src", "background", "rpc.js");
+    const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
     const reachable = new Set([...DAPP_RPC_METHODS, ...DAPP_TOMBSTONED_METHODS]);
     const orphans = extractRpcSwitchCases(js)
@@ -174,7 +174,7 @@ describe("Provider Surface Conformance", () => {
   });
 
   it("tombstoned methods are refused, not advertised, and still have a handler", async () => {
-    const rpcPath = path.resolve(process.cwd(), "src", "background", "rpc.js");
+    const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
     const impl = new Set(extractRpcSwitchCases(js));
 

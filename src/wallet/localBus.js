@@ -5,10 +5,11 @@
 // which is how we reuse it in Tauri desktop/mobile.
 
 import { armVaultClearCheck, checkResetPassword, checkVaultPassword, clearVault, committedVaultRecord, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
-import { getSettings, normalizeAutoLock, rememberNodeChain, setSettings } from "../shared/settings.js";
+import { getSettings, normalizeAutoLock, normalizeSiteLasts, rememberNodeChain, setSettings } from "../shared/settings.js";
 import { getAccountNames, setAccountName } from "../shared/accountNames.js";
 import { rememberRequest } from "../shared/paymentRequests.js";
-import { clearAllPermissions } from "../shared/permissions.js";
+import { approveOrigin, clearAllPermissions, clearPermissions, getPermissions, revokeOrigin, setConnectionLasts } from "../shared/permissions.js";
+import { forgetSiteRecord, getSiteRecords, noteSiteLasts } from "../shared/siteRecords.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { applyTxDefaults, defaultGasPriceOf } from "../shared/txDefaults.js";
 import { networkNameFromNodeUrl } from "../shared/network.js";
@@ -31,7 +32,7 @@ import { isShieldedTxMeta, recheckTx } from "../shared/txReconcile.js";
 import { assertScreenWallet, engineContactsVault, handleUiCommand, sendParams } from "./uiCommands.js";
 import { clearSendPasswordTickets, sendPasswordLimit, sendPasswordOnce, setSendPasswordLimit } from "../shared/sendPassword.js";
 import { handleWalletCommand, keepWalletShown, walletsShown } from "./walletCommands.js";
-import { getWalletDirectory } from "../shared/wallets.js";
+import { activeWalletId, getWalletDirectory } from "../shared/wallets.js";
 import { arrivalNotice, askForNotices, mayNotify, noticesState, saidNoticesOff, waitingNotice } from "../shared/phoneNotices.js";
 import { appNoticesAllowed, askAppNotices, hideAppAmounts, settleAppArrival, showAppNotice, waitAppSend, watchAppArrival } from "../platform/notices.js";
 import { incomingNoticeToken, isIncomingNoticeToken, noticeTokenFor, takeNoticeToken } from "../shared/noticeTokens.js";
@@ -177,8 +178,8 @@ const WEB_OWNER_UI_COMMANDS = /*#__PURE__*/ new Set([
   "DUSK_UI_SET_CUSTOM_GAS",
   "DUSK_UI_SET_NFT_SETTINGS",
   "DUSK_UI_SET_HIDE_BALANCES",
-  "DUSK_UI_SET_THEME",
   "DUSK_UI_SET_LOCK_ON_LEAVE",
+  "DUSK_UI_SET_THEME",
 ]);
 
 function requireScreenWalletId(message) {
@@ -723,6 +724,128 @@ const localEngineMethods = {
 
 const localEngineCall = (method, params) => localEngineMethods[method](params ?? {});
 
+// The wallet sites are connected to now: the one unlocked, or, while locked,
+// the one the next unlock opens (background/siteWallet.js).
+async function webSiteWalletId(status = engineStatus()) {
+  if (status.isUnlocked) return String(status.accounts?.[0] ?? "");
+  return await activeWalletId().catch(() => "");
+}
+
+// Connected sites on standalone web, as the extension's background lists them
+// (background/index.js DUSK_UI_OVERVIEW): each wallet's with more than one.
+async function webConnectedSites(status, wallets) {
+  const open = await webSiteWalletId(status);
+  const owners = wallets.length > 1 ? wallets.map((w) => w.walletId).filter(Boolean) : [open];
+  let permissions = null;
+  try {
+    permissions = [];
+    for (const owner of owners) {
+      const sites = Object.entries((await getPermissions(owner)) ?? {})
+        .map(([o, p]) => ({
+          origin: o,
+          walletId: owner,
+          accountIndex: Number(p?.accountIndex ?? 0) || 0,
+          connectedAt: Number(p?.connectedAt ?? 0) || 0,
+          lastsMs: Number(p?.lastsMs ?? 0) || 0,
+          expiresAt: Number(p?.expiresAt ?? 0) || 0,
+        }))
+        .sort((a, b) => a.origin.localeCompare(b.origin));
+      permissions.push(...sites);
+    }
+  } catch {
+    permissions = null;
+  }
+  return { permissions, siteRecords: await getSiteRecords(owners.filter(Boolean)).catch(() => ({})) };
+}
+
+const WEB_SITE_COMMANDS = /*#__PURE__*/ new Set([
+  "DUSK_UI_DISCONNECT_ORIGIN",
+  "DUSK_UI_CLEAR_PERMISSIONS",
+  "DUSK_UI_SET_ORIGIN_ACCOUNT",
+  "DUSK_UI_FORGET_SITE_RECORD",
+  "DUSK_UI_SET_SITE_LASTS",
+  "DUSK_UI_SET_NEW_SITE_LASTS",
+]);
+
+// Settings' Connected sites on standalone web, as the extension's background
+// answers them. Each change pokes the other tabs, so a connect window with an
+// approval open for a site sees its connection change and drops the approval.
+async function webSiteCommand(message) {
+  const origin = String(message.origin ?? "").trim();
+  const changed = () => webSession.notifyOtherTabs();
+  if (message.type === "DUSK_UI_SET_NEW_SITE_LASTS") {
+    return runWebOwner(async () => {
+      await setSettings({ newSiteLastsMs: normalizeSiteLasts(message.lastsMs) });
+      return { ok: true };
+    }, { notify: true });
+  }
+  if (message.type === "DUSK_UI_SET_ORIGIN_ACCOUNT") {
+    const accountIndex = Number(message.accountIndex);
+    if (!origin) throw rpcError(ERROR_CODES.INVALID_PARAMS, "origin is required");
+    if (!Number.isFinite(accountIndex) || accountIndex < 0) throw rpcError(ERROR_CODES.INVALID_PARAMS, "accountIndex must be a non-negative number");
+    const settings = await getSettings();
+    const clamped = Math.min(Math.floor(accountIndex), Math.max(0, Number(settings?.accountCount ?? 1) - 1));
+    return runWebOwner(async () => {
+      const status = engineStatus();
+      if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+      assertScreenWallet(message, status);
+      const account = Array.isArray(status.accounts) ? status.accounts[clamped] : "";
+      if (!account) throw rpcError(ERROR_CODES.INVALID_PARAMS, "Account is not available");
+      await approveOrigin(origin, {
+        profileId: `account:${clamped}:${account}`,
+        accountIndex: clamped,
+        grants: { publicAccount: true, shieldedReceiveAddress: false },
+      }, String(status.accounts[0] ?? ""));
+      return { ok: true };
+    }, { notify: true });
+  }
+  if (message.type === "DUSK_UI_FORGET_SITE_RECORD") {
+    await forgetSiteRecord(String(message.siteWallet ?? ""), origin);
+    return { ok: true };
+  }
+  if (message.type === "DUSK_UI_SET_SITE_LASTS") {
+    const owner = String(message.siteWallet ?? "") || (await webSiteWalletId());
+    const lastsMs = normalizeSiteLasts(message.lastsMs);
+    const kept = await withLifecycleLock(() => setConnectionLasts(origin, owner, lastsMs));
+    if (!kept) throw new Error("That site isn't connected any more.");
+    await noteSiteLasts(owner, origin, lastsMs);
+    changed();
+    return { ok: true };
+  }
+  // Disconnecting takes nothing away from the wallet: allowed locked too, as in the extension.
+  await withLifecycleLock(async () => {
+    const status = engineStatus();
+    assertScreenWallet(message, status);
+    const open = await webSiteWalletId(status);
+    if (message.type === "DUSK_UI_CLEAR_PERMISSIONS") {
+      const listed = Array.isArray(message.siteWallets) ? message.siteWallets.map(String).filter(Boolean) : [];
+      for (const owner of listed.length ? listed : [open]) await clearPermissions(owner);
+      return;
+    }
+    if (!origin) throw rpcError(ERROR_CODES.INVALID_PARAMS, "origin is required");
+    await revokeOrigin(origin, String(message.siteWallet ?? "") || open);
+  });
+  changed();
+  return { ok: true };
+}
+
+/**
+ * What standalone web's isolated connect window (web/connectHost.js) reads of
+ * this page's wallet: the engine's status as this tab's lease allows it, its
+ * configuration, and the lease's tab coordination. Null outside the web build.
+ */
+export const webConnectBackend = IS_WEB_BUILD
+  ? /*#__PURE__*/ Object.freeze({
+      status: () => engineStatus(),
+      ensureEngineConfigured: () => ensureEngineConfigured(),
+      siteWalletId: (status) => webSiteWalletId(status ?? engineStatus()),
+      isCurrentOwner: () => webSession.isCurrentOwner(),
+      hasRawVault: () => webSession.hasRawVault(),
+      vaultRevision: () => webSession.currentVaultRevision(),
+      notifyOtherTabs: () => webSession.notifyOtherTabs(),
+    })
+  : null;
+
 /**
  * Synchronous web pagehide teardown: clears local ownership, bumps the page
  * lifecycle generation, aborts shielded sync, drops in-memory send-password
@@ -785,6 +908,7 @@ export async function localSend(message) {
         { notify: true }
       );
     }
+    if (IS_WEB_BUILD && WEB_SITE_COMMANDS.has(message?.type)) return await webSiteCommand(message);
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_REMEMBER_REQUEST") {
       return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
     }
@@ -1342,6 +1466,8 @@ export async function localSend(message) {
       if (IS_WEB_BUILD) {
         overview.vaultRevision = webSession.currentVaultRevision();
         overview.resetEpoch = webSession.resetEpoch();
+        // Connected sites for Settings, as the extension's background gives them.
+        Object.assign(overview, await webConnectedSites(engineStatus(), overview.wallets), { newSiteLastsMs: settings.newSiteLastsMs });
       }
       return overview;
     }

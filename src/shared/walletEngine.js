@@ -787,7 +787,7 @@ async function settleUncertainNonce(key, account) {
   }
 }
 
-async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "") {
+async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "", onBeforePropagate = null) {
   const key = `${getNetworkKey()}|${getWalletId()}|${Number(profileIndex) || 0}`;
   const profile = await ensureProfileIndex(profileIndex);
   await settleUncertainNonce(key, profile.account.toString());
@@ -796,6 +796,13 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
   const previous = moonlightNonces.get(key);
   if (previous != null && previous >= nonce) nonce = previous + 1n;
   if (typeof tx?.nonce === "function") tx = tx.nonce(nonce - 1n);
+  if (typeof onBeforePropagate === "function") {
+    withBeforePropagate(tx, onBeforePropagate, {
+      account: profile.account.toString(),
+      profileIndex: Number(profileIndex) || 0,
+      nonce: nonce.toString(),
+    });
+  }
 
   let result;
   try {
@@ -1783,14 +1790,36 @@ function sayRefusalsPlainly(network) {
         handedOver.add(bytes);
         return asked(...args);
       };
+      const beforeProp = beforePropagateOfBytes.get(bytes);
+      const runHandTo = () => {
+        if (!beforeProp) return handTo();
+        beforePropagateOfBytes.delete(bytes);
+        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
+          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
+        }
+        return Promise.resolve()
+          .then(() =>
+            beforeProp.fn({
+              hash: beforeProp.hash,
+              hex: beforeProp.hex,
+              nonce: beforeProp.nonce,
+              account: beforeProp.account ?? "",
+              profileIndex: beforeProp.profileIndex,
+            })
+          )
+          .then(
+            () => handTo(),
+            () => Promise.reject(markSent(new Error(NOT_KEPT_TEXT), { sent: false }))
+          );
+      };
       // A payment from Send is kept with its transaction's ID and nonce
       // first: never handed over without them.
-      if (!toldOfBytes.has(bytes)) return handTo();
+      if (!toldOfBytes.has(bytes)) return runHandTo();
       // Being handed over from then till the node answers (sendUnderWay).
       const sendId = gateOfBytes.get(bytes);
       if (sendId) handingOver.add(sendId);
       return tellHandOver(sendId, hashOfBytes.get(bytes) ?? "", nonceOfBytes.get(bytes))
-        .then(handTo)
+        .then(runHandTo)
         .finally(() => {
           if (sendId) handingOver.delete(sendId);
         });
@@ -1876,6 +1905,15 @@ const nonceOfBytes = new WeakMap();
 const nonceKeyOfBuilder = new WeakMap();
 const toldOfBuilders = new WeakSet();
 const toldOfBytes = new WeakSet();
+const beforePropagateOfBuilder = new WeakMap();
+const beforePropagateOfBytes = new WeakMap();
+
+function withBeforePropagate(tx, fn, meta = {}) {
+  if (typeof fn === "function" && tx && typeof tx === "object") {
+    beforePropagateOfBuilder.set(tx, { fn, ...meta });
+  }
+  return tx;
+}
 
 // A public payment from Send handed over without a clear answer, by its
 // send's ID: the transaction made for it, as it is, to send again once should
@@ -1951,14 +1989,25 @@ function sayWhetherItWent(network) {
     const sendId = tx && typeof tx === "object" ? gateOfBuilder.get(tx) : undefined;
     const told = Boolean(sendId) && toldOfBuilders.has(tx);
     const nonceKey = sendId ? nonceKeyOfBuilder.get(tx) : undefined;
+    const beforeProp = tx && typeof tx === "object" ? beforePropagateOfBuilder.get(tx) : undefined;
     if (build) {
       tx.build = async function (...args) {
         built = await build.apply(this, args);
-        if (sendId && built?.buffer && typeof built.buffer === "object") {
-          gateOfBytes.set(built.buffer, sendId);
-          hashOfBytes.set(built.buffer, String(built.hash ?? ""));
-          if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
-          if (told) toldOfBytes.add(built.buffer);
+        if (built?.buffer && typeof built.buffer === "object") {
+          if (sendId) {
+            gateOfBytes.set(built.buffer, sendId);
+            hashOfBytes.set(built.buffer, String(built.hash ?? ""));
+            if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
+            if (told) toldOfBytes.add(built.buffer);
+          }
+          if (beforeProp) {
+            beforePropagateOfBytes.set(built.buffer, {
+              ...beforeProp,
+              hash: String(built.hash ?? ""),
+              hex: bytesToHex(built.buffer),
+              nonce: beforeProp.nonce || (built.nonce !== undefined && built.nonce !== null ? String(built.nonce) : ""),
+            });
+          }
         }
         return built;
       };
@@ -3830,7 +3879,8 @@ export async function transfer(params) {
       await assertApprovalContext(params, idx);
 
       const session = walletSession();
-      const result = await network.execute(gated(tx, sendId));
+      const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
+      const result = await network.execute(withBeforePropagate(gated(tx, sendId), onBeforePropagate, { profileIndex: idx }));
       await persistPendingNullifiersForTx(result, idx, session);
       return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
     });
@@ -3846,7 +3896,8 @@ export async function transfer(params) {
   if (gas) tx = tx.gas(gas);
 
   await assertApprovalContext(params, idx);
-  const result = await executeMoonlightTransaction(network, tx, idx, sendId);
+  const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
+  const result = await executeMoonlightTransaction(network, tx, idx, sendId, onBeforePropagate);
 
   // network.execute returns the tx object returned by tx.build, frozen
   return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
@@ -4138,7 +4189,8 @@ async function sendTransactionUnlocked(params) {
         await assertApprovalContext(params, idx);
 
         const session = walletSession();
-        const result = await network.execute(tx);
+        const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
+        const result = await network.execute(withBeforePropagate(tx, onBeforePropagate, { profileIndex: idx }));
         await persistPendingNullifiersForTx(result, idx, session);
         return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
       });
@@ -4153,7 +4205,8 @@ async function sendTransactionUnlocked(params) {
     if (gas) tx = tx.gas(gas);
 
     await assertApprovalContext(params, idx);
-    const result = await executeMoonlightTransaction(network, tx, idx);
+    const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
+    const result = await executeMoonlightTransaction(network, tx, idx, "", onBeforePropagate);
     return { hash: result.hash, nonce: result.nonce };
   }
 
