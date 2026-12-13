@@ -898,6 +898,49 @@ describe("the balance in the app", () => {
   });
 });
 
+describe("the staked balance in the app", () => {
+  // Every persona's, round 14: Home on the web and the desktop app said STAKED — and called public + shielded the
+  // total, while the extension's Home counted the stake. The app's overview reads it as the extension's does.
+  it("is read with the public balance, native and Sozu together, and kept for when it can't be read", async () => {
+    const { localSend } = await import("./localBus.js");
+    const { getStakeInfo, getSozuStatus } = await import("../shared/walletEngine.js");
+    engine.balance = 5_000_000_000n;
+    getStakeInfo.mockResolvedValue({ amount: { value: 1_000_000_000_000n, locked: 2_000_000_000n, eligibility: 0n, total: 0n }, reward: 0n });
+    getSozuStatus.mockResolvedValue({ configured: true, position: { poolBalanceLux: "3000000000" } });
+    try {
+      await expect(localSend({ type: "DUSK_UI_OVERVIEW" })).resolves.toMatchObject({
+        staked: { lux: "1005000000000", native: "1002000000000", sozu: "3000000000" },
+      });
+      expect((await localSend({ type: "DUSK_UI_OVERVIEW" })).stakeStale).toBeUndefined();
+
+      // The stake can't be read now: the one read last, said to be out of date.
+      getStakeInfo.mockRejectedValue(new TypeError("Failed to fetch"));
+      await expect(localSend({ type: "DUSK_UI_OVERVIEW" })).resolves.toMatchObject({
+        staked: { lux: "1005000000000" },
+        stakeStale: true,
+        stakeReadAt: expect.any(Number),
+      });
+    } finally {
+      getStakeInfo.mockReset();
+      getSozuStatus.mockReset();
+    }
+  });
+
+  it("is none on a network with no Sozu and no stake, never unknown", async () => {
+    const { localSend } = await import("./localBus.js");
+    const { getStakeInfo, getSozuStatus } = await import("../shared/walletEngine.js");
+    engine.balance = 1n;
+    getStakeInfo.mockResolvedValue({ amount: null, reward: 0n });
+    getSozuStatus.mockResolvedValue({ configured: false });
+    try {
+      await expect(localSend({ type: "DUSK_UI_OVERVIEW" })).resolves.toMatchObject({ staked: { lux: "0", native: "0", sozu: "0" } });
+    } finally {
+      getStakeInfo.mockReset();
+      getSozuStatus.mockReset();
+    }
+  });
+});
+
 describe("a wallet reset", () => {
   it("leaves nothing of the old wallet: its transactions, shielded notes and history", async () => {
     const { localSend } = await import("./localBus.js");

@@ -25,6 +25,11 @@ const ICON_PATHS = {
     '<circle cx="12" cy="12" r="2.4"/>',
     '<path d="M19.5 4.5 4.5 19.5"/>',
   ],
+  // Unshield: the eye open, as Shield's is struck through: shielded to public.
+  unshield: [
+    '<path d="M3.7 12s3-5 8.3-5 8.3 5 8.3 5-3 5-8.3 5-8.3-5-8.3-5Z"/>',
+    '<circle cx="12" cy="12" r="2.4"/>',
+  ],
   stake: [
     '<path d="M12 3.5 20 8l-8 4.5L4 8Z"/>',
     '<path d="m4 12 8 4.5 8-4.5"/>',
@@ -101,6 +106,8 @@ const ICON_PATHS = {
     '<path d="M12 16.2h.01"/>',
   ],
   "chev-r": ['<path d="M9.5 6l6 6-6 6"/>'],
+  // A side panel: a rail's fold, never read as a link onward as a chevron is.
+  panel: ['<rect x="4" y="5" width="16" height="14" rx="2"/>', '<path d="M14.5 5v14"/>'],
   // Activity's direction icons: sent, received, a bridge transfer, a contract call.
   "arr-out": ['<path d="M7 17 17 7"/>', '<path d="M9 7h8v8"/>'],
   "arr-in": ['<path d="M17 7 7 17"/>', '<path d="M15 17H7V9"/>'],
@@ -134,6 +141,10 @@ const ICON_PATHS = {
     '<path d="M7.5 9h5"/>',
     '<path d="M15 9.5h1.5a2 2 0 0 1 2 2V16a1.5 1.5 0 0 0 3 0V8.5L19 6"/>',
   ],
+  // The top bar's pages and its search.
+  home: ['<path d="M4.5 10.5 12 4.5l7.5 6V19a1 1 0 0 1-1 1h-4v-5.5h-5V20h-4a1 1 0 0 1-1-1Z"/>'],
+  activity: ['<path d="M4 7h16"/>', '<path d="M4 12h16"/>', '<path d="M4 17h10"/>'],
+  search: ['<circle cx="11" cy="11" r="6.5"/>', '<path d="m16 16 4 4"/>'],
   // A fee taken as a share: a percent sign.
   percent: ['<path d="M18 6 6 18"/>', '<circle cx="7.5" cy="7.5" r="2"/>', '<circle cx="16.5" cy="16.5" r="2"/>'],
 };

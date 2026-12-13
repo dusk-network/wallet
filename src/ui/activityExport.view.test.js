@@ -293,7 +293,8 @@ describe("Activity's Export", () => {
     day("activity-export-to", "2026-10-01");
     saveCsv().click();
     await settle();
-    expect(fieldError()).not.toBe("");
+    // Round 3: said the right way round, never "The last day is after the first".
+    expect(fieldError()).toBe("The first day is after the last.");
     expect(saved).toHaveLength(0);
     day("activity-export-to", "2026-10-23");
     day("activity-export-from", "2026-10-23");

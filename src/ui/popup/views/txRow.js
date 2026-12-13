@@ -14,6 +14,8 @@ import { isEvmAddress } from "../../../shared/bridgeCalls.js";
 import { ARRIVAL_WINDOW_MS, depositTime, keptArrivals, payoutOf } from "../../../shared/bridgeArrival.js";
 import { listAddressBook } from "../../../shared/addressBook.js";
 import { labelForNode } from "../../../shared/nodeNetwork.js";
+import { explorerTxUrl } from "../../../shared/explorer.js";
+import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { shortAddress, shortEvmAddress } from "../../lib/strings.js";
 import { iconSvg } from "../../components/ActionIcon.js";
@@ -98,6 +100,27 @@ export function recentText(ms, now = Date.now()) {
   const d = new Date(ms);
   const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
+}
+
+/**
+ * When, exactly and the same way on every row of a desktop page: "Today,
+ * 14:32", "Yesterday, 09:05", "Fri 24 Oct, 14:32" (with its year when it
+ * isn't this one); never "5 min ago".
+ */
+export function stampText(ms, now = Date.now()) {
+  return `${dayLabel(ms, now)}, ${clockText(ms)}`;
+}
+
+/**
+ * Who can see a row on chain, as a desktop page's column says it: "Public",
+ * "Shielded", or both for a move between the two.
+ * @param {object} tx - an Activity row
+ * @returns {string}
+ */
+export function visibilityText(tx) {
+  if (tx?.kind === TX_KIND.SHIELD) return "Public → Shielded";
+  if (tx?.kind === TX_KIND.UNSHIELD) return "Shielded → Public";
+  return tx?.privacy === "shielded" ? "Shielded" : "Public";
 }
 
 /** What a synced row says in place of its time until its outcome comes. */
@@ -238,7 +261,8 @@ export function describeTx(tx, { contactName, nodeUrl } = {}) {
       lead: "Liquid staking",
       name: stake ? "Staked with Sozu" : "Unstaked from Sozu",
       word: "Staking",
-      amount: stake ? dusk(value, MINUS) : dir === "in" ? dusk(value, "+") : null,
+      // One that failed moved nothing back: what it asked for shows, muted, where it's known.
+      amount: stake ? dusk(value, MINUS) : dir === "in" || tx?.status === "failed" ? dusk(value, "+") : null,
     };
   } else if (tx?.kind === TX_KIND.TRANSFER) {
     if (dir === "in") {
@@ -453,18 +477,21 @@ export function subText(desc, when, opts) {
   return [desc.generic ? "" : desc.word, desc.note, when].filter(Boolean).join(" · ");
 }
 
-function unsentParts(desc, { hidden = false, spoken = false } = {}) {
+function unsentParts(desc, { hidden = false, spoken = false, compact = false } = {}) {
   const paid = desc.failed && desc.fee && desc.fee !== "0";
   const fee = !paid ? "no fee" : !hidden ? `fee ${desc.fee} DUSK paid` : spoken ? "fee hidden" : `fee ${HIDDEN_BALANCE} DUSK paid`;
-  return ["nothing sent", fee];
+  // A narrow rail's: its muted amount says nothing went, and the fee is said whole.
+  return compact ? [fee] : ["nothing sent", fee];
 }
 
-// The line under the name, its status word in the status colour.
-function subEl(desc, when, hidden) {
+// The line under the name, its status word in the status colour. In Home's
+// rail (`compact`), one that failed says "Failed · fee 0.05 DUSK paid",
+// wrapping rather than cut at "fee 0.05 D…" (Joost's and Priya's, round 14).
+function subEl(desc, when, hidden, { compact = false } = {}) {
   if (!desc.unsent) return h("div", { class: "row-sub tx-sub", "aria-hidden": "true", text: subText(desc, when) });
-  return h("div", { class: "row-sub tx-sub", "aria-hidden": "true" }, [
+  return h("div", { class: "row-sub tx-sub tx-sub--wrap", "aria-hidden": "true" }, [
     h("span", { class: `tx-status--${desc.tone}`, text: desc.statusWord }),
-    ` · ${unsentParts(desc, { hidden }).join(" · ")}`,
+    ` · ${unsentParts(desc, { hidden, compact }).join(" · ")}`,
   ]);
 }
 
@@ -573,11 +600,17 @@ function pulseClass(state, hash) {
  *   contactName: (address: string) => string,
  *   when: (tx: object) => string,
  *   context?: string,
+ *   columns?: "rail" | "ledger",
  * }} ctx - `context`: the activity a row found past its page is of, for its
- *   details to show it from (`txDetailRow`), as Receive's requests hand theirs
+ *   details to show it from (`txDetailRow`), as Receive's requests hand theirs;
+ *   `columns`: a desktop page's, who can see it on chain beside the amount
+ *   ("rail"), or in a column of its own with the fee paid ("ledger")
  */
-export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context }) {
-  const desc = describeTx(tx, { contactName, nodeUrl });
+export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns }) {
+  const said = describeTx(tx, { contactName, nodeUrl });
+  // Who can see it is said beside the amount ("Public", "Shielded"), or in a
+  // ledger's column of its own, on every surface: not in the line under the name.
+  const desc = { ...said, note: "" };
   const hash = String(tx?.hash ?? "");
   const sub = subText(desc, when(tx), { hidden, spoken: true });
   const memo = rowMemo(tx);
@@ -585,7 +618,7 @@ export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when
   const theirs = memo ? theirMemo(tx, contactName) : null;
   // What the row says, for the button that opens it.
   const spoken = !desc.amount ? "" : hidden && !desc.amount.text ? "amount hidden" : amountText(desc.amount, false);
-  const label = [desc.alias ? `${desc.name} · ${desc.alias}` : desc.name, desc.alike, desc.afterAll ? AFTER_ALL_TEXT : "", sub, spoken, desc.unsent ? "" : desc.statusWord, memo ? (theirs ? `memo “${memo}”, ${theirs.from}` : `memo ${memo}`) : ""].filter(Boolean).join(", ");
+  const label = [desc.alias ? `${desc.name} · ${desc.alias}` : desc.name, desc.alike, desc.afterAll ? AFTER_ALL_TEXT : "", sub, visibilityText(tx), spoken, desc.unsent ? "" : desc.statusWord, memo ? (theirs ? `memo “${memo}”, ${theirs.from}` : `memo ${memo}`) : ""].filter(Boolean).join(", ");
 
   const open = () => {
     if (!state || !hash) return;
@@ -627,7 +660,9 @@ export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when
       ].filter(Boolean)),
       // The button's name says these already.
       desc.afterAll ? h("div", { class: "row-sub tx-after-all", "aria-hidden": "true", text: AFTER_ALL_TEXT }) : null,
-      sub ? subEl(desc, when(tx), hidden) : null,
+      sub ? subEl(desc, when(tx), hidden, { compact: columns === "rail" }) : null,
+      // A ledger's transaction ID, short, to check against the explorer's at a glance.
+      columns === "ledger" && hash ? h("div", { class: "row-sub tx-hash mono", "aria-hidden": "true", title: hash, text: shortHash(hash) }) : null,
       desc.alike ? h("div", { class: "row-sub tx-alike", "aria-hidden": "true", text: desc.alike }) : null,
       // A stranger's: who it's from first, then their words, small, muted and in quotes, one line.
       memo && theirs
@@ -636,9 +671,81 @@ export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when
           ? h("div", { class: "row-sub tx-memo", "aria-hidden": "true", text: memo })
           : null,
     ].filter(Boolean)),
+    columns === "ledger" ? h("div", { class: "tx-cell tx-cell--vis", "aria-hidden": "true", text: visibilityText(tx) }) : null,
+    columns === "ledger" ? h("div", { class: "tx-cell tx-cell--fee", "aria-hidden": "true" }, feeCell(desc, hidden)) : null,
     h("div", { class: "tx-right", "aria-hidden": "true" }, [
-      amountEl(desc.amount, hidden),
+      // A ledger's Amount column is never blank: one that failed with nothing
+      // known of what it would have moved says so, muted.
+      amountEl(desc.amount, hidden) ?? (columns === "ledger" && desc.unsent ? h("div", { class: "tx-amount is-muted", text: "—" }) : null),
       desc.statusWord && !desc.unsent ? h("div", { class: `tx-status tx-status--${desc.tone}`, text: desc.statusWord }) : null,
+      columns !== "ledger" && !(desc.statusWord && !desc.unsent) ? h("div", { class: "tx-vis", text: visibilityText(tx) }) : null,
     ].filter(Boolean)),
-  ]);
+    columns === "ledger" ? quickActions(tx, desc, { nodeUrl, actions }) : null,
+  ].filter(Boolean));
+}
+
+/**
+ * A transaction ID by its first and last six characters: "a1b2c3…d4e5f6".
+ * @param {string} hash
+ * @returns {string}
+ */
+export const shortHash = (hash) => (hash.length > 14 ? `${hash.slice(0, 6)}…${hash.slice(-6)}` : hash);
+
+/**
+ * What an explorer link's tooltip says: that it leaves the wallet, and for where.
+ * @param {string} url
+ * @returns {string}
+ */
+export function explorerTitle(url) {
+  let host = "";
+  try {
+    host = new URL(url).host;
+  } catch {}
+  return host ? `Open in external explorer (${host})` : "Open in external explorer";
+}
+
+// A ledger row's own Copy transaction ID and Open in explorer, small, beside
+// its amount: a press on either doesn't open the row. One that never reached
+// the network has no page in the explorer.
+function quickActions(tx, desc, { nodeUrl, actions }) {
+  const hash = String(tx?.hash ?? "");
+  if (!hash) return h("div", { class: "tx-cell tx-cell--actions" });
+  const onChain = !(desc.unsent && !desc.failed);
+  const url = onChain ? explorerTxUrl(String(tx?.sent?.nodeUrl ?? nodeUrl ?? ""), hash) : null;
+  // Each named with its row's own short ID, told apart from every other row's.
+  const id = shortHash(hash);
+  return h("div", { class: "tx-cell tx-cell--actions" }, [
+    copyIconButton({
+      value: hash,
+      label: `Copy transaction ID ${id}`,
+      className: "copy-ico tx-copy tx-quick",
+      failText: "Couldn't copy the transaction ID",
+      onFail: actions?.showToast,
+      stopPropagation: true,
+      attrs: { title: "Copy transaction ID" },
+    }),
+    url
+      ? h("button", {
+          class: "copy-ico tx-copy tx-quick",
+          type: "button",
+          title: explorerTitle(url),
+          "aria-label": `Open transaction ${id} in explorer`,
+          html: iconSvg("ext"),
+          onclick: async (e) => {
+            e?.stopPropagation?.();
+            const ok = await openUrl(url);
+            if (!ok) actions?.showToast?.("Couldn't open the explorer");
+          },
+        })
+      : null,
+  ].filter(Boolean));
+}
+
+// The fee a row's own transaction paid, failed ones' too: "0.0037 DUSK". A
+// row has a fee only where this account paid it (app-core's history: a
+// payment that came in was paid for by its sender), so an unstake or a Sozu
+// unstake, whose DUSK comes back, still shows the gas it paid.
+function feeCell(desc, hidden) {
+  if (!desc.fee || desc.fee === "0") return ["—"];
+  return [balance(hidden, desc.fee), h("span", { class: "tx-unit", text: " DUSK" }), desc.failed ? h("span", { class: "tx-cell__note", text: " paid" }) : null].filter(Boolean);
 }

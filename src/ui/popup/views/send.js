@@ -11,7 +11,7 @@ import {
   safeBigInt,
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
-import { bridgeServiceLine, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../../../shared/bridgeCalls.js";
+import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../../../shared/bridgeCalls.js";
 import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { BLOCKED_TITLE, blockedRecipient } from "../../../shared/recipientBlocklist.js";
 import { ProfileGenerator } from "@dusk/w3sper";
@@ -60,12 +60,15 @@ import { safeText } from "../../../shared/safeText.js";
 import { clockText } from "../../lib/time.js";
 import { sendFromReview } from "./sent.js";
 import { MAX_MEMO_BYTES, chainLabel, linkAmount, networkMismatch } from "@dusk-network/app-core/payment-links";
-import { carriedDropped, forgetSendDraft, holdsPayment } from "../../lib/sendDraft.js";
+import { carriedDropped, forgetSendDraft, holdsPayment, leaveSendText } from "../../lib/sendDraft.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { reviewContextOf, sameWaiting, waitingLux } from "../../lib/waiting.js";
 import { homeView } from "./home.js";
 import { inCurrencyLine } from "../../lib/inCurrency.js";
 import { networkTextOf } from "../../../shared/nodeNetwork.js";
+import { isDesktopShell } from "../../lib/layout.js";
+import { identiconEl } from "../../components/Identicon.js";
+import { bracketTitle } from "../../components/BracketTitle.js";
 
 // A pasted EVM address, which a Dusk transfer can't pay.
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -76,6 +79,8 @@ const LONGEST_NAME = 68;
 // What the network takes.
 export const EVM_ADDRESS_TEXT = "That's an EVM address, not a Dusk account.";
 // The longest memo a transaction carries.
+// What reads as an address rather than a name: an EVM one, or a long run of base58.
+const ADDRESS_LIKE = /^(?:0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{30,})$/;
 const MEMO_TOO_LONG_TEXT = `That memo is too long: ${MAX_MEMO_BYTES} bytes at most.`;
 const memoTooLong = (memo) => new TextEncoder().encode(String(memo ?? "").trim()).length > MAX_MEMO_BYTES;
 
@@ -154,6 +159,22 @@ let pasteReading = null;
 
 // Memo's error, with an id of its own however often Send is drawn.
 let memoErrors = 0;
+
+/**
+ * Whether Send's draft may go: at once for one with nothing in it, else as
+ * "Leave this payment?" is answered Leave. Send's Back asks it, and so do the
+ * tabs, the brand and the command bar, leaving Send or its Review.
+ * @param {object | null} draft
+ * @returns {Promise<boolean>}
+ */
+export async function askLeaveSend(draft) {
+  const text = leaveSendText(draft);
+  if (!text) return true;
+  return Boolean(await askConfirm({ title: "Leave this payment?", text, action: "Leave", cancel: "Stay", destructive: true }));
+}
+
+// What a memo is, under it, on every layout.
+const memoHint = () => h("p", { class: "field-hint send-memo-hint", text: "Visible on chain, for good — don't put personal details in it." });
 
 export function sendFormView(ov, { state, actions } = {}) {
   // While it's drawn, and then while it's on the page (liveForm).
@@ -320,11 +341,14 @@ export function sendFormView(ov, { state, actions } = {}) {
     syncReview();
   };
 
+  // A desktop's Summary beside the form, drawn again as the form changes.
+  let syncSummary = () => {};
   function checkAmount(opts) {
     const lux = readAmount(opts);
     amountOff = lux == null && Boolean(String(amount.value ?? "").trim());
     syncReview();
     inCurrency.set(lux);
+    syncSummary();
     return lux;
   }
 
@@ -403,6 +427,18 @@ export function sendFormView(ov, { state, actions } = {}) {
   // why says so under the recipient, until the recipient changes. What one
   // filled in says so too.
   const chainNote = h("div", { class: "field-error", role: "alert", hidden: true });
+  // To the bridge's account on a route it doesn't pay out on now: said as
+  // it's entered, as Review says it, before Review is pressed.
+  const pausedTitle = h("div", { class: "callout-title" });
+  const pausedText = h("div", { class: "muted" });
+  const pausedNote = h("div", { class: "callout review-paused send-paused-note", role: "status", hidden: true }, [pausedTitle, pausedText]);
+  const syncPaused = () => {
+    const service = bridgeServiceTransfer({ nodeUrl: ov?.nodeUrl, to: String(to.value ?? "").trim() });
+    const off = service ? bridgeServiceWarnings(service).find((n) => n.kind === "off") : null;
+    pausedTitle.textContent = off?.title ?? "";
+    pausedText.textContent = off?.text ?? "";
+    pausedNote.hidden = !off;
+  };
   const sayRefused = ({ chainId = "", problem = "" } = {}) => {
     const text = problem || chainMismatchText(chainId, ov?.nodeUrl);
     chainNote.textContent = text;
@@ -967,7 +1003,10 @@ export function sendFormView(ov, { state, actions } = {}) {
     // Whatever Review said was about what was here before.
     setErr("");
     to.value = joinedAddress(to.value || "");
+    syncPaused();
     const v = String(to.value || "").trim();
+    // A pasted address in the mono face Summary and Review show it in; a name as typed.
+    to.classList.toggle("is-address", ADDRESS_LIKE.test(v));
     showSelfNote("");
     shownName = null;
     primaryCount += 1;
@@ -1176,6 +1215,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     typedOver("memo");
     checkMemo();
     syncDraft();
+    syncSummary();
   });
   to.addEventListener("paste", (e) => {
     try {
@@ -1395,13 +1435,8 @@ export function sendFormView(ov, { state, actions } = {}) {
   // link's payment away without a word). Stay keeps it, as the question's
   // own Back does.
   const leave = async () => {
-    const d = state.draft;
-    if (d?.filledIn || holdsPayment(d)) {
-      const text = d?.filledIn ? `This clears the payment the ${d.filledIn === "qr" ? "QR code" : "link"} filled in.` : "This clears your unfinished payment.";
-      const go = await askConfirm({ title: "Leave this payment?", text, action: "Leave", cancel: "Stay", destructive: true });
-      // Stayed, or the screen went elsewhere meanwhile.
-      if (!go || state.route !== "send") return;
-    }
+    // Stayed, or the screen went elsewhere meanwhile.
+    if (!(await askLeaveSend(state.draft)) || state.route !== "send") return;
     forgetSendDraft();
     state.route = "home";
     state.draft = null;
@@ -1414,6 +1449,61 @@ export function sendFormView(ov, { state, actions } = {}) {
   markAsks();
 
   drawing = false;
+  if (isDesktopShell()) {
+    const summary = sendSummary(ov, {
+      state,
+      to,
+      amount,
+      memo,
+      ownIdx,
+      ownAccount,
+      ownAddress,
+      contactsIndex: () => contactsIndex,
+      type: () => detectedRecipientType,
+      readLux: () => {
+        const raw = String(amount.value ?? "").trim();
+        if (!raw) return null;
+        try {
+          const lux = safeBigInt(parseDuskToLux(raw), 0n);
+          return lux > 0n ? lux : null;
+        } catch {
+          return null;
+        }
+      },
+      feeLux: () => (detectedRecipientType ? feeLuxForRecipientType(detectedRecipientType) : null),
+      nextBtn,
+      pausedNote,
+    });
+    syncSummary = summary.sync;
+    syncSummary();
+    return [
+      h("div", { class: "desk-wide send-desk" }, [
+        nav,
+        h("div", { class: "send-desk__grid" }, [
+          h("div", { class: "row send-form" }, [
+            fieldLabel(to, "To"),
+            toRow,
+            alikeNote,
+            toTypePill,
+            chainNote,
+            filledNote,
+            nameBox,
+            selfNote,
+            blockedNote,
+            fieldLabel(amount, "Amount"),
+            h("div", { class: "amount-entry send-amount" }, [field.el, field.error, inCurrency.el, available, feeNote]),
+            fieldLabel(memo, "Memo"),
+            memo,
+            memoHint(),
+            memoError,
+            againNote,
+            errBox,
+          ]),
+          summary.el,
+        ]),
+      ]),
+    ];
+  }
   return [
     nav,
     h("div", { class: "row send-form" }, [
@@ -1421,6 +1511,7 @@ export function sendFormView(ov, { state, actions } = {}) {
       toRow,
       alikeNote,
       toTypePill,
+      pausedNote,
       chainNote,
       filledNote,
       nameBox,
@@ -1430,12 +1521,119 @@ export function sendFormView(ov, { state, actions } = {}) {
       h("div", { class: "amount-entry send-amount" }, [field.el, field.error, inCurrency.el, available, feeNote]),
       fieldLabel(memo, "Memo"),
       memo,
+      memoHint(),
       memoError,
       againNote,
       errBox,
       h("div", { class: "btnrow" }, [nextBtn]),
     ]),
   ].filter(Boolean);
+}
+
+/**
+ * A key or an address whole, its first and last six characters bold: what's
+ * checked against what the other side gave, never cut short.
+ * @param {string} text
+ * @returns {HTMLElement[]}
+ */
+export function headTailParts(text) {
+  const t = String(text ?? "");
+  // The six characters checked at each end never break across two lines (addr-chunk, ui.css).
+  if (t.length <= 16) return [h("b", { class: "addr-chunk", text: t })];
+  return [h("b", { class: "addr-chunk", text: t.slice(0, 6) }), h("span", { text: t.slice(6, -6) }), h("b", { class: "addr-chunk", text: t.slice(-6) })];
+}
+
+/**
+ * A desktop's Summary beside Send's form, drawn again as the form changes
+ * (`sync`): from whom, to whom, whether it's public or shielded, the amount,
+ * the network fee at most, the total, and Review.
+ * @returns {{ el: HTMLElement, sync: () => void }}
+ */
+function sendSummary(ov, { state, to, memo, ownIdx, ownAccount, ownAddress, contactsIndex, type, readLux, feeLux, nextBtn, pausedNote }) {
+  const row = (label, value, className = "") =>
+    h("div", { class: ["send-sum__row", className].filter(Boolean).join(" ") }, [h("dt", { text: label }), h("dd", {}, [value])]);
+  const fromKey = h("span", { class: "mono send-sum__key" });
+  const from = h("div", { class: "send-sum__party" }, [
+    identiconEl(ownAccount || "dusk"),
+    h("div", { class: "send-sum__who" }, [profileNameEl(ov, { index: ownIdx, className: "send-sum__name" }), fromKey]),
+  ]);
+  const toName = h("span", { class: "send-sum__name" });
+  const toKey = h("span", { class: "mono send-sum__key" });
+  const toWho = h("div", { class: "send-sum__who" }, [toName, toKey]);
+  const visibility = h("span", { class: "send-sum__visibility" });
+  const amountValue = h("span", { class: "send-sum__value" });
+  const feeValue = h("span", { class: "send-sum__value" });
+  const totalValue = h("span", { class: "send-sum__value" });
+  // To the bridge's account: its fee, taken from the amount, and what arrives.
+  const bridgeFeeValue = h("span", { class: "send-sum__value" });
+  const receivesValue = h("span", { class: "send-sum__value" });
+  const bridgeFeeRow = row("Bridge fee", bridgeFeeValue, "send-sum__row--bridge-fee");
+  const receivesRow = row("Recipient receives", receivesValue, "send-sum__row--receives");
+  const customFee = h("button", {
+    class: "text-btn text-btn--inline send-sum__custom",
+    type: "button",
+    text: "Custom fee",
+    title: "Set your own gas limit and price on Review",
+    onclick: () => {
+      // Review opens with Custom fee open.
+      state.feeOpen = true;
+      nextBtn.click();
+    },
+  });
+  const feeRow = row("Network fee (at most)", h("span", { class: "send-sum__fee" }, [feeValue, customFee]), "send-sum__row--fee");
+  const totalRow = row("Total", totalValue, "send-sum__row--total");
+  const dusk = (lux) => (lux === null ? "—" : `${formatDuskExact(lux)} DUSK`);
+
+  const sync = () => {
+    const t = type();
+    const raw = String(to.value ?? "").trim();
+    const key = raw.toLowerCase();
+    // What's typed, shown safely: a right-to-left override never reorders it.
+    const shown = safeText(raw).text;
+    // Whose key it goes from: the shielded address for a shielded send.
+    setChildren(fromKey, headTailParts(t === "address" ? ownAddress : ownAccount));
+    const named = ownProfileName(ov, raw) || contactNameText(contactsIndex()?.get(key)?.name) || "";
+    const isName = isDuskName(raw);
+    toName.textContent = named || (isName ? shown : raw ? "" : "Who it goes to");
+    toName.hidden = !toName.textContent;
+    setChildren(toKey, raw && !isName ? headTailParts(shown) : []);
+    toKey.hidden = !raw || isName;
+    visibility.textContent = t === "address" ? "Shielded — hidden on chain" : t === "account" ? "Public — visible on chain" : "—";
+    visibility.dataset.visibility = t === "address" ? "shielded" : t === "account" ? "public" : "";
+    const lux = readLux();
+    const fee = feeLux();
+    amountValue.textContent = dusk(lux);
+    feeValue.textContent = fee === null ? "—" : `${formatFee(fee, { max: true })} DUSK`;
+    totalValue.textContent = lux !== null && fee !== null ? dusk(lux + fee) : "—";
+    const service = t === "account" ? bridgeServiceTransfer({ nodeUrl: ov?.nodeUrl, to: raw, memo: memo?.value, amount: lux ?? 0n }) : null;
+    const rows = service ? bridgeServiceRows(service) : null;
+    // Paused, nothing goes: no bridge fee, network fee or total to say, the note says why.
+    const paused = Boolean(service && !service.running);
+    bridgeFeeRow.hidden = !rows || paused;
+    receivesRow.hidden = !rows;
+    feeRow.hidden = totalRow.hidden = paused;
+    bridgeFeeValue.textContent = rows?.fee ?? "";
+    receivesValue.textContent = lux === null ? "—" : (rows?.receives ?? "");
+    // No fee to set on a send to a paused bridge.
+    customFee.hidden = !t || paused;
+  };
+
+  const el = h("aside", { class: "send-sum", "aria-labelledby": "send-sum-title" }, [
+    h("div", { id: "send-sum-title" }, [bracketTitle({ text: "Summary" })]),
+    h("dl", { class: "send-sum__rows" }, [
+      row("From", from, "send-sum__row--party"),
+      row("To", toWho, "send-sum__row--party"),
+      row("Visibility", visibility),
+      row("Amount", amountValue),
+      bridgeFeeRow,
+      receivesRow,
+      feeRow,
+      totalRow,
+    ]),
+    pausedNote,
+    h("div", { class: "send-sum__go" }, [nextBtn]),
+  ]);
+  return { el, sync };
 }
 
 /**
@@ -1532,7 +1730,9 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   const noRecipient = Boolean(service && !service.recipientOk);
   // A request link for another network is never confirmed, however it got here.
   const otherNetwork = chainMismatchText(d.requestChainId, ov?.nodeUrl);
-  const nothingArrives = tooLittle || noRecipient || Boolean(otherNetwork);
+  // A route the bridge doesn't pay out on now: nothing goes, fail closed.
+  const paused = Boolean(service && !service.running);
+  const nothingArrives = paused || tooLittle || noRecipient || Boolean(otherNetwork);
 
   // The profile it's sent from, by its verified .dusk name as the header
   // shows it; what a public send shows everyone names it too.
@@ -1573,7 +1773,7 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   // wallet's; theirs as "26FCH7…Tck927" by their name, whole under Details.
   // One whose name looks like another contact's keeps it whole: its address
   // is what tells them apart.
-  const toAddress = h("span", { class: "mono review-to__address", text: toAddr });
+  const toAddress = h("span", { class: "mono review-to__address" });
   const toDetails = h("details", { class: "advanced review-to-details", hidden: true, open: toDetailsOpen.has(d) }, [
     h("summary", { text: "Details" }),
     h("div", { class: "advanced-body" }, [
@@ -1591,7 +1791,8 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     toNames.hidden = !unique.length;
     if (toNameNote) toNameNote.hidden = Boolean(service) || !(duskName?.name || verifiedName);
     const known = !service && !alike && Boolean(contactName());
-    toAddress.textContent = known ? shortAddress(toAddr) : toAddr;
+    // Whole, its first and last six in bold, as Send's Summary shows it.
+    setChildren(toAddress, known ? [document.createTextNode(shortAddress(toAddr))] : headTailParts(toAddr));
     if (known) toAddress.setAttribute("title", toAddr);
     else toAddress.removeAttribute("title");
     toDetails.hidden = !known;
@@ -1692,7 +1893,8 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   const refreshContactUI = () => {
     showToNames();
     showTheirs();
-    saveContactBtn.hidden = own || Boolean(contactName());
+    // Not the bridge's account: what it pays out is the memo's, never a contact's.
+    saveContactBtn.hidden = own || Boolean(service) || Boolean(contactName());
   };
   // Whether the recipient is none of your profiles, any wallet's, nor of
   // your contacts, once Contacts is read: a stranger, whose memo Review says.
@@ -1758,7 +1960,11 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   // Back returns to Send with the draft, so Review has no Cancel. Its button
   // says what it sends, the amount as Review shows it: "Send 0.1 DUSK"; a
   // payment made already says it sends it again, as the web wallet's does.
-  const confirmBtn = h("button", { class: "btn-primary", text: `Send ${formatDuskExact(d.amountLux)} DUSK${repeat ? " again" : ""}`, disabled: nothingArrives });
+  const confirmBtn = h("button", {
+    class: "btn-primary",
+    text: paused ? `Paused on ${service.chain}` : `Send ${formatDuskExact(d.amountLux)} DUSK${repeat ? " again" : ""}`,
+    disabled: nothingArrives,
+  });
 
   // What it comes to in your currency, on mainnet, beside the DUSK.
   const reviewInCurrency = inCurrencyLine(ov, "review-line review-in-currency");
@@ -1772,6 +1978,29 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     actions,
     gas: d?.gas,
   });
+  // Nothing to set a fee for on a send that can't go.
+  gasEditor.customHidden = nothingArrives;
+
+  // Custom fee as it's typed, and whether it's open, kept on this draft: Review
+  // drawn again (a window crossing the desktop layout's edge) keeps both. Use
+  // network price puts the network's back.
+  gasEditor.addEventListener("input", () => {
+    d.gas = gasEditor.getGasInputs();
+  });
+  gasEditor.addEventListener("click", (event) => {
+    if (event?.target?.closest?.(".gas-reset")) d.gas = undefined;
+  });
+  // Open as Review shows: asked for from a desktop's Summary, or open before.
+  const openCustom = !nothingArrives && Boolean(state.feeOpen || d.gasOpen);
+  if (openCustom) state.feeOpen = false;
+  setTimeout(() => {
+    const custom = gasEditor.querySelector?.("details.gas-custom");
+    if (!custom || !gasEditor.isConnected) return;
+    if (openCustom) custom.open = true;
+    custom.addEventListener("toggle", () => {
+      d.gasOpen = Boolean(custom.open);
+    });
+  }, 0);
 
   // What pays covers it, with the fee as Custom fee changes it, once the
   // payments waiting to go out have gone.
@@ -1848,6 +2077,10 @@ export function sendConfirmView(ov, { state, actions } = {}) {
       h("span", { class: "kv-value" }, [].concat(value)),
     ]);
 
+  // A paused route, first and calm: nothing goes, nothing is charged.
+  const offNote = serviceNotes.find((n) => n.kind === "off");
+  const bridgeRows = service ? bridgeServiceRows(service) : null;
+
   return [
     subnav({
       title: "Review",
@@ -1857,6 +2090,12 @@ export function sendConfirmView(ov, { state, actions } = {}) {
       },
     }),
     h("div", { class: "row send-review" }, [
+      offNote
+        ? h("div", { class: "callout review-paused", role: "status" }, [
+            h("div", { class: "callout-title", text: offNote.title }),
+            h("div", { class: "muted", text: offNote.text }),
+          ])
+        : null,
       h("div", { class: "review-head" }, [
         h("div", {
           class: "review-kind",
@@ -1867,8 +2106,6 @@ export function sendConfirmView(ov, { state, actions } = {}) {
           h("span", { class: "balance-unit", text: " DUSK" }),
         ]),
         reviewInCurrency.el,
-        // To the bridge: what arrives on the other chain, once it takes its fee.
-        service ? h("div", { class: "review-line review-bridge-fee", text: bridgeServiceLine(service) }) : null,
         // What a public send shows everyone; a shielded one has no such line.
         privacy === "public" ? visibleLine : null,
       ].filter(Boolean)),
@@ -1876,8 +2113,23 @@ export function sendConfirmView(ov, { state, actions } = {}) {
         kv("To", h("span", { class: "review-to" }, [toNames, toAddress]), "kv--wrap"),
         // With more than one wallet, the wallet first: "Wallet 2 · alice.dusk · Public".
         kv("From", h("span", {}, [withReviewWallet(fromName, actions?.review), h("span", { class: "kv-muted", text: privacy === "shielded" ? " · Shielded" : " · Public" })])),
-        d.memo ? kv(service ? `Recipient on ${service.chain}` : "Memo", safeTextEl(d.memo), "kv--wrap") : null,
+        // To the bridge, the address it pays out to, checked as the recipient's is: whole, its ends in bold.
+        d.memo
+          ? kv(
+              service ? `Recipient on ${service.chain}` : "Memo",
+              service?.recipientOk ? h("span", { class: "mono review-to__address review-bridge-recipient" }, headTailParts(service.recipient)) : safeTextEl(d.memo),
+              "kv--wrap"
+            )
+          : null,
       ].filter(Boolean)),
+      // The bridge's fee comes out of the amount; what's left is what arrives.
+      // Paused, nothing goes and nothing is charged: the note above says it all.
+      bridgeRows && !paused
+        ? h("div", { class: "group review-bridge-rows" }, [
+            kv("Bridge fee", bridgeRows.fee, "review-bridge-fee-row"),
+            kv("Recipient receives", bridgeRows.receives, "review-bridge-receives"),
+          ])
+        : null,
       // A contact's or a profile's address whole, under its short form.
       toDetails,
       // As the form said it: it goes, for a fee.
@@ -1886,7 +2138,7 @@ export function sendConfirmView(ov, { state, actions } = {}) {
       againNote,
       toNameNote,
       ...serviceNotes
-        .filter((n) => n.kind !== "fee")
+        .filter((n) => n.kind !== "fee" && n.kind !== "off")
         .map((n) => h("div", { class: "callout warn", role: "note" }, [h("div", { class: "callout-title", text: n.title }), n.text ? h("div", { class: "muted", text: n.text }) : null])),
       service && !service.recipientOk
         ? h("div", { class: "callout warn", role: "note" }, [
@@ -1895,13 +2147,13 @@ export function sendConfirmView(ov, { state, actions } = {}) {
           ])
         : null,
       saveContactBtn,
-      gasEditor,
+      paused ? null : gasEditor,
       reviewActions(
         confirmBtn,
-        tooLittle
+        tooLittle && !paused
           ? h("div", { class: "field-error", role: "alert", text: `Send more than the ${formatDuskExact(service.feeLux)} DUSK bridge fee.` })
           : null,
-        noRecipient ? h("div", { class: "field-error", role: "alert", text: `${noBridgeRecipientText(service.chain)}.` }) : null,
+        noRecipient && !paused ? h("div", { class: "field-error", role: "alert", text: `${noBridgeRecipientText(service.chain)}.` }) : null,
         otherNetwork ? h("div", { class: "field-error send-chain-note", role: "alert", text: otherNetwork }) : null,
         confirmError,
         pay.el

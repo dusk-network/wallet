@@ -72,6 +72,7 @@ import { sendingProfile, signedTxFields, submittedTxMeta, typedRecipientName, un
 import { beginReset, clearWalletData, endReset, finishPendingReset, finishReset } from "../shared/walletReset.js";
 import { cancelWaitingSend, checkedOnNode, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, stopWaitingSends, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
 import { withKeptBalances } from "../shared/keptBalances.js";
+import { stakedOf } from "../shared/staked.js";
 import { TX_KIND } from "../shared/constants.js";
 import { SEND_PASSWORD_COMMANDS, assertScreenWallet, engineContactsVault, handleUiCommand, sendParams } from "../wallet/uiCommands.js";
 import { handleWalletCommand, keepWalletShown, openWalletName, walletsShown } from "../wallet/walletCommands.js";
@@ -528,7 +529,7 @@ async function paysFor(params, accountIndex, status) {
 }
 
 // Only the wallet's own pages' to send, whatever a content script is made to.
-const WALLET_PAGE_COMMANDS = new Set([...SEND_PASSWORD_COMMANDS, "DUSK_UI_RECOVERY_PHRASE", "DUSK_UI_CHECK_RECOVERY_WORDS", "DUSK_UI_FORGET_SITE_RECORD", "DUSK_UI_SET_SITE_LASTS", "DUSK_UI_SET_NEW_SITE_LASTS", "DUSK_APPROVAL_SHOWN", "DUSK_APPROVAL_CLOSE", "DUSK_UI_CANCEL_SEND", "DUSK_UI_DROP_UNSENT", "DUSK_UI_RESEND_TX", "DUSK_UI_DROP_TX", "DUSK_UI_LAST_SEND"]);
+const WALLET_PAGE_COMMANDS = new Set([...SEND_PASSWORD_COMMANDS, "DUSK_UI_RECOVERY_PHRASE", "DUSK_UI_CHECK_RECOVERY_WORDS", "DUSK_UI_FORGET_SITE_RECORD", "DUSK_UI_SET_SITE_LASTS", "DUSK_UI_SET_NEW_SITE_LASTS", "DUSK_APPROVAL_SHOWN", "DUSK_APPROVAL_CLOSE", "DUSK_UI_CANCEL_SEND", "DUSK_UI_DROP_UNSENT", "DUSK_UI_RESEND_TX", "DUSK_UI_DROP_TX", "DUSK_UI_LAST_SEND", "DUSK_UI_SET_THEME"]);
 
 // For when a site last used its connection: anything but what any page can ask.
 const OPEN_TO_ALL = new Set(["dusk_getCapabilities", "dusk_chainId", "dusk_openPaymentLink"]);
@@ -569,24 +570,6 @@ function getOriginFromSender(sender) {
 // ------------------------------
 // Message bus
 // ------------------------------
-/**
- * What a profile has staked, in lux as text, from the engine's two reads: its
- * native stake (eligible and locked, rewards aside) and what its Sozu stake is
- * worth now. Null where either read failed: a total without it isn't one.
- * @param {any} stake - dusk_getStakeInfo's
- * @param {any} sozu - dusk_getSozuStatus's
- * @returns {{ lux: string, native: string, sozu: string } | null}
- */
-export function stakedOf(stake, sozu) {
-  const lux = (value) => (/^\d+$/.test(String(value ?? "")) ? BigInt(String(value)) : null);
-  if (!stake || !sozu) return null;
-  const native = stake.amount ? (lux(stake.amount.value) ?? 0n) + (lux(stake.amount.locked) ?? 0n) : 0n;
-  // No Sozu on this network is none; a position that couldn't be read isn't known.
-  const liquid = sozu.configured === false ? 0n : lux(sozu.position?.poolBalanceLux);
-  if (liquid === null) return null;
-  return { lux: String(native + liquid), native: String(native), sozu: String(liquid) };
-}
-
 ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   // Engine calls are handled by offscreen.js. Do not respond here.
   if (message?.type === "DUSK_ENGINE_CALL") {
@@ -1583,6 +1566,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
           nftMetadataEnabled: settings.nftMetadataEnabled !== false,
           ipfsGateway: settings.ipfsGateway ?? "",
           hideBalances: settings.hideBalances === true,
+          theme: settings.theme,
           sendPasswordLimit: (await sendPasswordLimit())?.toString() ?? null,
           newSiteLastsMs: settings.newSiteLastsMs,
           chainId,

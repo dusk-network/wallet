@@ -9,7 +9,7 @@ import { activityKey } from "../activity.js";
 import { lookupPrimaryName } from "../../../shared/duskNames.js";
 import { maxAmountLux } from "../../../shared/amount.js";
 import { GAS_PRICE_BUSY } from "../../../shared/txDefaults.js";
-import { stakeConfirmView, stakeFormView } from "./stake.js";
+import { stakeConfirmView, stakeFormView, stDuskRateText } from "./stake.js";
 import { SOZU_UNSTAKE_LINE, sozuConfirmView } from "./sozu.js";
 import { screenShown } from "../../lib/clickGuard.js";
 import { reviewOf, sentView } from "./sent.js";
@@ -905,10 +905,10 @@ describe("a stake with Sozu in figures", () => {
     // block's transactions: u64s little-endian, the account a key's tag and 193 bytes.
     const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
     const key = `01${"ab".repeat(193)}`;
-    const poolEvent = (topic, figures) => ({ target: PILOT, topic, data: `${figures.map(u64).join("")}${key}${"00".repeat(6)}` });
+    const poolEvent = (topic, figures, pool = PILOT) => ({ target: pool, topic, data: `${figures.map(u64).join("")}${key}${"00".repeat(6)}` });
     const burn = (lux) => ({ target: ST_DUSK, topic: "transfer", data: `${u64(lux)}${key}${"00".repeat(33)}${"00".repeat(161)}${"00".repeat(4)}` });
-    const move = (hash, fnName, lux, blockHeight, timestamp) =>
-      entryOf({ hash, kind: "contract_call", contractId: PILOT, counterparty: PILOT, fnName, direction: fnName === "sozu_stake" ? "out" : "in", payer: true, value: lux, fee: "5000000", blockHeight, timestamp });
+    const move = (hash, fnName, lux, blockHeight, timestamp, pool = PILOT) =>
+      entryOf({ hash, kind: "contract_call", contractId: pool, counterparty: pool, fnName, direction: fnName === "sozu_stake" ? "out" : "in", payer: true, value: lux, fee: "5000000", blockHeight, timestamp });
     // The archive: each stake's and unstake's events by its block; nothing of
     // the pool's restakes, so a new year's rate can't be read.
     const archiveWith = (events) => async (text) =>
@@ -994,12 +994,14 @@ describe("a stake with Sozu in figures", () => {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ prices }), { headers: { "content-type": "application/json" } })));
       const [staked, unstaked] = ["6a".repeat(32), "6b".repeat(32)];
       // 100 DUSK staked at 2 with a 0.1 fee: 49.95 stDUSK; all unstaked at 2: 99.9 back, 0.1 less than they cost.
+      // On mainnet, where DUSK has a price.
+      const MAIN = networks.mainnet.sozu.fallbacks.pool;
       archive.query = archiveWith({
-        4800011: [{ origin: staked, events: [poolEvent("deposit", [100_000_000_000n, 100_000_000n, 2_000_000_000_000n, 1_000_000_000_000n])] }],
-        4800012: [{ origin: unstaked, events: [poolEvent("unstake", [0n, 99_900_000_000n, 2_000_000_000_000n, 1_000_000_000_000n]), burn(49_950_000_000n)] }],
+        4800011: [{ origin: staked, events: [poolEvent("deposit", [100_000_000_000n, 100_000_000n, 2_000_000_000_000n, 1_000_000_000_000n], MAIN)] }],
+        4800012: [{ origin: unstaked, events: [poolEvent("unstake", [0n, 99_900_000_000n, 2_000_000_000_000n, 1_000_000_000_000n], MAIN), burn(49_950_000_000n)] }],
       });
-      const overview = ov();
-      const history = [move(staked, "sozu_stake", "100000000000", 4_800_011, Date.UTC(2026, 2, 1, 12)), move(unstaked, "sozu_unstake", "99900000000", 4_800_012, Date.UTC(2026, 2, 2, 12))];
+      const overview = ov({ nodeUrl: "https://nodes.dusk.network", networkName: "Mainnet" });
+      const history = [move(staked, "sozu_stake", "100000000000", 4_800_011, Date.UTC(2026, 2, 1, 12), MAIN), move(unstaked, "sozu_unstake", "99900000000", 4_800_012, Date.UTC(2026, 2, 2, 12), MAIN)];
       const state = { route: "stake", staking: staking(owner()), sozu: holding(0n, 0n), activity: activityOf(overview, history) };
       popup(state, overview);
       // Nandini's: "grown while held 0" beside "taken out −0.0005": the loss shows in both now, one part of the other.
@@ -1011,6 +1013,24 @@ describe("a stake with Sozu in figures", () => {
       const lossUnderACent = expect.stringMatching(/^−0\.1 DUSK[\s\S]*\bloss\b[\s\S]*(?:under|<)\s*\$0\.01(?![\dA-Za-z]|[.,]\d)/);
       await vi.waitFor(() => expect([yearLine(2026, "sozuGrown"), yearLine(2026, "sozu")]).toEqual([lossUnderACent, lossUnderACent]));
       expect([yearLine(2026, "sozuGrown"), yearLine(2026, "sozu")].join(" ")).not.toMatch(/\$0\.00/);
+    });
+
+    // Test DUSK has no price: Rewards by year offers no currency value off mainnet, and never asks CoinGecko for one,
+    // even where it was asked for on mainnet before.
+    it("offers no currency value, and asks CoinGecko nothing, off mainnet", async () => {
+      const fetch = vi.fn(async () => new Response(JSON.stringify({ prices: [] }), { headers: { "content-type": "application/json" } }));
+      vi.stubGlobal("fetch", fetch);
+      const staked = "7a".repeat(32);
+      archive.query = archiveWith({ 4800031: [{ origin: staked, events: [poolEvent("deposit", [100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n])] }] });
+      const history = [move(staked, "sozu_stake", "100000000000", 4_800_031, Date.UTC(2026, 2, 1, 12))];
+      for (const nodeUrl of ["https://testnet.nodes.dusk.network", "https://devnet.nodes.dusk.network", "http://127.0.0.1:8080"]) {
+        const overview = ov({ nodeUrl });
+        popup({ route: "stake", staking: staking(owner()), sozu: holding(49_875_000_000n, 102_000_000_000n), activity: activityOf(overview, history), rewardYearsValued: true }, overview);
+        await vi.waitFor(() => expect(yearLine(2026, "sozuGrown")).toBeTruthy());
+        expect([body.querySelector("#stake-years-value"), /CoinGecko/.test(visibleText(body))], nodeUrl).toEqual([null, false]);
+        expect(yearLine(2026, "sozuGrown"), nodeUrl).not.toMatch(/\$/);
+      }
+      expect(fetch.mock.calls.map(([url]) => String(url)).filter((url) => /coingecko/i.test(url))).toEqual([]);
     });
   });
 });
@@ -1673,5 +1693,35 @@ describe("a staking Review's default gas price", () => {
     const busy = await priceSent(busyMempool);
     expect(busy).toEqual(["5", expect.stringMatching(/busy/i)]);
     expect(busy[1]).toBe(GAS_PRICE_BUSY);
+  });
+});
+
+describe("what one stDUSK is worth, and the rates' footnote", () => {
+  it("works out the rate from the position, to 4 decimals rounded down, and none while either is 0", () => {
+    expect(stDuskRateText(6_976_195_000n, 2_067_900_000n)).toBe("1 stDUSK = 3.3735 DUSK");
+    expect(stDuskRateText(12_000_000_000n, 4_000_000_000n)).toBe("1 stDUSK = 3 DUSK");
+    expect(stDuskRateText(0n, 4_000_000_000n)).toBe("");
+    expect(stDuskRateText(1n, 0n)).toBe("");
+  });
+
+  it("shows it beside the stDUSK held, and says testnet's rates are testnet's", async () => {
+    const sozuCap = () =>
+      body
+        .querySelectorAll(".stake-sum .stake-lbl")
+        .filter((el) => /sozu/i.test(visibleText(el)))
+        .map((el) => visibleText(el.parentNode.querySelector(".stake-cap")))[0];
+    const held = sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
+    const status = { ...held.status, pool: held.pool, position: held.position };
+    popup({ route: "stake", staking: staking(), sozu: held }, ov(), { rewardRate: 0.2, sozuStatus: async () => status });
+    await vi.waitFor(() => expect(visibleText(body.querySelector(".stake-rates-note"))).toMatch(/^Testnet rates\b.*not promised\.$/));
+    expect(sozuCap()).toBe("4 stDUSK · 1 stDUSK = 3 DUSK");
+
+    // Mainnet's footnote as it was.
+    const mainnet = { ...status, networkKey: "mainnet" };
+    popup({ route: "stake", staking: staking(), sozu: { ...held, status: mainnet } }, ov({ nodeUrl: "https://nodes.dusk.network", networkName: "Mainnet" }), {
+      rewardRate: 0.2,
+      sozuStatus: async () => mainnet,
+    });
+    await vi.waitFor(() => expect(visibleText(body.querySelector(".stake-rates-note"))).toMatch(/^Rates\b.*not promised\.$/));
   });
 });

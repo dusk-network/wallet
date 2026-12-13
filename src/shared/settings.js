@@ -5,6 +5,7 @@ import { NETWORK_PRESETS } from "./networkPresets.js";
 import { detectPresetIdFromNodeUrl } from "./network.js";
 import { listedChainId, noteChainId, pinnedChainOf } from "./nodeNetwork.js";
 import { MAX_ACCOUNT_COUNT } from "./constants.js";
+import { DEFAULT_THEME, normalizeTheme } from "./theme.js";
 
 /**
  * Auto-lock timeout options in minutes, 0 for off. One minute is too short
@@ -84,6 +85,8 @@ export const DEFAULT_SETTINGS = {
   ipfsGateway: "https://ipfs.io/ipfs/",
   /** Show balances as •••• until the dashboard's eye button is pressed again. */
   hideBalances: false,
+  /** Appearance: the Calm Look light or dark, or as the system says ("system" | "light" | "dark"). */
+  theme: DEFAULT_THEME,
   /** The app on a phone: lock as it goes to the background, when the person leaves it. */
   lockOnLeave: false,
   /** The app on Android: a notice for money that came in, while notices are allowed (android/ArrivalJob.kt). */
@@ -212,6 +215,7 @@ export async function getSettings() {
     nftMetadataEnabled: false,
     ipfsGateway: normalizeIpfsGateway(merged.ipfsGateway),
     hideBalances: merged.hideBalances === true,
+    theme: normalizeTheme(merged.theme),
     incomingNotices: merged.incomingNotices !== false,
     autoLockTimeoutMinutes: normalizeAutoLock(merged.autoLockTimeoutMinutes),
     customGas: normalizeCustomGas(merged.customGas),
@@ -280,6 +284,9 @@ async function setSettingsUnlocked(patch) {
 
   if ("nftMetadataEnabled" in patch) {
     next.nftMetadataEnabled = false;
+  }
+  if ("theme" in patch) {
+    next.theme = normalizeTheme(next.theme);
   }
 
   await storage.set({ [STORAGE_KEYS.SETTINGS]: next });

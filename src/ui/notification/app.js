@@ -22,6 +22,7 @@ import { nameCheckNoteEl } from "../components/NameCheckNote.js";
 import { contractLabel } from "../../shared/knownCalls.js";
 import { DRC20_CALL_NAMES } from "../../shared/drc20Calls.js";
 import { syncTestnetStrip } from "../components/TestnetStrip.js";
+import { installTheme } from "../lib/theme.js";
 import { dateText as fullDateText } from "../lib/time.js";
 import { h, setChildren } from "../lib/dom.js";
 import { guarded, screenShown } from "../lib/clickGuard.js";
@@ -1445,12 +1446,18 @@ export async function renderNotification() {
       // The button says what it does, and how much; to a bridge that pays
       // nothing out of it, that it sends anyway, never that it bridges.
       const nothingArrives = Boolean(service) && (!service.running || !service.recipientOk || service.arrivesLux <= 0n);
-      const approveText = nothingArrives ? "Send anyway" : `${service ? "Bridge" : "Pay"} ${formatDuskExact(amountLux)} DUSK`;
+      // A route the bridge doesn't pay out on now: nothing goes, fail closed,
+      // as Send's Review does; Reject is the answer.
+      const paused = Boolean(service) && !service.running;
+      const approveText = paused ? `Paused on ${service.chain}` : nothingArrives ? "Send anyway" : `${service ? "Bridge" : "Pay"} ${formatDuskExact(amountLux)} DUSK`;
       // A recipient the network's file blocks: why, at the top, and no Approve.
       const blocked = blockedRecipient(to, chainIdForNode(nodeUrl));
-      const bar = decisionBar({ approveText, approveDisabled: Boolean(blocked), getApprovedParams: () => gasEditor.readOverrideGas(gas), sends: true });
-      const pay = guardFor(gasEditor, bar, safeBigInt(amountLux, 0n), () => !blocked);
-      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => !blocked && pay.covered() });
+      const stopped = Boolean(blocked) || paused;
+      // Paused: no fee of your own to set on a transfer that can't go.
+      if (paused) gasEditor.customHidden = true;
+      const bar = decisionBar({ approveText, approveDisabled: stopped, getApprovedParams: () => gasEditor.readOverrideGas(gas), sends: true });
+      const pay = guardFor(gasEditor, bar, safeBigInt(amountLux, 0n), () => !stopped);
+      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => !stopped && pay.covered() });
       // A public transfer shows on chain for good: say what, only what
       // applies, and under which name. A shielded one gets no line.
       const visible = `Public: anyone can see the amount, ${memo && !service ? "memo, " : ""}${me} and the recipient.`;
@@ -1466,24 +1473,32 @@ export async function renderNotification() {
         ? requestHead({
             title: `Bridge to ${service.chain}`,
             amount,
-            sub: bridgeServiceLine(service),
+            // Paused, the banner above says it all: no fee taken, nothing arrives.
+            sub: paused ? undefined : bridgeServiceLine(service),
             tag: headTag("Known bridge account"),
           })
         : requestHead({ title: "Pay", amount, to: toLine(to) });
+      // A paused route, first and calm, as Send's Review says it: nothing goes,
+      // nothing is charged; no fee or total to contradict it.
+      const offNote = paused ? bridgeServiceWarnings(service).find((w) => w.kind === "off") : null;
+      const pausedBanner = offNote
+        ? h("div", { class: "callout review-paused ap-paused", role: "status" }, [h("div", { class: "callout-title", text: offNote.title }), h("div", { class: "muted", text: offNote.text })])
+        : null;
 
       show(
         [
+          pausedBanner,
           site,
           head,
           blocked ? warning(BLOCKED_TITLE, blocked) : null,
           // What everyone sees, under the amount, before the fee: in view without scrolling.
           shielded ? null : note(visible, "eye", { className: "ap-visible" }),
-          ...(service ? bridgeServiceWarnings(service).map((w) => warning(w.title, w.text)) : []),
+          ...(service && !paused ? bridgeServiceWarnings(service).map((w) => warning(w.title, w.text)) : []),
           service && !service.recipientOk
             ? warning(`The memo isn't an address on ${service.chain}`, "The bridge pays out to the memo's address. Reject this and check it on the site.")
             : null,
-          siteFee,
-          gasEditor,
+          paused ? null : siteFee,
+          paused ? null : gasEditor,
           group([
             kv("From", shielded ? inWallet(h("span", { text: "Your shielded balance" })) : payerLine(rail)),
             service || named ? null : toRow(),
@@ -1911,6 +1926,13 @@ export async function renderNotification() {
   }
 }
 
+let themeInstalled = false;
+
 export function mountNotification() {
+  // The Calm Look, as Settings' Appearance says, following it while open.
+  if (!themeInstalled) {
+    themeInstalled = true;
+    installTheme();
+  }
   renderNotification().catch((e) => renderError(e?.message ?? String(e)));
 }

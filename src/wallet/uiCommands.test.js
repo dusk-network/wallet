@@ -149,6 +149,18 @@ describe("shared UI command dispatcher", () => {
     });
   });
 
+  it("saves Appearance, with the wallet locked or not, as one of its choices", async () => {
+    const adapters = createAdapters();
+    mocks.setSettings.mockImplementation(async (patch) => ({ ...patch }));
+
+    await expect(handleUiCommand({ type: "DUSK_UI_SET_THEME", theme: "dark" }, adapters)).resolves.toEqual({ ok: true, theme: "dark" });
+    expect(mocks.setSettings).toHaveBeenLastCalledWith({ theme: "dark" });
+    expect(adapters.getEngineStatus).not.toHaveBeenCalled();
+
+    await expect(handleUiCommand({ type: "DUSK_UI_SET_THEME", theme: { light: true } }, adapters)).resolves.toEqual({ ok: true, theme: "system" });
+    expect(mocks.setSettings).toHaveBeenLastCalledWith({ theme: "system" });
+  });
+
   it("saves Hide balances, with the wallet locked or not", async () => {
     const adapters = createAdapters();
 

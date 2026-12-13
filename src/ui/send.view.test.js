@@ -15,7 +15,7 @@ import {
   LINK_UNREADABLE,
   parsePaymentLink,
 } from "@dusk-network/app-core/payment-links";
-import { bridgeServiceLine, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
+import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
 import { TX_KIND } from "../shared/constants.js";
 import { isAccount } from "@dusk-network/networks/account";
 import { duskNamesOwners, lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
@@ -1358,6 +1358,32 @@ describe("review", () => {
     });
   });
 
+  // Round 3: Custom fee's gas, typed and open, went back to the network's as the window crossed 861px and Review was
+  // drawn again in the other layout.
+  it("keeps Custom fee's gas, and Custom fee open, as Review is drawn again", async () => {
+    const send = async (message) => (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "2", max: "5" } : { ok: true, result: null });
+    const state = { route: "confirm", addressBook: { loaded: true, items: [] }, draft: { to: ALICE.account, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" } };
+    mount(state, overview(), send);
+    await settle();
+    const custom = () => dom.document.body.querySelector("dusk-gas-editor details.gas-custom");
+    const inputs = () => dom.document.body.querySelectorAll("dusk-gas-editor input").map((input) => input.value);
+    custom().open = true;
+    custom().dispatchEvent(fakeEvent("toggle"));
+    typeInto(dom.document.body.querySelectorAll("dusk-gas-editor input")[0], "3000000");
+    typeInto(dom.document.body.querySelectorAll("dusk-gas-editor input")[1], "4");
+    // Drawn again, as across the layout's edge.
+    mount(state, overview(), send);
+    await settle();
+    expect([inputs(), custom().open]).toEqual([["3000000", "4"], true]);
+    expect(feeAndTotal()).toEqual([saying("0.012 DUSK"), saying("1.012 DUSK")]);
+
+    // Use network price: the network's again, drawn again too.
+    dom.document.body.querySelector("dusk-gas-editor .gas-reset").click();
+    mount(state, overview(), send);
+    await settle();
+    expect(inputs()).toEqual(["2500000", "2"]);
+  });
+
   // Marek's: the default followed the mempool's median with no ceiling, so a spammed mempool could raise every
   // default fee; Lena's: the two wallets paid different prices for the same unstake. Both use app-core's one rule.
   it("starts from the network's median up to a ceiling, saying the network is busy while the price in use is under its median", async () => {
@@ -1554,12 +1580,13 @@ describe("a send to the bridge's account", () => {
     const row = body().querySelectorAll(".send-review .kv").find((kv) => visibleText(kv.querySelector(".kv-value") ?? kv).includes(EVM));
     return [visibleText(row.querySelector(".kv-label")), visibleText(row.querySelector(".kv-value"))];
   };
-  // The bridge's fee next to the word fee, before or after it, and what arrives just before arrives, written here; and
-  // a line where nothing arrives, with no figure said to.
-  const feeOf = (fee) => new RegExp(`\\b[Ff]ee\\s+${whole(fee)}|${whole(fee)}\\s+(?:\\w+\\s+)?fee\\b`, "u");
-  const arrivesOf = (amount) => new RegExp(`${whole(amount)}\\s+arrives?\\b`, "u");
-  const NOTHING_ARRIVES = expect.stringMatching(/^(?![\s\S]*\d\s*DUSK\s+arrives?\b)[\s\S]*\bNothing arrives\b/);
   const confirm = confirmButton;
+  // The itemized rows: the bridge's fee, and what the recipient receives.
+  const bridgeRows = () =>
+    body()
+      .querySelectorAll(".review-bridge-rows .kv")
+      .map((kv) => [visibleText(kv.querySelector(".kv-label")), visibleText(kv.querySelector(".kv-value"))]);
+  const customFee = () => body().querySelector("details.gas-custom");
 
   it("shows the memo that carries the recipient's address exactly, unflagged", async () => {
     review();
@@ -1575,16 +1602,25 @@ describe("a send to the bridge's account", () => {
     await settle();
     const service = serviceOf(draft);
     expect([service.chain, service.feeLux, service.arrivesLux]).toEqual(["BNB Smart Chain", 1_000_000_000n, 2_000_000_000n]);
-    expect(text(".review-bridge-fee")).toBe(bridgeServiceLine(service));
-    expect(text(".review-bridge-fee")).toMatch(feeOf("1 DUSK"));
-    expect(text(".review-bridge-fee")).toMatch(arrivesOf("2 DUSK"));
-    expect(text(".review-bridge-fee")).not.toMatch(/nothing/i);
+    // Round 3: no line under the amount that says again what the rows below say.
+    expect(body().querySelector(".review-bridge-fee")).toBeNull();
+    // The address it pays out to, checked as a recipient's is: whole, its first and last six in bold, each kept on one line.
+    expect(body().querySelectorAll(".review-bridge-recipient b.addr-chunk").map((b) => b.textContent)).toEqual([EVM.slice(0, 6), EVM.slice(-6)]);
+    // The bridge's account is no contact to save: what it pays out is the memo's.
+    expect(body().querySelector(".review-save-contact").hidden).toBe(true);
     expect(text(".balance-amount")).toBe("3 DUSK");
     expect(view.kind()).toEqual(saying("BNB Smart Chain"));
     expect([view.toNames(), view.toAddress()]).toEqual([saying("BNB Smart Chain"), mainnet.account]);
     expect(view.visibleLine()).toEqual(saying("BNB Smart Chain"));
     expect(memoRow()).toEqual([saying("BNB Smart Chain"), EVM]);
     expect(warnings()).toEqual([]);
+    // Itemized: the fee comes out of the 3 DUSK, and 2 DUSK arrive.
+    expect(bridgeRows()).toEqual([
+      ["Bridge fee", "1 DUSK (taken from transfer)"],
+      ["Recipient receives", "2 DUSK on BNB Smart Chain"],
+    ]);
+    expect(body().querySelector(".review-paused")).toBeNull();
+    expect(isShown(customFee())).toBe(true);
     expect(confirm().disabled).toBe(false);
     // No name to look up for the bridge's account.
     expect(lookupPrimaryName.mock.calls.map(([account]) => account)).not.toContain(mainnet.account);
@@ -1597,10 +1633,14 @@ describe("a send to the bridge's account", () => {
     // Its 1 DUSK fee takes it all: nothing arrives, and the line and the reason say so.
     const service = serviceOf(draft);
     expect([service.feeLux, service.arrivesLux]).toEqual([1_000_000_000n, 0n]);
-    expect(text(".review-bridge-fee")).toBe(bridgeServiceLine(service));
-    expect(text(".review-bridge-fee")).toMatch(feeOf("1 DUSK"));
-    expect(text(".review-bridge-fee")).toEqual(NOTHING_ARRIVES);
+    expect(body().querySelector(".review-bridge-fee")).toBeNull();
     expect(body().querySelector(".review-actions > .field-error").textContent).toEqual(saying("1 DUSK"));
+    expect(bridgeRows()).toEqual([
+      ["Bridge fee", "1 DUSK (taken from transfer)"],
+      ["Recipient receives", "0 DUSK"],
+    ]);
+    // No fee to set on a send that can't go.
+    expect(isShown(customFee())).toBe(false);
     expect(confirm().disabled).toBe(true);
     confirm().click();
     await settle();
@@ -1610,7 +1650,6 @@ describe("a send to the bridge's account", () => {
   it.each([
     ["isn't an address on BNB Smart Chain", { memo: "Order 1042" }, MAINNET, "BNB Smart Chain"],
     ["is missing", { memo: "" }, MAINNET, "BNB Smart Chain"],
-    ["isn't an address on Sepolia", { to: testnet.account, memo: "Order 1042" }, overview(), "Sepolia"],
   ])("keeps Confirm off when the memo %s, as nothing would arrive", async (_, draft, ov, chain) => {
     const view = review(draft, ov);
     await settle();
@@ -1633,13 +1672,25 @@ describe("a send to the bridge's account", () => {
     const paused = serviceOf({ to: testnet.account }, overview());
     expect([paused.chain, paused.running]).toEqual(["Sepolia", false]);
     expect(bridgeServiceWarnings(paused).map((note) => note.kind)).toEqual(["off"]);
-    expect(warnings()).toEqual(bridgeServiceWarnings(paused).map((note) => [note.title, note.text]));
-    expect(warnings()).toEqual([[expect.stringMatching(/\bnot\b/i), expect.any(String)]]);
-    expect(warnings()[0].join(" ")).toEqual(saying("Sepolia"));
-    expect(text(".review-bridge-fee")).toBe(bridgeServiceLine(paused));
-    expect(text(".review-bridge-fee")).toMatch(feeOf("1 DUSK"));
-    expect(text(".review-bridge-fee")).toEqual(NOTHING_ARRIVES);
-    expect(text(".review-bridge-fee")).toEqual(saying("Sepolia"));
+    // Said first, calmly, above the amount: nothing is sent or charged.
+    const banner = body().querySelector(".send-review > .review-paused");
+    expect(body().querySelector(".send-review").firstChild).toBe(banner);
+    expect([visibleText(banner.querySelector(".callout-title")), visibleText(banner.querySelector(".muted"))]).toEqual(
+      bridgeServiceWarnings(paused).map((note) => [note.title, note.text])[0]
+    );
+    expect(visibleText(banner.querySelector(".callout-title"))).toEqual(saying("Sepolia"));
+    expect(visibleText(banner.querySelector(".muted"))).toMatch(/^Nothing will be sent or charged\b/);
+    // Not again below, nor a line under the amount that says the fee is taken and nothing arrives.
+    expect(warnings()).toEqual([]);
+    expect(body().querySelector(".review-bridge-fee")).toBeNull();
+    // Round 3: nothing goes and nothing is charged, so no bridge fee, network fee or total contradicts it, and no
+    // reason under Confirm to send more than the fee: the banner, From, To, the amount and Confirm saying it's paused.
+    expect(bridgeRows()).toEqual([]);
+    expect(body().querySelector(".send-review gas-editor, .send-review .gas-editor")).toBeNull();
+    expect(customFee()).toBeNull();
+    expect(visibleText(body().querySelector(".send-review"))).not.toMatch(/\b(?:Fee|Total)\b|bridge fee/);
+    expect(body().querySelectorAll(".review-actions > .field-error").filter(isShown)).toEqual([]);
+    expect(visibleText(confirm())).toBe("Paused on Sepolia");
 
     review({ memo: "Order 1042" });
     await settle();
@@ -1647,9 +1698,25 @@ describe("a send to the bridge's account", () => {
     const unpaid = serviceOf({ memo: "Order 1042" });
     expect([unpaid.chain, unpaid.recipientOk]).toEqual(["BNB Smart Chain", false]);
     expect(warnings().map(([title]) => title)).toEqual([saying("BNB Smart Chain")]);
-    expect(text(".review-bridge-fee")).toBe(bridgeServiceLine(unpaid));
-    expect(text(".review-bridge-fee")).toMatch(feeOf("1 DUSK"));
-    expect(text(".review-bridge-fee")).toEqual(NOTHING_ARRIVES);
+    expect(bridgeRows()).toEqual([
+      ["Bridge fee", "1 DUSK (taken from transfer)"],
+      ["Recipient receives", "0 DUSK"],
+    ]);
+  });
+
+  it("fails closed while the route is paused: Confirm says so and sends nothing, though the memo is an address there", async () => {
+    const draft = { to: testnet.account, amountDusk: "3", amountLux: "3000000000" };
+    const view = review(draft, overview());
+    await settle();
+    const paused = serviceOf(draft, overview());
+    expect([paused.chain, paused.running, paused.recipientOk]).toEqual(["Sepolia", false, true]);
+    expect(visibleText(confirm())).toBe("Paused on Sepolia");
+    expect(confirm().disabled).toBe(true);
+    // Paused: nothing to save as a contact here (Joost's and Priya's, round 14).
+    expect(body().querySelector(".review-save-contact").hidden).toBe(true);
+    confirm().click();
+    await settle();
+    expect(view.actions.send.mock.calls.some(([m]) => m.type === "DUSK_UI_SEND_TX")).toBe(false);
   });
 
   it("is a plain transfer to another network's bridge account", async () => {
@@ -3253,5 +3320,110 @@ describe("paying an address that sent you a memo", () => {
       await settle();
       expect(said()).toEqual(then);
     }
+  });
+});
+
+describe("the To field's face", () => {
+  it("shows an address in mono, as Summary and Review do, and a name as typed", () => {
+    const form = mount(newState());
+    for (const [typed, mono] of [[ALICE.account, true], ["0x" + "ab".repeat(20), true], ["alice.dusk", false], ["", false]]) {
+      typeInto(form.to, typed);
+      expect([typed, form.to.classList.contains("is-address")]).toEqual([typed, mono]);
+    }
+  });
+});
+
+describe("on a desktop's full view", () => {
+  // The full view as wide as its top bar shows (layout.js): the form beside its summary.
+  const desktop = () => {
+    dom.document.body.classList.add("page--full");
+    vi.stubGlobal("matchMedia", (q) => ({ matches: q === "(min-width: 861px)" }));
+  };
+
+  it("draws the form beside a summary of who, what and the fee, with Review in it and the memo's warning", async () => {
+    desktop();
+    const view = mount({ ...newState(), draft: { to: ALICE.account, amountDusk: "2", amountLux: "2000000000", privacy: "public" } });
+    await settle();
+    const body = dom.document.body;
+    const summary = body.querySelector(".send-sum");
+    expect(body.querySelector(".send-desk__grid .send-form")).not.toBeNull();
+    expect(summary).not.toBeNull();
+    expect(visibleText(body.querySelector(".send-memo-hint"))).toBe("Visible on chain, for good — don't put personal details in it.");
+    const rows = summary.querySelectorAll(".send-sum__rows dt").map(visibleText);
+    expect(rows).toEqual(expect.arrayContaining(["From", "To", "Amount", "Total"]));
+    expect(visibleText(summary.querySelector(".send-sum__row--total dd"))).toMatch(/\bDUSK\b/);
+    // Review sits in the summary, and only there.
+    expect(summary.contains(view.review)).toBe(true);
+    expect(body.querySelectorAll("button.btn-primary")).toHaveLength(1);
+  });
+
+  it("itemizes a send to the bridge in the summary: its fee, taken from the amount, and what arrives", async () => {
+    desktop();
+    const route = (net) => routes(net).find((r) => r.kind === "service");
+    const EVM = fixtures.calls.find((c) => c.name === "deposit-shoot").expected.to;
+    const rowsOf = () =>
+      dom.document.body
+        .querySelectorAll(".send-sum__rows .send-sum__row")
+        .filter(isShown)
+        .map((row) => [visibleText(row.querySelector("dt")), visibleText(row.querySelector("dd"))]);
+    const custom = () => dom.document.body.querySelector(".send-sum__custom");
+    mount({ ...newState(), draft: { to: route(networks.mainnet).account, amountDusk: "3", amountLux: "3000000000", memo: EVM, privacy: "public" } }, overview({ nodeUrl: "https://nodes.dusk.network" }));
+    await settle();
+    expect(rowsOf()).toEqual(
+      expect.arrayContaining([
+        ["Amount", "3 DUSK"],
+        ["Bridge fee", "1 DUSK (taken from transfer)"],
+        ["Recipient receives", "2 DUSK on BNB Smart Chain"],
+      ])
+    );
+    expect(rowsOf().map(([label]) => label).indexOf("Bridge fee")).toBe(rowsOf().map(([label]) => label).indexOf("Amount") + 1);
+    expect(isShown(custom())).toBe(true);
+
+    // Testnet's paused route: nothing sent, and no fee to set.
+    mount({ ...newState(), draft: { to: route(networks.testnet).account, amountDusk: "3", amountLux: "3000000000", memo: EVM, privacy: "public" } });
+    await settle();
+    expect(rowsOf()).toEqual(expect.arrayContaining([["Recipient receives", "Paused — nothing sent"]]));
+    expect(isShown(custom())).toBe(false);
+    // Round 3: said in the summary before Review, as Review says it, with no fee or total that contradicts it.
+    const note = dom.document.body.querySelector(".send-sum .send-paused-note");
+    expect(isShown(note)).toBe(true);
+    expect(visibleText(note.querySelector(".callout-title"))).toBe("Bridge paused on Sepolia");
+    expect(rowsOf().map(([label]) => label)).not.toEqual(expect.arrayContaining(["Bridge fee"]));
+    expect(rowsOf().map(([label]) => label).filter((label) => /fee|total/i.test(label))).toEqual([]);
+
+    // Anyone else: no bridge rows.
+    mount({ ...newState(), draft: { to: ALICE.account, amountDusk: "2", amountLux: "2000000000", privacy: "public" } });
+    await settle();
+    expect(rowsOf().map(([label]) => label)).not.toContain("Bridge fee");
+    expect(rowsOf().map(([label]) => label)).not.toContain("Recipient receives");
+    expect(isShown(dom.document.body.querySelector(".send-paused-note"))).toBe(false);
+  });
+
+  // Round 3: a right-to-left override typed into To scrambled the summary's To.
+  it("shows what's typed into To in the summary with any right-to-left override made visible", async () => {
+    desktop();
+    const form = mount(newState());
+    typeInto(form.to, "evil\u202etxt.dusk");
+    await settle();
+    const toCell = visibleText(dom.document.body.querySelectorAll(".send-sum .send-sum__row--party")[1].querySelector("dd"));
+    expect(toCell).not.toContain("\u202e");
+    expect(toCell).toContain("txt.dusk");
+  });
+});
+
+describe("on a phone or the popup", () => {
+  it("says a paused bridge in the form as it's entered, before Review, and warns what a memo is", async () => {
+    const service = routes(networks.testnet).find((r) => r.kind === "service");
+    const form = mount(newState());
+    const note = () => dom.document.body.querySelector(".send-form .send-paused-note");
+    expect(isShown(note())).toBe(false);
+    typeInto(form.to, service.account);
+    await settle();
+    expect(isShown(note())).toBe(true);
+    expect(visibleText(note())).toMatch(/^Bridge paused on Sepolia[\s\S]*Nothing will be sent or charged/);
+    typeInto(form.to, ALICE.account);
+    await settle();
+    expect(isShown(note())).toBe(false);
+    expect(visibleText(dom.document.body.querySelector(".send-form .send-memo-hint"))).toBe("Visible on chain, for good — don't put personal details in it.");
   });
 });

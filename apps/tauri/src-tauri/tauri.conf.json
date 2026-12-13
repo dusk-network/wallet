@@ -17,8 +17,10 @@
       {
         "label": "main",
         "title": "Dusk Wallet",
-        "width": 420,
-        "height": 650,
+        "width": 1200,
+        "height": 800,
+        "minWidth": 380,
+        "minHeight": 600,
         "resizable": true
       }
     ]

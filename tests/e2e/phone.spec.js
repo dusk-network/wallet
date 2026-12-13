@@ -55,12 +55,12 @@ test("fills the phone's width, as Chen and Marek's popup didn't", async ({ page 
   expect(panel).toBe(width);
 });
 
-// The wallet's full view on a computer, its top bar a sidebar: the shell full.html has.
+// The wallet's full view on a computer, under its top bar: the shell full.html has.
 async function fullViewOn(page, over = {}) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route("**/phone/full.html", (r) => r.fulfill({
     contentType: "text/html",
-    body: '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="stylesheet" href="/ui.css"><body class="page--full"><div class="full-wrap"><div class="panel"><header class="panel-header"><div class="brand"><div class="brand-mark" aria-hidden="true"><img class="brand-mark__glyph" src="/icons/dusk-glyph.svg" alt=""></div><div class="brand-text"><div class="panel-title">Dusk Wallet</div></div><button class="panel-subtitle network-pill" id="network-pill" type="button"><span class="network-pill__label"></span><span class="network-pill__chev" aria-hidden="true">▾</span></button></div><nav class="full-nav" aria-label="Wallet"><button class="full-nav-item" type="button" data-route="home">Dashboard</button><button class="full-nav-item" type="button" data-route="activity">Activity</button></nav><div class="header-actions" id="header-actions"></div></header><main class="panel-content"><div id="app"></div></main></div></div></body>',
+    body: '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="stylesheet" href="/ui.css"><body class="page--full"><div class="full-wrap"><div class="panel"><header class="panel-header"><div class="brand"><button class="brand-home" type="button" data-route="home" aria-label="Dusk Wallet, home"><span class="brand-mark" aria-hidden="true"></span><span class="brand-divider" aria-hidden="true"></span><span class="brand-app" aria-hidden="true">Wallet</span></button><button class="panel-subtitle network-pill" id="network-pill" type="button"><span class="network-pill__label"></span><span class="network-pill__chev" aria-hidden="true">▾</span></button></div><nav class="full-nav" aria-label="Wallet pages"><button class="full-nav-item" type="button" data-route="home">Home</button><button class="full-nav-item" type="button" data-route="activity">Activity</button><button class="full-nav-item" type="button" data-route="stake">Staking</button><button class="full-nav-item" type="button" data-route="contacts">Contacts</button></nav><button class="cmd-search" id="cmd-search" type="button"><span class="cmd-search__text">Search</span><kbd class="cmd-search__kbd">Ctrl K</kbd></button><div class="header-actions" id="header-actions"></div></header><main class="panel-content"><div id="app"></div></main></div></div></body>',
   }));
   await page.route("**/src/wallet/localBus.js*", (r) => r.fulfill({
     contentType: "text/javascript",
@@ -87,16 +87,22 @@ async function fullViewOn(page, over = {}) {
   }, { over, ACCOUNT });
 }
 
-// Astra's: in the full view's sidebar, the line under the network's pill sat over the pill.
-test("puts Can't reach the network under the pill in the full view's sidebar, over nothing", async ({ page }) => {
+// Astra's: in the full view's top bar, the line about the network sat over the pill.
+test("puts Can't reach the network beside the pill in the full view's top bar, over nothing", async ({ page }) => {
   await fullViewOn(page, { networkStatus: { nodeStatus: "offline", nodeUrl: "https://testnet.nodes.dusk.network" } });
   const words = page.locator(".network-word");
   await expect(words).toBeVisible();
   await expect(words).not.toBeEmpty();
-  const [pill, said, nav] = [await page.locator("#network-pill").boundingBox(), await words.boundingBox(), await page.locator(".full-nav").boundingBox()];
-  // Under the pill, clear of it, and above the menu.
-  expect(said.y).toBeGreaterThanOrEqual(pill.y + pill.height);
-  expect(said.y + said.height).toBeLessThanOrEqual(nav.y);
+  const box = (sel) => page.locator(sel).boundingBox();
+  const [bar, pill, said, nav, search, acts] = [await box(".panel-header"), await box("#network-pill"), await words.boundingBox(), await box(".full-nav"), await box("#cmd-search"), await box("#header-actions")];
+  // In the top bar, after the pill and clear of it, and of the tabs, Search and the buttons.
+  expect(said.y).toBeGreaterThanOrEqual(bar.y);
+  expect(said.y + said.height).toBeLessThanOrEqual(bar.y + bar.height);
+  expect(said.x).toBeGreaterThanOrEqual(pill.x + pill.width);
+  const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  for (const other of [nav, search, acts]) expect(apart(said, other)).toBe(true);
+  // All of the words in view, none of them cut.
+  expect(await words.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 // Amélie's: the word beside the network squeezed her profile's name to "P".

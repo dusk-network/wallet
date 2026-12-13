@@ -22,7 +22,7 @@ import { copyButton as copyWordsButton } from "../../components/CopyButton.js";
 import { profileNameEl } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
 import { stDuskLines, txErrorText, txRecoveryReasonLabel, txStatusWord } from "./txDisplay.js";
-import { AFTER_ALL_TEXT, afterAllUnseen, amountEl, contactNames, copyButton, dateText, describeTx, nameParts, theirMemo, txIconSvg, whenAtText } from "./txRow.js";
+import { AFTER_ALL_TEXT, afterAllUnseen, amountEl, contactNames, copyButton, dateText, describeTx, explorerTitle, nameParts, theirMemo, txIconSvg, whenAtText } from "./txRow.js";
 import { NOT_SENT_FOLLOWED_TEXT, reasonText } from "./sent.js";
 import { activityKey, activityRows, loadActivityDetail, lookForKeptRow, sozuFactOf } from "../activity.js";
 import { migrationFactOf } from "../migrationFacts.js";
@@ -198,6 +198,8 @@ function explorerButton(url, actions, text = "View in explorer") {
     {
       class: "btn-outline tx-explorer-btn",
       type: "button",
+      // That it leaves the wallet, and for where, as a row's own link says.
+      title: explorerTitle(url),
       onclick: async () => {
         const ok = await openUrl(url);
         if (!ok) actions?.showToast?.("Couldn't open the explorer");

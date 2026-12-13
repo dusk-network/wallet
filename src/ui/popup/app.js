@@ -21,6 +21,12 @@ import { txStatusToast } from "./txToast.js";
 import { createNetworkMenuController } from "../components/NetworkMenu.js";
 import { createAccountMenuController } from "../components/AccountMenu.js";
 import { createHeaderRenderer } from "./header.js";
+import { installTheme, syncThemeSetting } from "../lib/theme.js";
+import { onDesktopShellChange } from "../lib/layout.js";
+import { iconSvg } from "../components/ActionIcon.js";
+import { closeCommandBar, installCommandBarShortcut, isCommandBarOpen, openCommandBar } from "../components/CommandBar.js";
+import { walletCommands } from "./commands.js";
+import { copyToClipboard } from "../lib/clipboard.js";
 import { send as rawSend, teardownWebPageSync } from "../../wallet/bus.js";
 import { WALLET_MESSAGE_EVENT } from "../../shared/constants.js";
 import { ERROR_CODES } from "../../shared/errors.js";
@@ -41,7 +47,7 @@ import { keepIncomingWatched } from "./incoming.js";
 
 import { homeView } from "./views/home.js";
 import { receiveView } from "./views/receive.js";
-import { sendFormView, sendConfirmView } from "./views/send.js";
+import { askLeaveSend, sendFormView, sendConfirmView } from "./views/send.js";
 import { convertFormView, convertConfirmView } from "./views/convert.js";
 import { stakeFormView, stakeConfirmView } from "./views/stake.js";
 import { readStakingAgain, sozuConfirmView } from "./views/sozu.js";
@@ -56,6 +62,7 @@ import {
 } from "./views/assets.js";
 import { optionsView } from "./views/options.js";
 import { addressBookView } from "./views/addressbook.js";
+import { listAddressBook } from "../../shared/addressBook.js";
 import { txDetailsView } from "./views/txDetails.js";
 import {
   onboardingWelcomeView,
@@ -79,8 +86,9 @@ import {
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 const WEB_BASE = typeof import.meta !== "undefined" && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : "/";
 
-// Keep everything in dark mode for now.
-document.documentElement.classList.add("dark");
+// The Calm Look, light or dark, as Settings' Appearance says (theme-init.js
+// set it before the page painted); then as the wallet's settings have it.
+installTheme();
 
 // Useful for CSS tweaks per platform (extension vs tauri vs web).
 try {
@@ -102,6 +110,9 @@ const headerActionsHost = document.getElementById("header-actions");
 // Toasts live outside #app, which scrolls and is redrawn.
 const toaster = createToaster();
 const fullNav = document.querySelector(".full-nav");
+// The full view's top bar: its brand goes Home, and Search opens the command bar.
+const brandHome = document.querySelector(".brand-home");
+const cmdSearch = document.getElementById("cmd-search");
 const ext = getExtensionApi();
 // On a phone, what's typed in stays above the keyboard (keyboard.js).
 const keyboard = installKeyboardRoom();
@@ -161,6 +172,7 @@ function applyLockedOverviewPatch({ reason = "", fromOtherTab = false, pageHide 
     switchContext(state, "lock");
     if (returning) state.returnTo.context = state.context;
     acctMenu.close();
+    closeCommandBar();
     cancelSendPassword();
     stopArrivalChecks();
     // A wallet being added (or any onboarding/create screen on web pagehide) keeps nothing of its phrase/password.
@@ -209,6 +221,7 @@ function applyLockedOverviewPatch({ reason = "", fromOtherTab = false, pageHide 
         networkName: prev?.networkName,
         networkStatus: prev?.networkStatus,
         hideBalances: prev?.hideBalances,
+        theme: prev?.theme,
         autoLockTimeoutMinutes: prev?.autoLockTimeoutMinutes,
         vaultRevision: prev?.vaultRevision,
         resetEpoch: prev?.resetEpoch,
@@ -618,48 +631,156 @@ function showError(err) {
   return h("div", { class: "err", text: err?.message ?? String(err) });
 }
 
+// The top bar's tabs (and a phone's tab bar) mark a page only on that page
+// itself: Send, Receive, Shield, Settings, a Review or a transaction's
+// details aren't Home or Activity, and an underline there said they were
+// (Joost's and Sofía's, round 14).
+const TOP_ROUTES = new Set(["home", "activity", "stake", "contacts"]);
+
+// A page the tabs lead to, as it opens: a phone shows its tab bar there, and
+// not over a form, a Review or a sub-page.
+function onTabPage(route) {
+  if (route === "home" || route === "activity") return true;
+  if (route === "stake") return (state?.staking?.screen ?? "overview") === "overview";
+  if (route === "contacts") return state?.addressBook?.mode !== "pick" && (state?.addressBook?.view ?? "list") === "list";
+  return false;
+}
+
 function updateFullNav() {
   try {
     if (!fullNav) return;
     const rawRoute = state?.route || "home";
-    // A transaction's details stay under the item they were opened from.
-    const route =
-      rawRoute === "convert_confirm"
-        ? "convert"
-        : rawRoute === "tx"
-        ? state?.txDetailFrom || "home"
-        : rawRoute === "sent"
-        ? state?.sent?.doneRoute || "home"
-        : rawRoute;
+    const tab = TOP_ROUTES.has(rawRoute) ? rawRoute : null;
     for (const item of fullNav.querySelectorAll("[data-route]")) {
       const itemRoute = item.getAttribute("data-route");
-      const active = itemRoute === route;
+      const active = itemRoute === tab;
       item.classList.toggle("is-active", active);
       if (active) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     }
+    const walletReady = Boolean(state.overview?.hasVault && state.overview?.isUnlocked);
+    document.body.dataset.tabRoute = String(walletReady && onTabPage(rawRoute));
+    if (brandHome) brandHome.disabled = !walletReady;
   } catch {
     // ignore
   }
 }
 
+// To a page of the wallet's, from a tab, the brand or the command bar: as it
+// opens from its own button, after `setup` readies what it shows.
+async function goTo(route, setup) {
+  netMenu.close();
+  acctMenu.close();
+  // Leaving Send or its Review: a payment in it goes only as Leave is chosen,
+  // as Send's own Back asks; Stay keeps it, and so does a screen gone meanwhile.
+  const from = state.route;
+  if (from === "send" || from === "confirm") {
+    if (!(await askLeaveSend(state.draft)) || state.route !== from) return;
+    forgetSendDraft();
+    state.draft = null;
+  }
+  state.route = route;
+  // Staking opens on its overview, Contacts on its list, and Activity on all of it, as See all does.
+  if (route === "stake" && state.staking) state.staking.screen = "overview";
+  if (route === "contacts" && state.addressBook) {
+    state.addressBook.mode = "manage";
+    state.addressBook.view = "list";
+  }
+  if (route === "activity") state.activityFilter = "all";
+  setup?.();
+  state.needsRefresh = true;
+  if (route !== "home") state.highlightTx = null;
+  await render({ forceRefresh: true });
+}
+
 if (fullNav) {
+  // Each page's icon, which a phone's tab bar shows over its name.
+  const NAV_ICONS = { home: "home", activity: "activity", stake: "stake", contacts: "contacts" };
+  for (const item of fullNav.querySelectorAll("[data-route]")) {
+    const icon = NAV_ICONS[item.getAttribute("data-route")];
+    if (icon) item.insertBefore(h("span", { class: "full-nav-ico", "aria-hidden": "true", html: iconSvg(icon) }), item.firstChild);
+  }
   fullNav.addEventListener("click", async (event) => {
     const btn = event.target?.closest?.("[data-route]");
     if (!btn) return;
     const route = btn.getAttribute("data-route");
     if (!route) return;
-    netMenu.close();
-    acctMenu.close();
-    state.route = route;
-    // Staking opens on its overview, and Activity on all of it, as See all does.
-    if (route === "stake" && state.staking) state.staking.screen = "overview";
-    if (route === "activity") state.activityFilter = "all";
-    state.needsRefresh = true;
-    if (route !== "home") state.highlightTx = null;
-    await render({ forceRefresh: true });
+    await goTo(route);
   });
 }
+
+brandHome?.addEventListener("click", () => {
+  if (!state.overview?.hasVault || !state.overview?.isUnlocked) return;
+  goTo("home").catch(() => {});
+});
+
+// The command bar: the wallet's actions and pages, its contacts and newest activity.
+// Opened from the keyboard, Escape gives the focus back where it was (a field,
+// a button); from the search button, or with nothing focused, to that button.
+function openCommands({ fromKeyboard = false } = {}) {
+  if (!state.overview?.isUnlocked) return;
+  netMenu.close();
+  acctMenu.close();
+  const focused = document.activeElement;
+  const bar = openCommandBar({
+    opener: fromKeyboard && focused && focused !== document.body ? null : cmdSearch,
+    getItems: () =>
+      walletCommands(state.overview, {
+        state,
+        go: (route, setup) => {
+          goTo(route, setup).catch(() => {});
+        },
+        openSettings: () => {
+          onOpenOptions().catch(() => {});
+        },
+        copy: copyToClipboard,
+        showToast,
+      }),
+  });
+  // Contacts read once, if no page read them yet: the bar offers them as it said it would.
+  if (bar && !state.addressBook?.loaded) {
+    listAddressBook()
+      .then((items) => {
+        if (state.addressBook?.loaded) return;
+        state.addressBook = { ...(state.addressBook || {}), loaded: true, loading: false, error: null, items };
+        if (isCommandBarOpen()) bar.refresh();
+      })
+      .catch(() => {});
+  }
+}
+
+if (cmdSearch) {
+  cmdSearch.insertBefore(h("span", { class: "cmd-search__ico", "aria-hidden": "true", html: iconSvg("search") }), cmdSearch.firstChild);
+  // ⌘K on a Mac.
+  try {
+    if (/Mac|iPhone|iPad/.test(String(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""))) {
+      const kbd = cmdSearch.querySelector(".cmd-search__kbd");
+      if (kbd) kbd.textContent = "⌘K";
+    }
+  } catch {
+    // ignore
+  }
+  cmdSearch.addEventListener("click", () => openCommands());
+}
+
+installCommandBarShortcut({
+  open: () => openCommands({ fromKeyboard: true }),
+  // The full view with a wallet open, and nothing else open over it.
+  enabled: () =>
+    Boolean(
+      document.body.classList.contains("page--full") &&
+        state.overview?.hasVault &&
+        state.overview?.isUnlocked &&
+        !netMenu?.isOpen &&
+        !acctMenu?.isOpen &&
+        !document.querySelector(".qrscan-overlay:not(.cmdbar-overlay)")
+    ),
+});
+
+// Across the desktop layout's edge, the screen is drawn again in the other one.
+onDesktopShellChange(() => {
+  if (!isCommandBarOpen()) render({ cached: true }).catch(() => {});
+});
 
 // --- Toast ---------------------------------------------------------------
 // A line of text or a toast spec (see Toast.js). It stays at least a few
@@ -1895,6 +2016,9 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
   } catch {
     // ignore
   }
+
+  // The look Settings has, as read with the overview.
+  syncThemeSetting(ov?.theme);
 
   // Always render header actions based on latest overview
   renderHeader(headerOf(ov));

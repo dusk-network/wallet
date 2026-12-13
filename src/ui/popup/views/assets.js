@@ -1,5 +1,6 @@
-import { amountForInput, UI_DISPLAY_DECIMALS, groupThousands, normalizeDuskInput, safeBigInt, unclearAmountText } from "../../../shared/amount.js";
+import { amountForInput, formatDusk, UI_DISPLAY_DECIMALS, groupThousands, normalizeDuskInput, safeBigInt, unclearAmountText } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
+import { SOZU_ST_DUSK_DRIVER } from "../../../shared/sozuAdapter.js";
 import { payGuard, reviewGas } from "../../components/NetworkGas.js";
 import { h } from "../../lib/dom.js";
 import { waiting } from "../../components/Waiting.js";
@@ -305,6 +306,11 @@ export function assetsSectionsView(ov, { state, actions } = {}) {
   const tokens = Array.isArray(st?.tokens) ? st.tokens : [];
   const nfts = Array.isArray(st?.nfts) ? st.nfts : [];
 
+  // What this profile's Sozu stake is worth, which Staked counts already: said
+  // under stDUSK, so it never reads as more on top.
+  const sozuLux = /^\d+$/.test(String(ov?.staked?.sozu ?? "")) ? BigInt(ov.staked.sozu) : 0n;
+  const stDuskNote = !hidden && sozuLux > 0n ? `Worth ${formatDusk(sozuLux)} DUSK · counted in Staked above` : "";
+
   // A token by its name, "DRC20 token" where it has none, its symbol beside
   // its balance, also while that isn't read ("— TKN").
   const tokenRows = tokens.map((t) => {
@@ -329,7 +335,10 @@ export function assetsSectionsView(ov, { state, actions } = {}) {
       },
       [
         h("span", { class: "row-icon asset-letter", "aria-hidden": "true", text: sym.slice(0, 1).toUpperCase() }),
-        h("span", { class: "row-main" }, [h("span", { class: "row-title", text: name, title: cid })]),
+        h("span", { class: "row-main" }, [
+          h("span", { class: "row-title", text: name, title: cid }),
+          t?.driver === SOZU_ST_DUSK_DRIVER && stDuskNote ? h("span", { class: "row-sub asset-worth", text: stDuskNote }) : null,
+        ].filter(Boolean)),
         h("span", { class: "tx-amount asset-amt" }, [balance(hidden, bal), h("span", { class: "tx-unit", text: ` ${sym}` })]),
       ]
     );
