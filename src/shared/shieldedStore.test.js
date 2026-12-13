@@ -16,6 +16,20 @@ function nextOwner() {
 }
 
 describe("shieldedStore (IndexedDB)", () => {
+  it("retries opening the store after a transient failure without reloading", async () => {
+    vi.resetModules();
+    const cache = await import("./shieldedStore.js");
+    const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => { throw new Error("temporarily unavailable"); });
+    try {
+      const owner = ["retry-net", "retry-wallet", 0];
+      await expect(cache.getShieldedMeta(...owner)).rejects.toThrow("temporarily unavailable");
+      await expect(cache.getShieldedMeta(...owner)).resolves.toBeNull();
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it.each(["transaction", "signal"])("rolls back notes and anchor on %s cancellation", async (mode) => {
     const { networkKey, walletId, profileIndex } = nextOwner();
     const meta = await store.ensureShieldedMeta(networkKey, walletId, profileIndex);

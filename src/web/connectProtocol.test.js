@@ -94,6 +94,13 @@ describe("popup origin policy", () => {
 });
 
 describe("popup envelope codec", () => {
+  it("rejects a non-string method without coercing sanitized null-prototype objects", () => {
+    for (const method of [{}, [{}]]) {
+      const raw = JSON.stringify({ ...BASE, type: "REQ", boot: BOOT, sessionId: SID, requestId: "r1", method });
+      expect(parsePopupEnvelope(raw)).toEqual({ ok: false, reason: "Invalid REQ.method" });
+    }
+  });
+
   it("round-trips all valid envelope types with null prototypes and converts via toPlainJson", () => {
     const valid = [
       { ...BASE, type: "READY", boot: BOOT },

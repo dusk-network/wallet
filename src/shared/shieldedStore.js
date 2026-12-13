@@ -136,6 +136,7 @@ function openDb() {
     req.onerror = () => reject(req.error || new Error("Failed to open IndexedDB"));
   });
 
+  dbPromise.catch(() => { dbPromise = null; });
   return dbPromise;
 }
 

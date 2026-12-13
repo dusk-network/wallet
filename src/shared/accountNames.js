@@ -1,3 +1,4 @@
+import { withStorageLock } from "./storageLock.js";
 import { MAX_ACCOUNT_COUNT } from "./constants.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
 
@@ -55,31 +56,33 @@ export async function getAccountNames(walletId) {
  * @returns {Promise<Record<string, string>>} Updated map for this walletId.
  */
 export async function setAccountName(walletId, profileIndex, name) {
-  const id = normalizeWalletId(walletId);
-  const idx = normalizeProfileIndex(profileIndex);
+  return withStorageLock(STORAGE_KEYS.ACCOUNT_NAMES, async () => {
+    const id = normalizeWalletId(walletId);
+    const idx = normalizeProfileIndex(profileIndex);
 
-  if (idx >= MAX_ACCOUNT_COUNT) {
-    throw new Error(`Only ${MAX_ACCOUNT_COUNT} accounts are supported right now`);
-  }
+    if (idx >= MAX_ACCOUNT_COUNT) {
+      throw new Error(`Only ${MAX_ACCOUNT_COUNT} accounts are supported right now`);
+    }
 
-  const nextName = normalizeName(name);
+    const nextName = normalizeName(name);
 
-  const all = await getAll();
-  const prevMap = all?.[id];
-  const map = prevMap && typeof prevMap === "object" ? { ...prevMap } : {};
+    const all = await getAll();
+    const prevMap = all?.[id];
+    const map = prevMap && typeof prevMap === "object" ? { ...prevMap } : {};
 
-  if (!nextName) {
-    delete map[String(idx)];
-  } else {
-    map[String(idx)] = nextName;
-  }
+    if (!nextName) {
+      delete map[String(idx)];
+    } else {
+      map[String(idx)] = nextName;
+    }
 
-  const nextAll = { ...all };
-  if (Object.keys(map).length) nextAll[id] = map;
-  else delete nextAll[id];
+    const nextAll = { ...all };
+    if (Object.keys(map).length) nextAll[id] = map;
+    else delete nextAll[id];
 
-  await setAll(nextAll);
-  return map;
+    await setAll(nextAll);
+    return map;
+  });
 }
 
 
@@ -88,10 +91,12 @@ export async function setAccountName(walletId, profileIndex, name) {
  * @param {string} walletId
  */
 export async function forgetAccountNames(walletId) {
-  const id = String(walletId ?? "").trim();
-  if (!id) return;
-  const { [id]: _gone, ...rest } = await getAll();
-  await setAll(rest);
+  return withStorageLock(STORAGE_KEYS.ACCOUNT_NAMES, async () => {
+    const id = String(walletId ?? "").trim();
+    if (!id) return;
+    const { [id]: _gone, ...rest } = await getAll();
+    await setAll(rest);
+  });
 }
 
 /**
@@ -100,8 +105,10 @@ export async function forgetAccountNames(walletId) {
  * @param {string | null} [walletId]
  */
 export async function keepOnlyAccountNamesOf(walletId) {
-  const id = String(walletId ?? "").trim();
-  const own = id ? (await getAll())[id] : null;
-  if (own) await setAll({ [id]: own });
-  else await storage.remove(STORAGE_KEYS.ACCOUNT_NAMES);
+  return withStorageLock(STORAGE_KEYS.ACCOUNT_NAMES, async () => {
+    const id = String(walletId ?? "").trim();
+    const own = id ? (await getAll())[id] : null;
+    if (own) await setAll({ [id]: own });
+    else await storage.remove(STORAGE_KEYS.ACCOUNT_NAMES);
+  });
 }

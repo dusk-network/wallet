@@ -593,6 +593,34 @@ describe("a public payment handed to the node without a clear answer", () => {
     expect(await kept()).toEqual([expect.objectContaining({ sendId: "s1", hash: "c1", waiting: false, went: expect.any(Number) })]);
   });
 
+  it("keeps a resend unclear when the engine propagated it but its reply port closed", async () => {
+    const api = await import("../platform/extensionApi.js");
+    const { createEngineBridge } = await import("../background/engineBridge.js");
+    const bridge = createEngineBridge({ ensureHost: async () => 1 });
+    const port = vi.spyOn(api, "runtimeSendMessage")
+      .mockRejectedValueOnce(new Error("The message port closed before a response was received."))
+      // The engine dropped the signed bytes on success. A repeat would find nothing.
+      .mockResolvedValue({ error: { data: { sent: false, gone: true } } });
+    try {
+      const attempt = vi.fn().mockImplementationOnce(handsOverAndLoses("c2"))
+        .mockImplementation(({ found }) => found ?? bridge.engineCall("dusk_resendSend", { sendId: "s1" }));
+      const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host }).catch(e => e);
+      await vi.advanceTimersByTimeAsync(0);
+      network.answers = true;
+      network.says = "absent";
+      await askAgain();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(port).toHaveBeenCalledOnce();
+      expect(await kept()).toMatchObject([{ hash: "c2", waiting: true, unclear: true }]);
+      expect(host.release).not.toHaveBeenCalled();
+      network.says = "in";
+      await askAgain();
+      expect(await sent).toEqual({ hash: "c2", nonce: "131" });
+    } finally {
+      port.mockRestore();
+    }
+  });
+
   it("nowhere, and its nonce unused, goes out once more as the very transaction made for it", async () => {
     const attempt = vi.fn().mockImplementationOnce(handsOverAndLoses("c2")).mockResolvedValueOnce({ hash: "c2" });
     const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host });

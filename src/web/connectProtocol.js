@@ -205,8 +205,9 @@ export function parsePopupEnvelope(raw) {
   }
 
   if (clean.type === "REQ") {
-    if (typeof clean.method !== "string" || !POPUP_INTERACTIVE_METHODS.has(clean.method)) {
-      return fail(`Disallowed or unknown REQ.method: ${String(clean.method ?? "")}`);
+    if (typeof clean.method !== "string") return fail("Invalid REQ.method");
+    if (!POPUP_INTERACTIVE_METHODS.has(clean.method)) {
+      return fail(`Disallowed or unknown REQ.method: ${clean.method}`);
     }
     if (clean.expected !== undefined) {
       if (!isPlainRecord(clean.expected)) return fail("Invalid REQ.expected");
