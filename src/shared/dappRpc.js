@@ -88,6 +88,34 @@ function balanceAsked(params) {
   return { account, profileId };
 }
 
+const EXPECTED_KEYS = new Set(["chainId", "account"]);
+const PINNABLE_RPC_METHODS = new Set([
+  "dusk_sendTransaction",
+  "dusk_signMessage",
+  "dusk_signTypedData",
+  "dusk_signAuth",
+]);
+
+function parseExpectedContext(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (!plainData(raw) || typeof raw !== "object" || Array.isArray(raw)) {
+    throw rpcError(ERROR_CODES.INVALID_PARAMS, "request.expected must be a plain object");
+  }
+  const out = {};
+  for (const key of Object.keys(raw)) {
+    if (!EXPECTED_KEYS.has(key)) {
+      throw rpcError(ERROR_CODES.INVALID_PARAMS, `Unexpected request.expected field: ${key}`);
+    }
+    const val = raw[key];
+    if (val === undefined) continue;
+    if (typeof val !== "string" || !val.trim()) {
+      throw rpcError(ERROR_CODES.INVALID_PARAMS, `request.expected.${key} must be a non-empty string`);
+    }
+    out[key] = val.trim();
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export function createDappRpc(host) {
   // A dApp's request, from the extension's background (background/rpc.js) or the
   // standalone web wallet's isolated connect window (web/connectHost.js). `host`
@@ -169,7 +197,7 @@ export function createDappRpc(host) {
     );
   }
 
-  const { method, params } = request || {};
+  const { method, params, expected: rawExpected } = request || {};
 
   // Fail closed: a method reaches the switch below only if it is on the canonical
   // surface, or is explicitly tombstoned so its handler can explain the refusal.
@@ -182,6 +210,30 @@ export function createDappRpc(host) {
   }
   // Its parameters as plain data: nothing in them is read from a prototype.
   if (!plainData(params)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "The request's parameters must be plain data.");
+  const expectedContext = parseExpectedContext(rawExpected);
+
+  function assertExpectedContext(ctx) {
+    if (!expectedContext || !PINNABLE_RPC_METHODS.has(method)) return;
+    if (expectedContext.chainId !== undefined) {
+      const actualChain = String(chainIdFromNodeUrl(ctx.nodeUrl) ?? "").trim().toLowerCase();
+      if (actualChain !== expectedContext.chainId.toLowerCase()) {
+        throw rpcError(
+          ERROR_CODES.DISCONNECTED,
+          "The wallet's network isn't the one the app expected",
+          { reason: "context_changed" }
+        );
+      }
+    }
+    if (expectedContext.account !== undefined && (ctx.isUnlocked || ctx.account)) {
+      if (ctx.account !== expectedContext.account) {
+        throw rpcError(
+          ERROR_CODES.DISCONNECTED,
+          "The connected profile isn't the one the app expected",
+          { reason: "context_changed" }
+        );
+      }
+    }
+  }
 
   // The site's connection to the wallet it's connected to now (siteWallet.js):
   // none of another wallet's. One from before wallets were kept apart that the
@@ -448,7 +500,7 @@ export function createDappRpc(host) {
       throw rpcError(ERROR_CODES.UNAUTHORIZED, "Connected profile is no longer available");
     }
     const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
-    return Object.freeze({
+    const ctx = Object.freeze({
       isUnlocked: Boolean(status?.isUnlocked),
       origin,
       nodeUrl: String(settings?.nodeUrl ?? ""),
@@ -460,6 +512,8 @@ export function createDappRpc(host) {
       permissionProfileId: perm.profileId,
       permissionUpdatedAt: Number(perm.updatedAt),
     });
+    assertExpectedContext(ctx);
+    return ctx;
   }
 
   // `shown`: the wallet the prompt was for (promptFor), when there was one.
@@ -468,7 +522,8 @@ export function createDappRpc(host) {
     let current;
     try {
       current = await captureApprovalContext(permission);
-    } catch {
+    } catch (err) {
+      if (err?.data?.reason === "context_changed") throw err;
       throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet changed while awaiting approval");
     }
     const keys = ["origin", "nodeUrl", "chainId", "profileIndex", "permissionProfileId", "permissionUpdatedAt"];

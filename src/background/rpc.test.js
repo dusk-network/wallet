@@ -2641,4 +2641,137 @@ describe("background rpc handler", () => {
       expect.any(Object)
     );
   });
+
+  it("pins request.expected (chainId and account) on signing and sending RPCs before and after approval", async () => {
+    vi.resetModules();
+    const { handleRpc } = await import("./rpc.js");
+    const origin = "https://dapp.example";
+    perms[origin] = { accountIndex: 0, grants: { publicAccount: true } };
+    // Simulate a pinned integer settings.chainId to ensure CAIP-2 comparison uses chainIdFromNodeUrl.
+    settings = {
+      nodeUrl: "https://testnet.nodes.dusk.network",
+      proverUrl: "https://testnet.provers.dusk.network",
+      archiverUrl: "https://testnet.nodes.dusk.network",
+      chainId: 2,
+    };
+
+    // Invalid expected shape / unknown field -> -32602
+    await expect(
+      handleRpc(origin, {
+        method: "dusk_signMessage",
+        params: { message: "0x68656c6c6f" },
+        expected: { chainId: "dusk:2", extra: "nope" },
+      })
+    ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
+
+    // Chain mismatch fails fast BEFORE opening an approval window.
+    await expect(
+      handleRpc(origin, {
+        method: "dusk_signMessage",
+        params: { message: "0x68656c6c6f" },
+        expected: { chainId: "dusk:1", account: "acct0" },
+      })
+    ).rejects.toMatchObject({ code: ERROR_CODES.DISCONNECTED, data: { reason: "context_changed" } });
+    expect(requestUserApproval).not.toHaveBeenCalled();
+
+    // Account mismatch fails fast BEFORE opening an approval window.
+    await expect(
+      handleRpc(origin, {
+        method: "dusk_signMessage",
+        params: { message: "0x68656c6c6f" },
+        expected: { chainId: "dusk:2", account: "acct1" },
+      })
+    ).rejects.toMatchObject({ code: ERROR_CODES.DISCONNECTED, data: { reason: "context_changed" } });
+    expect(requestUserApproval).not.toHaveBeenCalled();
+
+    // Matching expected context succeeds normally.
+    requestUserApproval.mockImplementationOnce(async (_kind, _origin, _params, shown) => {
+      showsWallet(shown);
+      return true;
+    });
+    await expect(
+      handleRpc(origin, {
+        method: "dusk_signMessage",
+        params: { message: "0x68656c6c6f" },
+        expected: { chainId: "dusk:2", account: "acct0" },
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(requestUserApproval).toHaveBeenCalledTimes(1);
+
+    // Locked wallet unlocks into a different account -> fails inside assertApprovalContext with context_changed.
+    requestUserApproval.mockClear();
+    engineCall.mockClear();
+    engineStatus = { isUnlocked: false, accounts: [], addresses: [], selectedAccountIndex: 0 };
+    perms[origin] = {
+      profileId: "account:0:otherAcct",
+      accountIndex: 0,
+      grants: { publicAccount: true },
+      updatedAt: 1,
+    };
+    requestUserApproval.mockImplementationOnce(async (_kind, _origin, _params, shown) => {
+      engineStatus = {
+        isUnlocked: true,
+        accounts: ["otherAcct"],
+        addresses: ["addrOther"],
+        selectedAccountIndex: 0,
+      };
+      showsWallet(shown);
+      return true;
+    });
+    await expect(
+      handleRpc(origin, {
+        method: "dusk_signMessage",
+        params: { message: "0x68656c6c6f" },
+        expected: { chainId: "dusk:2", account: "acct0" },
+      })
+    ).rejects.toMatchObject({ code: ERROR_CODES.DISCONNECTED, data: { reason: "context_changed" } });
+    expect(engineCall).not.toHaveBeenCalled();
+
+    // Every pinnable RPC method (sendTransaction, signTypedData, signAuth) must enforce request.expected.
+    requestUserApproval.mockClear();
+    engineCall.mockClear();
+    engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 };
+    perms[origin] = { accountIndex: 0, grants: { publicAccount: true } };
+
+    for (const req of [
+      {
+        method: "dusk_sendTransaction",
+        params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" },
+        expected: { chainId: "dusk:1", account: "acct0" },
+      },
+      {
+        method: "dusk_signTypedData",
+        params: {
+          version: 1,
+          domain: { name: "Demo", version: "1", chainId: "dusk:2", verifyingContract: "0x" + "11".repeat(32) },
+          types: {
+            DuskTypedDataDomain: [
+              { name: "name", type: "string" },
+              { name: "version", type: "string" },
+              { name: "chainId", type: "string" },
+              { name: "verifyingContract", type: "bytes32" },
+            ],
+            Mail: [{ name: "body", type: "string" }],
+          },
+          primaryType: "Mail",
+          message: { body: "hi" },
+        },
+        expected: { chainId: "dusk:1", account: "acct0" },
+      },
+      {
+        method: "dusk_signAuth",
+        params: { nonce: "nonce-123" },
+        expected: { chainId: "dusk:2", account: "acct1" },
+      },
+    ]) {
+      await expect(handleRpc(origin, req)).rejects.toMatchObject({
+        code: ERROR_CODES.DISCONNECTED,
+        data: { reason: "context_changed" },
+      });
+    }
+    expect(requestUserApproval).not.toHaveBeenCalled();
+    for (const m of ["dusk_sendTransaction", "dusk_signMessage", "dusk_signTypedData", "dusk_signAuth"]) {
+      expect(engineCall).not.toHaveBeenCalledWith(m, expect.anything());
+    }
+  });
 });

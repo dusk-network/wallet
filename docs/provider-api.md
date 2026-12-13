@@ -112,24 +112,27 @@ first injected build owns the official provider slot.
 ```js
 provider = {
   // Core
-  request({ method, params }) → Promise<any>,
-  
+  request({ method, params, expected }) → Promise<any>,
+
   // Events
   on(event, handler),
   once(event, handler),
   off(event, handler),
   removeListener(event, handler),
   removeAllListeners(event?),
-  
+
   isConnected() → true,
-  
+
   // Properties (read-only)
   chainId: string | null,
+  node: { chainId: string, nodeUrl: string, networkName: string } | null,
   profiles: DuskProfile[],
   isAuthorized: boolean,
   isDusk: true
 }
 ```
+
+Optional `expected?: { chainId?: string, account?: string }` may be supplied on signing and sending methods (`dusk_sendTransaction`, `dusk_signMessage`, `dusk_signTypedData`, `dusk_signAuth`); mismatches reject with code `4900` and `data.reason === "context_changed"` before opening approval and again under the execution lock.
 
 The provider starts emitting events after the first `request()` call or `on()` subscription.
 

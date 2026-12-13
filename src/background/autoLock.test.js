@@ -800,14 +800,14 @@ describe("background auto-lock activity", () => {
     }
   });
 
-  it("sends a site its provider state with the answer that connects it, and with no other", async () => {
-    // E09: the network comes with the connection, so the page knows it as the request resolves.
+  it("sends a site its provider state with session and network replies, and with no other", async () => {
+    // E09 + coherent session replies: connection, profile and network answers bring the current provider state snapshot.
     const ask = (method) => sendBackgroundMessage({ type: "DUSK_RPC_REQUEST", id: method, request: { method } }, { url: "https://dapp.example/page" });
-    for (const method of ["dusk_requestProfiles", "dusk_requestShieldedAddress"]) {
+    for (const method of ["dusk_requestProfiles", "dusk_requestShieldedAddress", "dusk_profiles", "dusk_switchNetwork"]) {
       await expect(ask(method)).resolves.toMatchObject({ id: method, result: { method }, state: { chainId: "dusk:2", isConnected: true } });
     }
     expect(mocks.providerStateFor).toHaveBeenCalledWith("https://dapp.example");
-    expect(await ask("dusk_profiles")).toEqual({ id: "dusk_profiles", result: { method: "dusk_profiles" } });
+    expect(await ask("dusk_getPublicBalance")).toEqual({ id: "dusk_getPublicBalance", result: { method: "dusk_getPublicBalance" } });
   });
 
   it("passes on whether the page had a press as it handed a request over, as the content script says, never the page", async () => {
@@ -1018,6 +1018,13 @@ describe("background auto-lock activity", () => {
     mocks.sessionStore.set(AUTO_LOCK_ACTIVITY_KEY, { lastActivityAt: 1_000_000 });
     mocks.now = 3_000_000;
 
+    const connectedState = {
+      isConnected: true,
+      chainId: "dusk:2",
+      nodeUrl: "https://testnet.nodes.dusk.network",
+      networkName: "Testnet",
+      profiles: [],
+    };
     await expect(
       sendBackgroundMessage(
         {
@@ -1030,6 +1037,7 @@ describe("background auto-lock activity", () => {
     ).resolves.toEqual({
       id: "rpc-switch",
       result: { method: "dusk_switchNetwork" },
+      state: connectedState,
     });
 
     expect(activityRecord()).toEqual({ lastActivityAt: 3_000_000 });
@@ -1038,19 +1046,32 @@ describe("background auto-lock activity", () => {
   it("passive connected dApp polling does not refresh persisted activity", async () => {
     mocks.sessionStore.set(AUTO_LOCK_ACTIVITY_KEY, { lastActivityAt: 1_000_000 });
     mocks.now = 3_000_000;
+    const connectedState = {
+      isConnected: true,
+      chainId: "dusk:2",
+      nodeUrl: "https://testnet.nodes.dusk.network",
+      networkName: "Testnet",
+      profiles: [],
+    };
 
-    for (const [id, request] of [
-      ["rpc-profiles", { method: "dusk_profiles" }],
-      ["rpc-balance", { method: "dusk_getPublicBalance" }],
-      ["rpc-chain", { method: "dusk_chainId" }],
+    for (const [id, request, hasState] of [
+      ["rpc-profiles", { method: "dusk_profiles" }, true],
+      ["rpc-balance", { method: "dusk_getPublicBalance" }, false],
+      ["rpc-chain", { method: "dusk_chainId" }, false],
       [
         "rpc-switch",
         {
           method: "dusk_switchNetwork",
           params: { nodeUrl: "https://testnet.nodes.dusk.network" },
         },
+        true,
       ],
     ]) {
+      const expected = {
+        id,
+        result: { method: request.method },
+        ...(hasState ? { state: connectedState } : {}),
+      };
       await expect(
         sendBackgroundMessage(
           {
@@ -1060,10 +1081,7 @@ describe("background auto-lock activity", () => {
           },
           { url: "https://dapp.example/page", tab: { url: "https://dapp.example/page" } }
         )
-      ).resolves.toEqual({
-        id,
-        result: { method: request.method },
-      });
+      ).resolves.toEqual(expected);
     }
 
     expect(activityRecord()).toEqual({ lastActivityAt: 1_000_000 });
