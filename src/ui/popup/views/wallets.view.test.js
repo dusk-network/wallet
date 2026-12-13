@@ -90,21 +90,63 @@ describe("a password typed in Settings", () => {
   });
 
   // Change password keeps its three boxes, to put right the one that's wrong.
-  it.each(SCREENS.filter(([name]) => name !== "Change password"))("is gone from %s's box once it's refused, and the box takes another", async (_, view) => {
+  it.each(SCREENS.filter(([name]) => name !== "Change password"))("is gone from %s's box once it's refused, and the box takes another", async (name, view) => {
     const t = open(view);
     t.fill();
     t.button.click();
     await t.sent[0].answer({ error: { message: "Incorrect password" } });
-    expect(t.refusals()).toEqual([expect.stringMatching(/^(?:Incorrect|Wrong) password\.?$/)]);
+    expect(t.refusals()).toEqual([name === "Password on big sends" ? "Wrong password." : "Incorrect password"]);
     expect(t.fields[0].value).toBe("");
 
     // With nothing in it, the wallet isn't asked again.
     t.button.click();
     await settle();
     expect(t.sent).toHaveLength(1);
+    expect(t.refusals()).toEqual(["Enter your password."]);
     t.fill();
     t.button.click();
     expect(t.sent).toHaveLength(2);
+    // What was wrong the last time isn't said of this one, under the box or the form.
+    expect(t.refusals()).toEqual([]);
+    await t.sent[1].answer({ error: { message: "The wallet couldn't be reached" } });
+    expect(t.refusals()).toEqual(["The wallet couldn't be reached"]);
+    t.fill();
+    t.button.click();
+    expect(t.refusals()).toEqual([]);
+  });
+
+  it.each([
+    ["the screen was left", () => dom.document.body.replaceChildren()],
+    ["another wallet opened", (t) => void (t.state.context = {})],
+  ])("shows no recovery phrase that comes after %s", async (_, move) => {
+    const t = open(recoveryPhraseView);
+    const page = t.button.parentNode;
+    t.fill();
+    t.button.click();
+    move(t);
+    await t.sent[0].answer({ ok: true, result: WORDS });
+    expect(t.sent).toHaveLength(1);
+    expect(t.fields[0].value).toBe("");
+    expect(page.querySelector(".srp-grid")).toBeNull();
+    expect(page.textContent).not.toContain("winner");
+  });
+
+  it.each(BY_FINGERPRINT)("offers %s by fingerprint only where it's on, and sends nothing for one that comes once the screen is left", async (_, view) => {
+    const off = open(view);
+    await settle();
+    expect(isShown(off.fingerprint())).toBe(false);
+
+    fingerprintStatus.mockResolvedValue({ on: true });
+    const finger = Promise.withResolvers();
+    fingerprintPassword.mockReturnValue(finger.promise);
+    const t = open(view);
+    await settle();
+    expect(isShown(t.fingerprint())).toBe(true);
+    t.fingerprint().click();
+    dom.document.body.replaceChildren();
+    finger.resolve({ ok: true, secret: PASSWORD });
+    await settle();
+    expect(t.sent).toEqual([]);
   });
 });
 

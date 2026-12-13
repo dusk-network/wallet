@@ -405,7 +405,7 @@ async function appOn(page, route, extra = {}) {
   });
   await page.route("**/phone/app.html", (r) => r.fulfill({
     contentType: "text/html",
-    body: '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="stylesheet" href="/ui.css"><body class="page--full"><div class="full-wrap"><div class="panel"><header class="panel-header"><div class="brand"><div class="brand-mark" aria-hidden="true"><img class="brand-mark__glyph" src="/icons/dusk-glyph.svg" alt=""></div><div class="brand-text"><div class="panel-title">Dusk Wallet</div></div><button class="panel-subtitle network-pill" id="network-pill" type="button"><span class="network-pill__label"></span><span class="network-pill__chev" aria-hidden="true">▾</span></button></div><div class="header-actions" id="header-actions"></div></header><main class="panel-content"><div id="app"></div></main></div></div></body>',
+    body: '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><link rel="stylesheet" href="/ui.css"><body class="page--full"><div class="full-wrap"><div class="panel"><header class="panel-header"><div class="brand"><div class="brand-mark" aria-hidden="true"><img class="brand-mark__glyph" src="/icons/dusk-glyph.svg" alt=""></div><button class="panel-subtitle network-pill" id="network-pill" type="button"><span class="network-pill__label"></span><span class="network-pill__chev" aria-hidden="true">▾</span></button></div><div class="header-actions" id="header-actions"></div></header><main class="panel-content"><div id="app"></div></main></div></div></body>',
   }));
   await page.route("**/src/wallet/localBus.js*", (r) => r.fulfill({
     contentType: "text/javascript",

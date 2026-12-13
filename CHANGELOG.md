@@ -19,6 +19,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stopped truncating long site hostnames in approval chips (`.ap-site__host`), the popup site bar (`.site-bar-origin`), and the connected-sites list (`.settings-site__host`), preferring clean wraps at label and port boundaries (`<wbr>`) with top-aligned status dots so lookalike subdomains never hide or split the registrable domain unnecessarily.
 - Visually emphasized the registrable domain (`eTLD+1`) over muted subdomains and ports across approval chips, the popup site bar, and connected-sites rows using `tldts`, and added an explicit Punycode (`xn--`) warning callout on approval screens.
 
+### Fixed
+
+- Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
+
 ## [0.4.1] - 2026-11-24
 
 ### Changed

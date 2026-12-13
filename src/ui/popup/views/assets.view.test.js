@@ -524,9 +524,14 @@ describe("sending a token from its page", () => {
     expect(state.assetTxDraft.asset.spender).toBe(contract);
   });
 
-  it("reviews a token's amount to its last decimal, as it will go", async () => {
+  // A German browser's 1.234, grouped twice, read "1,234" on Confirm: a thousandth of what went.
+  it.each([
+    ["en-US", "1234567891", "1.234567891"],
+    ["de-DE", "1234567891", "1,234567891"],
+    ["de-DE", "1234000000000", "1.234"],
+  ])("reviews a token's amount to its last decimal, as it will go, the same on Confirm (%s, %s)", async (language, valueUnits, shown) => {
     const { installFakeDom, settle } = await import("../../testing/fakeDom.js");
-    const { document } = installFakeDom();
+    const { document } = installFakeDom({ language });
     const { vi } = await import("vitest");
     const { assetTokenConfirmView } = await import("./assets.js");
     const state = {
@@ -534,7 +539,7 @@ describe("sending a token from its page", () => {
       assetTxDraft: {
         op: "transfer",
         token: { contractId: TOKEN, symbol: "TKN", decimals: 9 },
-        asset: { valueUnits: "1234567891", to: TO },
+        asset: { valueUnits, to: TO },
         params: { kind: "contract_call", privacy: "public", contractId: TOKEN, fnName: "transfer", fnArgs: "0x00", amount: "0", deposit: "0" },
       },
     };
@@ -542,7 +547,8 @@ describe("sending a token from its page", () => {
     const actions = { send: vi.fn(async () => ({})), render: vi.fn(async () => {}), showToast: vi.fn() };
     document.body.replaceChildren(...assetTokenConfirmView(ov, { state, actions }));
     await settle();
-    expect(document.body.querySelector(".review-head .balance-amount").textContent).toBe("1.234567891 TKN");
+    expect(document.body.querySelector(".review-head .balance-amount").textContent).toBe(`${shown} TKN`);
+    expect(document.body.querySelector(".review-actions button").textContent).toMatch(exactly(`${shown} TKN`));
     vi.unstubAllGlobals();
   });
 

@@ -1604,3 +1604,37 @@ describe("leaving Send or its Review by a tab or the brand", () => {
     expect([question(t), t.state.route]).toEqual([null, "contacts"]);
   });
 });
+
+describe("an unlocked wallet's routes", () => {
+  const token = { contractId: `0x${"cd".repeat(32)}`, name: "Test token", symbol: "TKN", decimals: 2 };
+  const nft = { contractId: `0x${"ef".repeat(32)}`, tokenId: "7", name: "Test picture", symbol: "PIC" };
+  const onboard = { from: "options", mnemonic: "legal winner thank year wave sausage worth useful legal winner thank yellow" };
+  const params = { contractId: token.contractId, fnName: "transfer", fnArgs: "0x01", amount: "0", deposit: "0" };
+
+  // Each with the state its screen needs, and what that screen says first.
+  it.each([
+    ["wallet_add", {}, "Add wallet", "Create wallet"],
+    ["wallet_add_phrase", { onboard }, "Recovery phrase", "Write these 12 words down"],
+    ["convert", {}, "Shield", "From your public balance"],
+    ["convert_confirm", { draft: { kind: "shield", amountDusk: "1", amountLux: "1000000000" } }, "Review", "Shield1 DUSK"],
+    ["stake_confirm", { stakeDraft: { kind: "stake", amountLux: "1000000000000", payment: "public" } }, "Review", "Stake1,000 DUSK"],
+    ["asset_add_token", {}, "Add token", "Contract ID"],
+    ["asset_add_nft", {}, "Import NFT", "Token ID"],
+    ["asset_token", { assetTokenContractId: token.contractId }, "TKN", "Test token"],
+    ["asset_token_confirm", { assetTxDraft: { op: "transfer", token, params, asset: { op: "transfer", valueUnits: "150", args: {} } } }, "Review", "1.5 TKN"],
+    ["asset_nft", { assetNft: { contractId: nft.contractId, tokenId: "7" } }, "PIC #7", "Test picture"],
+    ["receive", {}, "Receive", "Public"],
+    ["tx", { txDetailHash: "ab".repeat(32) }, "Transaction", "isn't in your activity"],
+    ["contacts", {}, "Contacts", "No contacts yet."],
+  ])("%s opens its own screen", async (route, extra, title, text) => {
+    const t = await popupOn(route, { addressBook: { loaded: true, items: [] }, ...extra }, async (message) =>
+      message.type === "DUSK_UI_ASSETS_GET" ? { ok: true, result: { tokens: [token], nfts: [nft] } } : undefined
+    );
+    expect([t.state.route, t.app.querySelector("h1").textContent]).toEqual([route, title]);
+    expect(visibleText(t.app)).toContain(text);
+  });
+
+  it("sent, with nothing sent, is Home", async () => {
+    expect((await popupOn("sent", { sent: null })).state.route).toBe("home");
+  });
+});

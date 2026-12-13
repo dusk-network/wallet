@@ -15,6 +15,7 @@ import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { contractIdText, shortAddress, shortEvmHash, siteName } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
+import { kv } from "../../components/KvRow.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { contractValueEl, copyContractButton } from "../../components/ContractValue.js";
@@ -130,12 +131,6 @@ function unsentActions(tx, { state, actions } = {}) {
   ]);
 }
 
-const kv = (label, value, { className = "" } = {}) =>
-  h("div", { class: ["kv", className].filter(Boolean).join(" ") }, [
-    h("span", { class: "kv-label", text: label }),
-    h("span", { class: "kv-value" }, [].concat(value)),
-  ]);
-
 const mono = (value, shown = value) => h("span", { class: "mono", title: value, text: shown });
 
 // The profile a transaction left or reached, by its name as the header shows
@@ -178,9 +173,9 @@ function technicalRows(tx, ov, nodeUrl, showToast, hidden) {
     at("Last checked", watch.lastCheckedAt),
     at("Dropped", watch.removedAt),
     sent.reservationStatus ? kv("Shielded reservation", String(sent.reservationStatus)) : null,
-    watch.recoveryReason ? kv("Why", txRecoveryReasonLabel(watch.recoveryReason), { className: "kv--wrap" }) : null,
+    watch.recoveryReason ? kv("Why", txRecoveryReasonLabel(watch.recoveryReason), "kv--wrap") : null,
     // The chain's own words for a failure; the summary says it plainly.
-    String(tx?.status ?? "") === "failed" && tx?.error ? kv("Error", String(tx.error), { className: "kv--wrap" }) : null,
+    String(tx?.status ?? "") === "failed" && tx?.error ? kv("Error", String(tx.error), "kv--wrap") : null,
   ].filter(Boolean);
 }
 
@@ -466,7 +461,7 @@ export function txDetailsView(ov, { state, actions } = {}) {
           h("span", { class: "mono", text: desc.recipient }),
           copyWords(desc.recipient, `Copy ${desc.evmChain} address`, "Couldn't copy the address"),
         ],
-        { className: "kv--wrap tx-evm-recipient" }
+        "kv--wrap tx-evm-recipient"
       )
     : null;
 
@@ -513,8 +508,8 @@ export function txDetailsView(ov, { state, actions } = {}) {
     // Anyone can send a memo: neutralized, so it can't read as something it isn't.
     tx?.memo && !migrated && String(tx.memo).trim() !== desc.recipient
       ? theirs
-        ? kv("Memo", [h("span", { class: "memo-theirs" }, [h("span", { class: "memo-theirs__from", text: theirs.from }), h("span", { class: "memo-theirs__text" }, ["“", safeTextEl(tx.memo), "”"])])], { className: "kv--wrap" })
-        : kv("Memo", safeTextEl(tx.memo), { className: "kv--wrap" })
+        ? kv("Memo", [h("span", { class: "memo-theirs" }, [h("span", { class: "memo-theirs__from", text: theirs.from }), h("span", { class: "memo-theirs__text" }, ["“", safeTextEl(tx.memo), "”"])])], "kv--wrap")
+        : kv("Memo", safeTextEl(tx.memo), "kv--wrap")
       : null,
     ledger ? null : feeRow(tx, desc, hidden),
     ...ownRows,
