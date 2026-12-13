@@ -353,6 +353,36 @@ describe("a public payment from Send handed over without a clear answer", () => 
     expect(nonces.slice(-2)).toEqual(["send-lost-2 3", "send-after 3"]);
   });
 
+  it("locking mid-broadcast still lets forgetHandedOver release the ambiguous nonce instead of leaving a gap", async () => {
+    await addNode(TESTNET);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const baseFetch = node.fetch;
+    let dropPropagate;
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/on/transactions/propagate")) {
+        return new Promise((_resolve, reject) => {
+          dropPropagate = () => reject(new TypeError("Failed to fetch"));
+        });
+      }
+      return baseFetch(input, init);
+    });
+    try {
+      const pending = engine.sendTransaction(payment("send-midlock")).catch((e) => e);
+      await vi.waitFor(() => expect(typeof dropPropagate).toBe("function"));
+      engine.lock();
+      dropPropagate();
+      const err = await pending;
+      expect(err?.data?.sent).toBe("unknown");
+      vi.stubGlobal("fetch", baseFetch);
+      await engine.unlockWithMnemonic(MNEMONIC);
+      expect(engine.forgetHandedOver({ sendId: "send-midlock" })).toEqual({ forgotten: true });
+      await engine.sendTransaction(payment("send-fresh"));
+      expect(nonces.slice(-1)).toEqual(["send-fresh 1"]);
+    } finally {
+      vi.stubGlobal("fetch", baseFetch);
+    }
+  });
+
   // Astra's: signed for Testnet, it went to Mainnet's node once Mainnet was chosen as it waited, and was refused there.
   it("waits for the network it was made for, never handed to another, and goes out there once it's chosen again", async () => {
     await addNode(TESTNET);

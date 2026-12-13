@@ -2695,5 +2695,22 @@ describe("background rpc handler", () => {
     for (const m of ["dusk_sendTransaction", "dusk_signMessage", "dusk_signTypedData", "dusk_signAuth"]) {
       expect(engineCall).not.toHaveBeenCalledWith(m, expect.anything());
     }
+
+    // Unified "Not connected" gate must reject disconnected origins across all needsConnection methods.
+    delete perms[origin];
+    requestUserApproval.mockClear();
+    engineCall.mockClear();
+    for (const req of [
+      { method: "dusk_getPublicBalance" },
+      { method: "dusk_signMessage", params: { message: "0x68656c6c6f" } },
+      { method: "dusk_signAuth", params: { nonce: "n1" } },
+      { method: "dusk_sendTransaction", params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" } },
+    ]) {
+      await expect(handleRpc(origin, req)).rejects.toMatchObject({
+        code: ERROR_CODES.UNAUTHORIZED,
+        message: "Not connected",
+      });
+    }
+    expect(requestUserApproval).not.toHaveBeenCalled();
   });
 });

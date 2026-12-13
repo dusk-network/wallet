@@ -815,7 +815,7 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
         throw sendCancelled(NOT_SENT_TEXT[item.revokedWhy] ?? NOT_SENT_TEXT.locked);
       }
       // Called off as it was tried: nothing went out, and it never waits after.
-      if (item.cancelled && !item.handedOver && error?.data?.sent !== "unknown") {
+      if (item.cancelled && (error?.data?.cancelled === true || (!item.handedOver && error?.data?.sent !== "unknown"))) {
         await forgetFor(sendId, prior).catch(() => {});
         heldAgain(held, host);
         throw sendCancelled();

@@ -476,6 +476,30 @@ describe("a payment sent again from Home's Send it now", () => {
     await expect(waiting.cancelWaitingSend("s2", host)).resolves.toBe(true);
     expect((await sent).data).toMatchObject({ cancelled: true });
     expect(await kept()).toEqual([expect.objectContaining({ sendId: "old", waiting: false, ended: "closed" })]);
+
+    // Cancelled right at hand-over, before propagate, when the engine confirms { cancelled: true }:
+    // restores the original "Not sent" record and returns the canonical cancel error.
+    const gate = Promise.withResolvers();
+    const cancelErr = Object.assign(new Error("The payment was cancelled before it was sent."), { data: { sent: false, cancelled: true } });
+    const atHandover = waiting
+      .sendWhenReachable({
+        sendId: "s3",
+        record: record(),
+        attempt: vi.fn(async () => {
+          await waiting.noteHandingOver("s3", { hash: "e3", nonce: "9" }, host);
+          await gate.promise;
+          throw cancelErr;
+        }),
+        host,
+        replaces: "old",
+      })
+      .catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(waiting.cancelWaitingSend("s3", host)).resolves.toBe(true);
+    gate.resolve();
+    const res = await atHandover;
+    expect(res.data).toMatchObject({ sent: false, cancelled: true });
+    expect(await kept()).toEqual([expect.objectContaining({ sendId: "old", waiting: false, ended: "closed" })]);
   });
 
   // Astra's: Send it now sent from the profile, wallet or network chosen since, and the first one's record went.

@@ -1731,7 +1731,7 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
       if (isRefusal(message)) throw markSent(error, { sent: false });
     }
     const stillOpen = generation === unlockGeneration && state.unlocked;
-    if (stillOpen && sendId && nonceKey && built.nonce != null) keepUnclear(sendId, built, nonceKey);
+    if (sendId && nonceKey && built.nonce != null) keepUnclear(sendId, built, nonceKey);
     const said = markSent(error, { sent: "unknown", hash: String(built.hash ?? "") || undefined });
     if (stillOpen && nonceKey && !sendId) keepHandedOver(said, built, { nonce, account, profileIndex });
     throw said;
