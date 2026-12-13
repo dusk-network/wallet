@@ -1,24 +1,8 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 // A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
 // more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
 const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
-
-describe("assets view", () => {
-  it("passes token data-driver hints through balance, encode, and tx metadata paths", async () => {
-    const source = await readFile(
-      path.resolve(process.cwd(), "src", "ui", "popup", "views", "assets.js"),
-      "utf8"
-    );
-
-    expect(source).toContain("driver: t?.driver");
-    expect(source).toContain("driver: token?.driver");
-    expect(source).toContain("token: { contractId: cid, symbol: sym, name, decimals: dec, driver: token?.driver }");
-    expect(source).toContain("driver: token?.driver");
-  });
-});
 
 describe("tokens and NFTs after a switch to another wallet, on the same network and profile", () => {
   it("shows none of the last wallet's, and what was being read for it lands nowhere", async () => {
@@ -434,7 +418,7 @@ describe("sending a token from its page", () => {
   const TOKEN = `0x${"cd".repeat(32)}`;
   const TO = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nF";
 
-  async function open(form, held = "12345", language = "en-US") {
+  async function open(form, held = "12345", language = "en-US", over = {}) {
     const { installFakeDom, settle } = await import("../../testing/fakeDom.js");
     const { vi } = await import("vitest");
     const { document } = installFakeDom();
@@ -446,7 +430,7 @@ describe("sending a token from its page", () => {
       route: "asset_token",
       assetTokenForm: form,
       assetTokenContractId: TOKEN,
-      assets: { loaded: true, loading: false, owner: assetsOwner(ov), updatedAt: Date.now(), tokens: [{ contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2 }], nfts: [], balances: { [TOKEN]: held }, balancesAt: { [TOKEN]: Date.now() } },
+      assets: { loaded: true, loading: false, owner: assetsOwner(ov), updatedAt: Date.now(), tokens: [{ contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2, ...over }], nfts: [], balances: { [TOKEN]: held }, balancesAt: { [TOKEN]: held === null ? 0 : Date.now() } },
     };
     const actions = { send, render: vi.fn(async () => {}), showToast: vi.fn() };
     document.body.replaceChildren(...assetTokenView(ov, { state, actions }));
@@ -512,6 +496,20 @@ describe("sending a token from its page", () => {
     expect(state.route).toBe("asset_token_confirm");
     expect(state.assetTxDraft.params).toMatchObject({ contractId: TOKEN, fnName: "transfer", fnArgs: [1, 2, 3], amount: "0" });
     expect(state.assetTxDraft.asset).toMatchObject({ valueUnits: "9007199254740993", to: TO });
+  });
+
+  it("reads its balance, writes its calls and keeps what went with the driver the token was added with", async () => {
+    const driver = "drc20-of-its-own";
+    const { press, send, state } = await open({ to: TO, amount: "1", spender: TO, approveAmount: "2" }, null, "en-US", { driver });
+    const asked = (type) => send.mock.calls.map(([m]) => m).filter((m) => m.type === type).map((m) => m.driver);
+    expect(asked("DUSK_UI_DRC20_GET_BALANCE")).toEqual([driver]);
+    for (const [text, op] of [["Review transfer", "transfer"], ["Review approval", "approve"]]) {
+      state.route = "asset_token";
+      await press(text);
+      const { asset, token } = state.assetTxDraft;
+      expect([asset.op, asset.driver, token.driver]).toEqual([op, driver, driver]);
+    }
+    expect(asked("DUSK_UI_DRC20_ENCODE_INPUT")).toEqual([driver, driver]);
   });
 
   it.each([`0x${"AB".repeat(32)}`, "ab".repeat(32)])("takes %s as a contract, as the token drivers write one", async (typed) => {

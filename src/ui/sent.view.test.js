@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
@@ -710,15 +708,6 @@ describe("a Review's Confirm, the moment the Review is up", () => {
     await app.confirm();
     expect(sends()).toHaveLength(1);
     expect(state.route).toBe("sent");
-  });
-});
-
-describe("the steps", () => {
-  it("come with the watcher's news through app.js, which keeps toasts for other screens", async () => {
-    const app = await readFile(path.resolve(process.cwd(), "src", "ui", "popup", "app.js"), "utf8");
-    expect(app).toContain("const forSent = noteTxStatus(state.sent, { ...msg, hash, status });");
-    expect(app).toMatch(/if \(forSent && state\.route === "sent"\) \{\s*toaster\.announce\(/);
-    expect(app).toContain('if (state.route === "sent") {');
   });
 });
 
