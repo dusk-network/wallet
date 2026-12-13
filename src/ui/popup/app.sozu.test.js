@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, installFakeDom, settle, typeInto, visibleText } from "../testing/fakeDom.js";
+import { accessibleName, installPopupDom, settle, typeInto, visibleText } from "../testing/fakeDom.js";
 import { WALLET_MESSAGE_EVENT } from "../../shared/constants.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
@@ -43,24 +43,6 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await settle();
 };
 
-// The header's network pill and actions, and the app, as popup.html has them.
-function popupPage() {
-  const dom = installFakeDom({ pathname: "/popup.html" });
-  dom.document.body.innerHTML = "";
-  const pill = dom.document.createElement("button");
-  pill.id = "network-pill";
-  pill.className = "network-pill";
-  const label = dom.document.createElement("span");
-  label.className = "network-pill__label";
-  pill.appendChild(label);
-  const actions = dom.document.createElement("div");
-  actions.id = "header-actions";
-  const app = dom.document.createElement("div");
-  app.id = "app";
-  dom.document.body.append(pill, actions, app);
-  return { dom, pill, app };
-}
-
 const menuItem = (dom, menu, text) =>
   dom.document.body
     .querySelectorAll(`${menu} [role=menuitemradio]`)
@@ -78,7 +60,8 @@ const saysSwitched = (app) => {
 // The popup on Testnet at the Review of a 100 DUSK stake, drafted on
 // Staking's Sozu screen, with the wallet answering as `answer` says.
 async function stakeReview(answer) {
-  const { dom, pill, app } = popupPage();
+  const dom = installPopupDom();
+  const { pill, app } = dom;
   vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
   vi.resetModules();
   const { send } = await import("../../wallet/bus.js");
@@ -169,7 +152,8 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
   });
 
   it("shows a stake with Sozu on Staking when it completes, with the screen left open", async () => {
-    const { dom, app } = popupPage();
+    const dom = installPopupDom();
+    const { app } = dom;
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
     vi.resetModules();
     const { send } = await import("../../wallet/bus.js");
@@ -247,7 +231,7 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
   });
 
   it("ends whatever began unlocked the moment the wallet says it locked", async () => {
-    popupPage();
+    installPopupDom();
     let onMessage = null;
     vi.stubGlobal("browser", {
       runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
@@ -266,7 +250,7 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
   });
 
   it("draws again from a fresh overview when the wallet reads the chain ID a custom node didn't give when chosen", async () => {
-    popupPage();
+    installPopupDom();
     let onMessage = null;
     vi.stubGlobal("browser", {
       runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
@@ -293,7 +277,7 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
   });
 
   it("draws again, too, when the desktop app's wallet in this page says it read that chain ID", async () => {
-    const { dom } = popupPage();
+    const dom = installPopupDom();
     vi.resetModules();
     const { send } = await import("../../wallet/bus.js");
     send.mockReset();

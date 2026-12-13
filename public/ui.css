@@ -559,7 +559,8 @@ code {
   gap: 10px;
 }
 
-.btnrow {
+.btnrow,
+.qrscan-actions {
   display: flex;
   gap: 10px;
   justify-content: flex-end;
@@ -820,7 +821,8 @@ textarea.wrap-input.is-address {
   stroke-linejoin: round;
 }
 
-.recipient-badge__text {
+.recipient-badge__text,
+.settings-wallet__head .settings-profile-line {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1368,7 +1370,11 @@ button:disabled {
   margin-top: 3px;
 }
 
-.site-bar-copy {
+.site-bar-copy,
+.net-menu-item-left,
+.choice-main,
+.row-main,
+.home-hero .balance-split-item {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1614,7 +1620,8 @@ body.page--popup .site-bar-action {
   stroke-linejoin: round;
 }
 
-.cmd-search__text {
+.cmd-search__text,
+.cmdbar-item__label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -2748,13 +2755,6 @@ button.net-menu-item--active {
   border-color: transparent;
 }
 
-.net-menu-item-left {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
 .net-menu-item-label {
   font-size: 13px;
   font-weight: 500;
@@ -2784,16 +2784,6 @@ button.net-menu-item--active {
   place-items: center;
   width: 16px;
   height: 16px;
-}
-
-.net-menu-check svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* A wait in words: a small ring turns beside them from the first moment; with
@@ -2931,7 +2921,8 @@ button.receive-copy {
 button.balance-refresh svg,
 button.balance-eye svg,
 button.acct-menu-copy svg,
-button.receive-copy svg {
+button.receive-copy svg,
+.net-menu-check svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -3307,14 +3298,17 @@ body.page--popup .brand-mark {
   font-size: 12px;
 }
 
-.home-waiting__actions {
+.home-waiting__actions,
+.request-paid-ask__actions,
+.stake-col__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
 
-.home-waiting__actions .home-waiting__btn {
+.home-waiting__actions .home-waiting__btn,
+.request-paid-ask__actions > button {
   width: auto;
   min-height: 36px;
   padding: 8px 14px;
@@ -3396,7 +3390,8 @@ body.page--popup .brand-mark {
   font-size: inherit;
 }
 
-.stake-avail {
+.stake-avail,
+.amount-fee-note {
   margin-top: -4px;
   text-align: center;
   font-size: 12.5px;
@@ -3747,13 +3742,6 @@ button.choice.is-picked {
 button.choice.is-picked .choice-dot {
   box-shadow: inset 0 0 0 1.5px var(--text);
   background: radial-gradient(circle, var(--text) 0 3px, transparent 3.5px);
-}
-
-.choice-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .choice-title {
@@ -4120,13 +4108,6 @@ body[data-runtime="tauri"] .qrscan-overlay {
   color: var(--muted-foreground);
 }
 
-.qrscan-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-}
-
 /* The password again, over a Review, on the overlay the QR scan has */
 /* The wallet's own dialogs: the password on big sends, a question before
    something that can't be undone (ConfirmDialog.js). */
@@ -4225,7 +4206,8 @@ body[data-runtime="tauri"] .qrscan-overlay {
   font-weight: 400;
 }
 
-.list-row + .list-row::before {
+.list-row + .list-row::before,
+.tx-row + .tx-row::before {
   content: "";
   position: absolute;
   top: 0;
@@ -4263,13 +4245,6 @@ button.list-row:focus-visible {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.row-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .row-title {
@@ -4321,7 +4296,8 @@ button.list-row:focus-visible {
   font-size: 13.5px;
 }
 
-.kv + .kv::before {
+.kv + .kv::before,
+.settings-site + .settings-site::before {
   content: "";
   position: absolute;
   top: 0;
@@ -4450,7 +4426,12 @@ h1.sent-kind {
   font-size: 12px;
 }
 
-p.sent-note {
+p.sent-note,
+p.activity-export-note,
+p.gas-note,
+p.settings-note,
+p.settings-empty,
+p.asset-action-note {
   margin: 0;
   color: var(--text-muted);
   font-size: 13px;
@@ -4464,7 +4445,8 @@ p.sent-note {
   padding-top: 2px;
 }
 
-.sent-actions .sent-secondary {
+.sent-actions .sent-secondary,
+button.tx-explorer-btn {
   width: 100%;
   min-height: 44px;
   display: inline-flex;
@@ -4602,7 +4584,9 @@ p.sent-note {
    it, and the amount with DUSK on the right; a status word only while it
    isn't final, or when it failed
    ------------------------------------------------------- */
-.box.home-activity {
+.box.home-activity,
+.box.home-assets,
+.box.home-get-started {
   padding: 0;
   border-radius: 0;
   background: transparent;
@@ -4640,15 +4624,6 @@ ul.tx-list {
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
-}
-
-.tx-row + .tx-row::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 62px;
-  right: 0;
-  border-top: 1px solid var(--line);
 }
 
 /* A tint under the pointer only where there is one: a tap on a phone left
@@ -5031,13 +5006,6 @@ input.activity-search {
   width: 100%;
 }
 
-p.activity-export-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
 button.filter-chip {
   height: 32px;
   padding: 0 12px;
@@ -5247,15 +5215,6 @@ details.tx-tech > .group {
   margin: 0 8px 8px;
 }
 
-button.tx-explorer-btn {
-  width: 100%;
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
 p.tx-missing {
   margin: 0;
   color: var(--text-muted);
@@ -5278,13 +5237,6 @@ dusk-gas-editor > * + * {
 
 .gas-fee .kv-value {
   font-variant-numeric: tabular-nums;
-}
-
-p.gas-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.4;
 }
 
 /* What the limit and price come to, exactly, under them: text to copy */
@@ -5314,13 +5266,6 @@ button.text-btn.gas-reset {
    ------------------------------------------------------- */
 .send-amount .amount-field {
   min-height: 68px;
-}
-
-.amount-fee-note {
-  margin-top: -4px;
-  color: var(--text-muted);
-  font-size: 12.5px;
-  text-align: center;
 }
 
 /* A pasted account's verified .dusk name, under the field */
@@ -5417,7 +5362,8 @@ b.addr-chunk {
 }
 
 /* Shield and Unshield: which way it goes, under the switch */
-p.convert-flow {
+p.convert-flow,
+p.auth-note {
   margin: 0;
   color: var(--text-muted);
   font-size: 13px;
@@ -5516,20 +5462,6 @@ details.receive-request > summary {
 
 .request-paid-ask__text {
   margin: 0;
-  font-size: 13px;
-}
-
-.request-paid-ask__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.request-paid-ask__actions > button {
-  width: auto;
-  min-height: 36px;
-  padding: 8px 14px;
   font-size: 13px;
 }
 
@@ -5634,7 +5566,8 @@ p.contacts-empty {
   font-size: 13px;
 }
 
-button.text-btn.contacts-delete {
+button.text-btn.contacts-delete,
+button.text-btn.asset-remove-btn {
   align-self: center;
   margin-top: 6px;
   color: var(--danger);
@@ -5699,14 +5632,6 @@ h3.settings-subtitle {
   color: var(--text);
 }
 
-p.settings-note,
-p.settings-empty {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
 /* About's two links: Terms of use · Privacy policy */
 p.settings-legal {
   display: flex;
@@ -5731,15 +5656,6 @@ p.settings-legal button.text-btn {
   padding: 12px 14px;
 }
 
-.settings-site + .settings-site::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 14px;
-  right: 0;
-  border-top: 1px solid var(--line);
-}
-
 .settings-site__head {
   display: flex;
   align-items: center;
@@ -5754,13 +5670,6 @@ p.settings-legal button.text-btn {
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
-}
-
-.settings-wallet__head .settings-profile-line {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Rename and Remove: one weight, a little apart */
@@ -5883,16 +5792,6 @@ label.settings-switch input[type="checkbox"] {
 /* -------------------------------------------------------
    Tokens and NFTs, on Home and their own pages
    ------------------------------------------------------- */
-.box.home-assets,
-.box.home-get-started {
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .section-actions {
   display: flex;
   align-items: center;
@@ -5937,7 +5836,8 @@ label.settings-switch input[type="checkbox"] {
   padding: 14px;
 }
 
-.get-started-card p {
+.get-started-card p,
+p.auth-lead {
   margin: 0;
   color: var(--text-muted);
   font-size: 13.5px;
@@ -5959,25 +5859,11 @@ label.settings-switch input[type="checkbox"] {
   margin-top: 10px;
 }
 
-p.asset-action-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
 .asset-allowance {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-}
-
-button.text-btn.asset-remove-btn {
-  align-self: center;
-  margin-top: 6px;
-  color: var(--danger);
-  text-decoration-color: color-mix(in oklab, var(--danger) 45%, transparent);
 }
 
 .kv-bad {
@@ -6004,20 +5890,6 @@ h1.auth-title {
   font-weight: 500;
   line-height: 1.3;
   letter-spacing: 0;
-}
-
-p.auth-lead {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13.5px;
-  line-height: 1.45;
-}
-
-p.auth-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  text-align: center;
 }
 
 /* A payment link that opened the app before there's a wallet: it waits */
@@ -6764,13 +6636,6 @@ p.send-memo-hint {
   min-width: 0;
 }
 
-.stake-col__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
 button.stake-col__btn {
   width: auto;
   min-height: 36px;
@@ -6970,14 +6835,6 @@ button.cmdbar-close kbd {
   color: var(--text-muted);
 }
 
-.cmdbar-item__label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .cmdbar-item__hint {
   max-width: 45%;
   overflow: hidden;
@@ -7132,13 +6989,6 @@ button.settings-copy-address {
   gap: 8px;
   margin-left: 0;
   clip-path: none;
-}
-
-.home-hero .balance-split-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
 }
 
 .home-hero .balance-split-item::before {

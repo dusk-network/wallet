@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, fakeEvent, installFakeDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
+import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 // Deposits' arrivals, read as the popup draws: held for wallet B, to stop a
@@ -96,19 +96,14 @@ const pageSession = (kept = new Map()) => {
 };
 
 async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session, nav } = {}) {
-  const dom = installFakeDom({ pathname: "/popup.html" });
+  const dom = installPopupDom({ pill: false });
+  const { app } = dom;
   if (history) dom.window.history = history(dom.window);
   // The app on an Android phone: Tauri's bridge to the wrapper.
   if (tauri) {
     dom.window.__TAURI_INTERNALS__ = tauri;
     vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36" });
   }
-  dom.document.body.innerHTML = "";
-  const header = dom.document.createElement("div");
-  header.id = "header-actions";
-  const app = dom.document.createElement("div");
-  app.id = "app";
-  dom.document.body.append(header, app);
   // `nav`: the full page's tabs and brand (full.html), each going to its page.
   if (nav) {
     const tabs = dom.document.createElement("nav");

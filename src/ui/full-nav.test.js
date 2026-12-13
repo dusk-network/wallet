@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { installFakeDom, settle } from "./testing/fakeDom.js";
+import { installPopupDom, settle } from "./testing/fakeDom.js";
 
 vi.mock("../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../shared/duskNames.js", async (importOriginal) => ({
@@ -39,9 +39,7 @@ const flush = async () => {
 // The popup on Home, unlocked with two profiles. The wallet's own state is `wallet`: what its overview says, and what
 // it answers a page that still shows it unlocked. `hears` gives the page a message of the background's.
 async function popupUnlocked() {
-  const dom = installFakeDom({ pathname: "/popup.html" });
-  dom.document.body.innerHTML = "";
-  for (const id of ["header-actions", "app"]) dom.document.body.append(Object.assign(dom.document.createElement("div"), { id }));
+  const dom = installPopupDom({ pill: false });
   let hears = null;
   vi.stubGlobal("browser", { runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (hears = fn) } } });
   vi.resetModules();

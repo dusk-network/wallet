@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { installFakeDom, settle, visibleText } from "../testing/fakeDom.js";
+import { installPopupDom, settle, visibleText } from "../testing/fakeDom.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -18,13 +18,7 @@ afterEach(() => {
 
 // The popup, its wallet answering through the bus: contacts only while unlocked.
 async function boot(overview) {
-  const dom = installFakeDom({ pathname: "/popup.html" });
-  dom.document.body.innerHTML = "";
-  for (const id of ["header-actions", "app"]) {
-    const el = dom.document.createElement("div");
-    el.id = id;
-    dom.document.body.append(el);
-  }
+  const dom = installPopupDom({ pill: false });
   vi.resetModules();
   const { send } = await import("../../wallet/bus.js");
   const ov = { ...overview };

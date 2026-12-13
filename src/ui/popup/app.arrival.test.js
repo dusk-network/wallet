@@ -4,7 +4,7 @@ import { evmAddressOf } from "@dusk-network/networks/duskevm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";
-import { installFakeDom, settle, visibleText } from "../testing/fakeDom.js";
+import { installPopupDom, settle, visibleText } from "../testing/fakeDom.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -103,14 +103,7 @@ afterEach(() => {
 // ago (or nothing yet), and the archive, where ACCOUNT sent nothing else to
 // the bridge. Nothing else answers. `duskEvm` lists the RPC's methods asked.
 async function popup(ov, route = "activity", { arrived = true } = {}) {
-  const dom = installFakeDom({ pathname: "/popup.html" });
-  dom.document.body.innerHTML = "";
-  for (const [tag, id, className] of [["button", "network-pill", "network-pill"], ["div", "header-actions", ""], ["div", "app", ""]]) {
-    const el = dom.document.createElement(tag);
-    el.id = id;
-    if (className) el.className = className;
-    dom.document.body.appendChild(el);
-  }
+  const dom = installPopupDom();
   vi.stubGlobal("localStorage", memoryStorage());
   const head = 3_952_000n;
   const chain = fakeChain({
