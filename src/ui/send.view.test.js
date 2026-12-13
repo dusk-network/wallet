@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,24 +48,6 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   lookupDuskName: vi.fn(),
   lookupPrimaryName: vi.fn(async () => null),
 }));
-
-describe("send view", () => {
-  it("passes explicit privacy for wallet-initiated transfers", async () => {
-    const source = await readFile(
-      path.resolve(process.cwd(), "src", "ui", "popup", "views", "send.js"),
-      "utf8"
-    );
-
-    const draftBlock = source.match(/state\.draft = \{([\s\S]*?)state\.route = "confirm"/);
-    expect(draftBlock?.[1]).toContain("privacy,");
-
-    // Review sends one of the two, the one its recipient has.
-    const review = source.slice(source.indexOf("export function sendConfirmView"));
-    expect(review).toContain('const privacy = recType === "address" ? "shielded" : "public";');
-    const sendBlock = review.match(/type: "DUSK_UI_SEND_TX"([\s\S]*?)memo: d\.memo/);
-    expect(sendBlock?.[1]).toContain("privacy,");
-  });
-});
 
 // Public accounts and shielded addresses of the right shapes, told apart by their last byte.
 const ACCOUNT =
@@ -260,6 +240,31 @@ function mount(state, ov = overview(), send = async () => ({})) {
     toAddress: () => visibleText($(".review-to__address")),
   };
 }
+
+describe("a send's privacy, said to the wallet", () => {
+  it.each([
+    ["an account", ALICE.account, "public", "shielded"],
+    ["a shielded address", ALICE.address, "shielded", "public"],
+  ])("is the one %s has, from the form to what Confirm sends, whatever a draft says", async (_, to, privacy, other) => {
+    const state = newState();
+    const form = mount(state);
+    typeInto(form.to, to);
+    typeInto(form.amount, "1");
+    form.review.click();
+    await settle();
+    expect([state.route, state.draft.privacy]).toEqual(["confirm", privacy]);
+
+    for (const drafted of [privacy, other, undefined]) {
+      state.route = "confirm";
+      state.draft = { to, amountDusk: "1", amountLux: "1000000000", memo: "", privacy: drafted };
+      const { actions } = mount(state);
+      confirmButton().click();
+      await settle();
+      const sent = actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+      expect(sent.map(({ params }) => [params.to, params.privacy])).toEqual([[to, privacy]]);
+    }
+  });
+});
 
 describe("send to a .dusk name with both addresses", () => {
   it("shows option cards under the name, on the public account by default", () => {
