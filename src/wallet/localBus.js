@@ -44,30 +44,18 @@ import { cancelWaitingSend, checkedOnNode, dropLocalWaitingQueue, dropUnsent, fo
 import { withKeptBalances } from "../shared/keptBalances.js";
 import { stakedOf } from "../shared/staked.js";
 import { TX_KIND } from "../shared/constants.js";
+import { callEngine, engineStatus as readEngineStatus, unlockedNow } from "../engine/methods.js";
 import {
   abortShieldedSync,
   configure,
   getAccounts,
   getAddresses,
   getCachedGasPrice,
-  getSelectedAccountIndex,
   getPublicBalance,
-  encodeDrc20Input,
-  decodeDrc20Input,
-  encodeDrc721Input,
-  decodeDrc721Input,
-  getDrc20Metadata,
-  getDrc20Balance,
-  getDrc721Metadata,
-  getDrc721OwnerOf,
-  getDrc721TokenUri,
   getShieldedBalance,
-  getShieldedHistory,
   getShieldedStatus,
   isUnlocked,
   lock,
-  openContactsRecords,
-  sealContactsRecord,
   sendTransaction,
   cancelSend,
   resendSend,
@@ -81,22 +69,14 @@ import {
   setPendingNullifierFence,
   setPrePropagateFence,
   setShieldedWriteFence,
-  selectAccountIndex,
   setShieldedCheckpointNow,
   startShieldedSync,
   unlockWallets,
-  switchWallet,
-  addWallet,
   removeWallet,
-  walletAccountsOf,
-  getWallets,
-  getWalletKey,
   walletIdOf,
   waitTxExecuted,
   waitTxRemoved,
-  getMinimumStake,
   getStakeInfo,
-  getStakeOwnerStatus,
   getSozuStatus,
 } from "../shared/walletEngine.js";
 import { createWebSessionController } from "../web/session.js";
@@ -672,57 +652,12 @@ async function networkStatusFor(settings, { failing, read }) {
   return status;
 }
 
-function engineStatus() {
-  const unlocked = isUnlocked() && (!IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner()));
-  return {
-    isUnlocked: unlocked,
-    accounts: unlocked ? getAccounts() : [],
-    addresses: unlocked ? getAddresses() : [],
-    selectedAccountIndex: unlocked ? getSelectedAccountIndex() : 0,
-    walletKey: unlocked ? getWalletKey() : "",
-    wallets: unlocked ? getWallets() : [],
-  };
+const engineStatus = () => readEngineStatus(!IS_WEB_BUILD || Boolean(webSession?.isCurrentOwner()));
+
+function localEngineCall(method, params) {
+  if (IS_WEB_BUILD && (method === "engine_contactsOpen" || method === "engine_contactsSeal")) assertWebOwner();
+  return callEngine("local", method, params);
 }
-
-// The engine's answer to an unlock or a switch, as the extension's engine gives it.
-const unlockedNow = () => ({ accounts: getAccounts(), walletKey: getWalletKey(), wallets: getWallets() });
-
-const localEngineMethods = {
-  dusk_getMinimumStake: getMinimumStake,
-  dusk_getStakeInfo: getStakeInfo,
-  dusk_getStakeOwnerStatus: getStakeOwnerStatus,
-  dusk_getSozuStatus: getSozuStatus,
-  dusk_getCachedGasPrice: getCachedGasPrice,
-  dusk_getDrc20Metadata: getDrc20Metadata,
-  dusk_getDrc20Balance: getDrc20Balance,
-  dusk_encodeDrc20Input: encodeDrc20Input,
-  dusk_decodeDrc20Input: decodeDrc20Input,
-  dusk_getDrc721Metadata: getDrc721Metadata,
-  dusk_getDrc721OwnerOf: getDrc721OwnerOf,
-  dusk_getDrc721TokenUri: getDrc721TokenUri,
-  dusk_decodeDrc721Input: decodeDrc721Input,
-  dusk_setShieldedCheckpointNow: setShieldedCheckpointNow,
-  dusk_getShieldedHistory: getShieldedHistory,
-  engine_selectAccount: selectAccountIndex,
-  engine_walletId: ({ mnemonic }) => walletIdOf(mnemonic),
-  engine_switchWallet: async (params) => {
-    await switchWallet(params);
-    return unlockedNow();
-  },
-  engine_addWallet: addWallet,
-  engine_removeWallet: removeWallet,
-  engine_walletAccounts: walletAccountsOf,
-  engine_contactsOpen: ({ records }) => {
-    if (IS_WEB_BUILD) assertWebOwner();
-    return openContactsRecords(records);
-  },
-  engine_contactsSeal: ({ text }) => {
-    if (IS_WEB_BUILD) assertWebOwner();
-    return sealContactsRecord(text);
-  },
-};
-
-const localEngineCall = (method, params) => localEngineMethods[method](params ?? {});
 
 // The wallet sites are connected to now: the one unlocked, or, while locked,
 // the one the next unlock opens (background/siteWallet.js).

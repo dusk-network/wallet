@@ -8,6 +8,12 @@ import phoenix from "./fixtures/phoenix-testnet.json";
 import { aggregateReply, envelopeCalls } from "./fixtures/multicallCodec.js";
 import { networks } from "@dusk-network/networks";
 
+function noteCount(value) {
+  const bytes = new ArrayBuffer(8);
+  new DataView(bytes).setBigUint64(0, value, true);
+  return new Response(bytes);
+}
+
 // ---------------------------------------------------------------------------
 // Mocks
 // ---------------------------------------------------------------------------
@@ -216,8 +222,11 @@ vi.mock("@dusk/w3sper", () => {
       return this;
     }
 
-    async build() {
-      return { buffer: buildSignedMoonlightBuffer() };
+    async build(network) {
+      if (!network) return { buffer: buildSignedMoonlightBuffer() };
+      globalThis.__W3SPER_LAST_EXEC_TX__ = this;
+      const result = await globalThis.__W3SPER_EXECUTE_IMPL__?.(this) ?? { hash: "0xmockhash", nonce: 42 };
+      return { buffer: buildSignedMoonlightBuffer(), ...result };
     }
   }
 
@@ -269,11 +278,13 @@ vi.mock("@dusk/w3sper", () => {
     constructor(url) {
       this.url = url;
       this.blockHeight = 100n;
-      this.contracts = { transferContract: { call: { num_notes: async () => 0n } } };
+      this.contracts = { transferContract: { call: { num_notes: async () => noteCount(0n) } } };
       this.query = async (query) => ({ block: { header: { hash: `block-${query.match(/height: (\d+)/)[1]}` } } });
 
       // Wallet code expects a tx watcher surface for waitTxExecuted.
       this.transactions = {
+        preverify: async () => {},
+        propagate: async () => {},
         withId: (hash) => ({
           once: { executed: async () => ({ hash, success: true }) },
         }),
@@ -300,13 +311,6 @@ vi.mock("@dusk/w3sper", () => {
       throw new Error("prove() not implemented in mock");
     }
 
-    async execute(tx) {
-      globalThis.__W3SPER_LAST_EXEC_TX__ = tx;
-      if (typeof globalThis.__W3SPER_EXECUTE_IMPL__ === "function") {
-        return await globalThis.__W3SPER_EXECUTE_IMPL__(tx);
-      }
-      return { hash: "0xmockhash", nonce: 42 };
-    }
   }
 
   class Bookmark {
@@ -500,7 +504,7 @@ describe("walletEngine", () => {
       anchorBlock: "100", anchorHash: "block-100",
     });
     const network = await engine.ensureNetwork();
-    network.contracts = { transferContract: { call: { num_notes: async () => tip } } };
+    network.contracts = { transferContract: { call: { num_notes: async () => noteCount(tip) } } };
     return store;
   }
 
@@ -766,7 +770,7 @@ describe("walletEngine", () => {
       else if (change === "network") engine.configure({ nodeUrl: "https://testnet.nodes.dusk.network" });
       else {
         const network = await engine.ensureNetwork();
-        network.contracts = { transferContract: { call: { num_notes: async () => 0n } } };
+        network.contracts = { transferContract: { call: { num_notes: async () => noteCount(0n) } } };
         await engine.startShieldedSync();
       }
       const status = engine.getShieldedStatus();
@@ -2230,7 +2234,7 @@ describe("walletEngine", () => {
       const network = await engine.ensureNetwork();
       network.blockHeight = 4_000_000n;
       const leavesFromPos = vi.fn(async () => new Response(Uint8Array.from(FIRST.flatMap((l) => [...l]))));
-      network.contracts = { transferContract: { call: { num_notes: async () => 6n, leaves_from_pos: leavesFromPos } } };
+      network.contracts = { transferContract: { call: { num_notes: async () => noteCount(6n), leaves_from_pos: leavesFromPos } } };
       const { AddressSyncer } = await import("@dusk/w3sper");
       const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementation(async function () {
         const res = await this.network.contracts.transferContract.call.leaves_from_pos(new Uint8Array(8), {});
@@ -2272,7 +2276,7 @@ describe("walletEngine", () => {
       }
       const grown = [...made, ...leaves(phoenix.leaves492)];
       const network = await engine.ensureNetwork();
-      network.contracts.transferContract.call.num_notes = async () => 496n;
+      network.contracts.transferContract.call.num_notes = async () => noteCount(496n);
       leavesFromPos.mockImplementation(async () => new Response(Uint8Array.from(grown.flatMap((l) => [...l]))));
     }
     const position = (bytes) => new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(0, true);

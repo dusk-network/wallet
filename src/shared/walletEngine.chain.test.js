@@ -1693,7 +1693,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     }
   });
 
-  it("runs _onBeforePropagate through real network.execute + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
+  it("runs _onBeforePropagate through real submission + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
     await addNode(HOSTILE, 2);
     await engine.unlockWithMnemonic(MNEMONIC);
     const txStore = await import("./txStore.js");

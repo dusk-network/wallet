@@ -587,18 +587,6 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (message?.type === "DUSK_ENGINE_PROGRESS") {
-    try {
-      if (globalThis.__DUSK_ENGINE_DEBUG__ === true) {
-        console.log("[engine]", message.payload);
-      }
-    } catch {
-      // ignore
-    }
-    sendResponse({ ok: true });
-    return false;
-  }
-
   if (message?.type === "DUSK_ENGINE_PING") {
     return false;
   }
