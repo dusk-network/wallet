@@ -379,7 +379,6 @@ export function receiveView(ov, { state, actions } = {}) {
   // What the request asks, as its link says it.
   let curLux = null;
   let curMemo = "";
-  let qrMenuOpen = false;
 
   const qrMenu = h("div", { class: "qr-context-menu", style: "display:none" });
 
@@ -407,7 +406,6 @@ export function receiveView(ov, { state, actions } = {}) {
   };
 
   const hideQrMenu = () => {
-    qrMenuOpen = false;
     qrMenu.style.display = "none";
     document.removeEventListener("click", closeQrMenuFromDocument);
     document.removeEventListener("keydown", closeQrMenuFromKeyboard);
@@ -425,7 +423,6 @@ export function receiveView(ov, { state, actions } = {}) {
   const showQrMenu = (event) => {
     if (!curQrValue) return;
     event.preventDefault();
-    qrMenuOpen = true;
     qrMenu.style.display = "block";
     qrMenu.style.left = `${Math.max(8, event.clientX)}px`;
     qrMenu.style.top = `${Math.max(8, event.clientY)}px`;

@@ -6,7 +6,7 @@ import { walletLabel } from "../../shared/wallets.js";
 import { iconSvg } from "./ActionIcon.js";
 import { copyButton } from "./CopyButton.js";
 import { shortAddressEl } from "./ShortAddress.js";
-import { menuKeys } from "./MenuKeys.js";
+import { createHeaderMenu } from "./HeaderMenu.js";
 
 // The window's safe area as CSS reads it: where a phone's cutout or its
 // navigation bar sits, at a side when the phone's turned. The app on a phone
@@ -51,22 +51,9 @@ export function createAccountMenuController({
   onOpenOptions,
   onCopy,
 } = {}) {
-  let menuEl = null;
-  let cleanup = null;
-  let anchor = null;
-
-  function close() {
-    if (menuEl) {
-      menuEl.remove();
-      menuEl = null;
-    }
-    if (cleanup) {
-      cleanup();
-      cleanup = null;
-    }
-    anchor?.setAttribute("aria-expanded", "false");
-    anchor = null;
-  }
+  // Inside the window's safe area: a phone's cutout or navigation bar.
+  const menu = createHeaderMenu({ insets: safeArea });
+  const { close } = menu;
 
   function open(anchorEl, ov) {
     close();
@@ -115,9 +102,8 @@ export function createAccountMenuController({
           "aria-checked": String(active),
           onclick: async () => {
             try {
-              const from = anchor;
               close();
-              from?.focus();
+              anchorEl.focus();
               await select();
             } catch (e) {
               alert(e?.message ?? String(e));
@@ -214,7 +200,7 @@ export function createAccountMenuController({
           ]);
 
     // No title over it: it hangs from the profile's chip. Named for screen readers.
-    const menu = h("div", { class: "net-menu acct-menu" }, [
+    const el = h("div", { class: "net-menu acct-menu" }, [
       h("div", { class: "net-menu-items", role: "menu", "aria-label": "Profile" }, [
         ...items,
         addWalletBtn || manageAccountsBtn ? h("div", { class: "divider", role: "separator" }) : null,
@@ -222,52 +208,8 @@ export function createAccountMenuController({
         manageAccountsBtn,
       ].filter(Boolean)),
     ]);
-
-    document.body.appendChild(menu);
-    menuEl = menu;
-
-    // Position near the anchor while keeping the menu inside the viewport,
-    // and inside its safe area: a phone's cutout or navigation bar.
-    const r = anchorEl.getBoundingClientRect();
-    const safe = safeArea();
-    // As tall as the window leaves it inside that area, scrolling past it.
-    menu.style.maxHeight = `calc(100vh - ${16 + safe.top + safe.bottom}px)`;
-    const menuWidth = Math.max(260, menu.offsetWidth || 0);
-    const menuHeight = menu.offsetHeight || 0;
-    const left = Math.max(8 + safe.left, Math.min(r.left, window.innerWidth - safe.right - menuWidth - 8));
-    const below = r.bottom + 8;
-    const above = r.top - menuHeight - 8;
-    const top = below + menuHeight <= window.innerHeight - safe.bottom - 8
-      ? below
-      : Math.max(8 + safe.top, above);
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-
-    const onDown = (e) => {
-      const t = e.target;
-      if (!menuEl) return;
-      if (menuEl.contains(t)) return;
-      if (anchorEl.contains(t)) return;
-      close();
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") close();
-    };
-
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", close);
-
-    cleanup = () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", close);
-    };
-
-    anchor = anchorEl;
-    anchor.setAttribute("aria-expanded", "true");
-    menuKeys(menu.querySelector("[role=menu]"), { anchor: anchorEl, close });
+    menu.show(anchorEl, el);
   }
 
-  return { open, close, get isOpen() { return Boolean(menuEl); } };
+  return { open, close, get isOpen() { return menu.isOpen; } };
 }

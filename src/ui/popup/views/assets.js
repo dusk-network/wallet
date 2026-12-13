@@ -1,22 +1,20 @@
 import { amountForInput, formatDusk, UI_DISPLAY_DECIMALS, groupThousands, normalizeDuskInput, safeBigInt, unclearAmountText } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { SOZU_ST_DUSK_DRIVER } from "../../../shared/sozuAdapter.js";
-import { payGuard, reviewGas } from "../../components/NetworkGas.js";
 import { h } from "../../lib/dom.js";
+import { MAX_U64, accountEnumToString, formatTokenUnits } from "../../lib/tokens.js";
 import { waiting } from "../../components/Waiting.js";
-import { guarded } from "../../lib/clickGuard.js";
 import { contractIdText, shortAddress } from "../../lib/strings.js";
+import { kv } from "../../components/KvRow.js";
 import { subnav } from "../../components/Subnav.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { copyContractButton } from "../../components/ContractValue.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
-import { fieldLabel, integerInput, reviewActions, submitOnGasEnter, textInput } from "../../components/FormControls.js";
-import "../../components/GasEditor.js";
-import { sendFromReview } from "./sent.js";
+import { fieldLabel, formError, integerInput, textInput } from "../../components/FormControls.js";
+import { txReview } from "../txReview.js";
 
-const MAX_U64 = 18446744073709551615n;
 
 function normalizeContractIdInput(s) {
   const raw = String(s ?? "").trim();
@@ -55,40 +53,8 @@ function parseDrcAccount(s, { name = "account" } = {}) {
   return { External: raw };
 }
 
-function accountEnumToString(a) {
-  if (!a) return "";
-  if (typeof a === "string") return a;
-  if (typeof a === "object") {
-    if (typeof a.External === "string") return a.External;
-    if (typeof a.Contract === "string") return a.Contract;
-  }
-  try {
-    return JSON.stringify(a);
-  } catch {
-    return String(a);
-  }
-}
-
-function formatTokenUnits(units, decimals, { maxFrac = 6 } = {}) {
-  const u = safeBigInt(units, 0n);
-  let d = Number(decimals ?? 0);
-  if (!Number.isFinite(d) || d < 0) d = 0;
-  d = Math.min(64, Math.floor(d));
-
-  const s = u.toString();
-  if (d === 0) return s;
-
-  const pad = s.length <= d ? "0".repeat(d - s.length + 1) + s : s;
-  const intPart = pad.slice(0, -d) || "0";
-  let frac = pad.slice(-d);
-
-  frac = frac.replace(/0+$/, "");
-  if (typeof maxFrac === "number" && maxFrac >= 0 && frac.length > maxFrac) {
-    frac = frac.slice(0, maxFrac).replace(/0+$/, "");
-  }
-
-  return groupThousands(frac ? `${intPart}.${frac}` : intPart);
-}
+// A token's units for a person, as the rest of the wallet writes an amount.
+const tokenAmount = (units, decimals, opts) => (decimals > 0 ? groupThousands(formatTokenUnits(units, decimals, opts)) : formatTokenUnits(units, decimals, opts));
 
 function parseTokenAmountHuman(raw, decimals) {
   const s = normalizeDuskInput(raw);
@@ -262,25 +228,6 @@ function ensureTokenBalancesLoaded(ov, { state, actions } = {}) {
   return st;
 }
 
-// An action's error, said under it rather than in a toast that goes.
-function inlineError() {
-  const el = h("div", { class: "field-error", role: "alert", hidden: true });
-  return {
-    el,
-    show(text) {
-      el.textContent = text || "";
-      el.hidden = !text;
-    },
-  };
-}
-
-// A key-value row, as Review and the details use them.
-const kv = (label, value, className = "") =>
-  h("div", { class: ["kv", className].filter(Boolean).join(" ") }, [
-    h("span", { class: "kv-label", text: label }),
-    h("span", { class: "kv-value" }, [].concat(value)),
-  ]);
-
 // A contract ID, short and without 0x, with Copy beside it.
 function contractValue(cid, actions) {
   const id = contractIdText(cid);
@@ -319,7 +266,7 @@ export function assetsSectionsView(ov, { state, actions } = {}) {
     const name = String(t?.name ?? "").trim() || "DRC20 token";
     const dec = Number(t?.decimals ?? 0) || 0;
     const balUnits = st?.balances?.[cid];
-    const bal = balUnits != null ? formatTokenUnits(balUnits, dec, { maxFrac: UI_DISPLAY_DECIMALS }) : "—";
+    const bal = balUnits != null ? tokenAmount(balUnits, dec, { maxFrac: UI_DISPLAY_DECIMALS }) : "—";
 
     return h(
       "button",
@@ -466,7 +413,7 @@ export function assetAddTokenView(ov, { state, actions } = {}) {
       }
     },
   });
-  const addError = inlineError();
+  const addError = formError();
   const metaBox = st.meta
     ? h("div", { class: "group" }, [
         kv("Name", String(st.meta?.name ?? "—")),
@@ -595,7 +542,7 @@ export function assetAddNftView(ov, { state, actions } = {}) {
       }
     },
   });
-  const importError = inlineError();
+  const importError = formError();
   const infoBox = st.info
     ? (() => {
         const me = String(ov?.accounts?.[Number(ov?.selectedAccountIndex ?? 0) || 0] ?? "").trim();
@@ -677,7 +624,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
   const dec = Number(token?.decimals ?? 0) || 0;
 
   const balUnits = st?.balances?.[cid];
-  const balHuman = balUnits != null ? formatTokenUnits(balUnits, dec, { maxFrac: UI_DISPLAY_DECIMALS }) : "—";
+  const balHuman = balUnits != null ? tokenAmount(balUnits, dec, { maxFrac: UI_DISPLAY_DECIMALS }) : "—";
   const hidden = balancesHidden(ov);
 
   const form = (state.assetTokenForm ??= { to: "", amount: "", spender: "", approveAmount: "" });
@@ -701,7 +648,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
       if (safeBigInt(valueUnits, 0n) <= 0n) throw new Error("Enter an amount greater than 0.");
       // More than it holds, by how much, once its balance is read.
       if (balUnits != null && safeBigInt(valueUnits, 0n) > safeBigInt(balUnits, 0n)) {
-        const short = formatTokenUnits(safeBigInt(valueUnits, 0n) - safeBigInt(balUnits, 0n), dec, { maxFrac: dec });
+        const short = tokenAmount(safeBigInt(valueUnits, 0n) - safeBigInt(balUnits, 0n), dec, { maxFrac: dec });
         throw new Error(`That's ${short} ${sym} more than you have.`);
       }
 
@@ -743,7 +690,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
       transferError.show(e?.message ?? String(e));
     }
   };
-  const transferError = inlineError();
+  const transferError = formError();
 
   const reviewApprove = async ({ max = false } = {}) => {
     try {
@@ -790,7 +737,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
       approveError.show(e?.message ?? String(e));
     }
   };
-  const approveError = inlineError();
+  const approveError = formError();
 
   // The token: its letter, its name, then its balance, large.
   const tokenHero = h("div", { class: "tx-hero asset-token-hero" }, [
@@ -855,7 +802,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
   function sayAvailable(focused = globalThis.document?.activeElement) {
     const typed = form.token === cid && [form.to, form.amount].some((value) => String(value ?? "").trim());
     const filling = typed || Boolean(focused && sendSection.contains(focused));
-    const said = filling && balUnits != null ? `Available ${formatTokenUnits(balUnits, dec, { maxFrac: dec })} ${sym}` : "";
+    const said = filling && balUnits != null ? `Available ${tokenAmount(balUnits, dec, { maxFrac: dec })} ${sym}` : "";
     if (available.textContent !== said) available.textContent = said;
     available.hidden = !said;
   }
@@ -931,30 +878,15 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
   const dec = Number(token?.decimals ?? 0) || 0;
   const op = String(d?.op ?? "");
 
-  const onBack = () => {
-    state.route = "asset_token";
-    actions?.render?.().catch(() => {});
-  };
-
   const params = d.params ?? null;
   if (!params) {
     state.route = "asset_token";
     return [];
   }
 
-  // The network's gas price by default; Custom fee for gas of your own.
-  const { defaultGas, editor: gasEditor, error: confirmError, readGas } = reviewGas({
-    kind: TX_KIND.CONTRACT_CALL,
-    amountLux: "0",
-    ov,
-    actions,
-    gas: d?.gas,
-    fallbackPrice: "1",
-  });
-
   const valueUnits = String(d?.asset?.valueUnits ?? d?.asset?.value ?? "0");
   // As it will be sent: every decimal it has.
-  const valueHuman = formatTokenUnits(valueUnits, dec, { maxFrac: dec });
+  const valueHuman = tokenAmount(valueUnits, dec, { maxFrac: dec });
 
   const warn =
     op === "approve" && d?.asset?.isMax
@@ -965,35 +897,23 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
         })
       : null;
 
-  // Back returns to the token, so Review has no Cancel. Its button says what
-  // it does and how much: "Send 5 EURd", "Approve 5 EURd", "Approve all EURd".
-  const valueShown = groupThousands(formatTokenUnits(String(d?.asset?.valueUnits ?? d?.asset?.value ?? "0"), dec, { maxFrac: dec }));
+  // Its button says what it does and how much: "Send 5 EURd", "Approve 5 EURd", "Approve all EURd".
+  const valueShown = groupThousands(formatTokenUnits(valueUnits, dec, { maxFrac: dec }));
   const confirmText = op === "transfer" ? `Send ${valueShown} ${sym}` : op === "approve" ? (d?.asset?.isMax ? `Approve all ${sym}` : `Approve ${valueShown} ${sym}`) : "Approve";
-  const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
-
-  // The public balance pays its fee.
-  const pay = payGuard({
-    editor: gasEditor,
-    availableLux: ov?.balance?.value != null ? safeBigInt(ov.balance.value, 0n) : null,
-    button: confirmBtn,
-  });
-
-  // It ignores a click for a moment once Review is up (clickGuard.js).
-  confirmBtn.addEventListener("click", guarded(async () => {
-    if (!pay.covered()) return;
-    const gas = readGas();
-    if (gas === false) return;
-    confirmBtn.disabled = true;
-    d.gas = gas;
-
-    const capGas = gas ?? defaultGas;
-    const counterparty = String(op === "approve" ? d?.asset?.spender ?? "" : d?.asset?.to ?? "");
-    await sendFromReview({
-      state,
-      actions,
+  const counterparty = String(op === "approve" ? d?.asset?.spender ?? "" : d?.asset?.to ?? "");
+  const { nav, gasEditor, end } = txReview({
+    state,
+    actions,
+    ov,
+    draft: d,
+    formRoute: "asset_token",
+    confirmText,
+    gas: { kind: TX_KIND.CONTRACT_CALL, amountLux: "0", fallbackPrice: "1" },
+    // The public balance pays its fee.
+    pays: { availableLux: ov?.balance?.value != null ? safeBigInt(ov.balance.value, 0n) : null },
+    send: (gas) => ({
       message: {
-        type: "DUSK_UI_SEND_TX",
-        params: { ...params, gas: gas || undefined },
+        params: { ...params, gas },
         asset: d?.asset && typeof d.asset === "object" ? d.asset : undefined,
       },
       summary: {
@@ -1003,7 +923,6 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
         unit: sym,
         to: counterparty ? { name: "", address: counterparty, short: shortAddress(counterparty) } : null,
         from: "from your public balance",
-        feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString(),
       },
       backRoute: "asset_token_confirm",
       doneRoute: "asset_token",
@@ -1016,14 +935,11 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
         // Done with, unless a newer draft took its place meanwhile.
         if (state.assetTxDraft === d) state.assetTxDraft = null;
       },
-    });
-    pay.draw();
-  }));
-  submitOnGasEnter(gasEditor, confirmBtn, { ready: () => pay.covered() });
+    }),
+  });
 
-  const counterpartyAddr = String(op === "approve" ? d?.asset?.spender ?? "" : d?.asset?.to ?? "");
   return [
-    subnav({ title: "Review", onBack }),
+    nav,
     h("div", { class: "row asset-review" }, [
       h("div", { class: "review-head" }, [
         h("div", { class: "review-kind", text: op === "approve" ? `Approve ${sym}` : op === "transfer" ? `Send ${sym}` : "Contract call" }),
@@ -1035,15 +951,15 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
       h("div", { class: "group" }, [
         // With more than one wallet, which one it goes from, and its profile.
         actions?.review?.walletName ? kv("From", withReviewWallet(profileNameEl(ov), actions.review)) : null,
-        counterpartyAddr
-          ? kv(op === "approve" ? "Spender" : "To", h("span", { class: "mono review-to__address", text: counterpartyAddr }), "kv--wrap")
+        counterparty
+          ? kv(op === "approve" ? "Spender" : "To", h("span", { class: "mono review-to__address", text: counterparty }), "kv--wrap")
           : null,
         kv("Token", contractValue(String(params?.contractId ?? ""), actions)),
         kv("Atomic units", h("span", { class: "mono", text: valueUnits })),
       ].filter(Boolean)),
       warn,
       gasEditor,
-      reviewActions(confirmBtn, confirmError, pay.el),
+      end(),
     ].filter(Boolean)),
   ];
 }

@@ -1,7 +1,8 @@
 import { formatDuskExact } from "../../shared/amount.js";
-import { fingerprintPassword, fingerprintStatus, showKeyboard, turnFingerprintOff } from "../../platform/fingerprint.js";
+import { fingerprintStatus, turnFingerprintOff } from "../../platform/fingerprint.js";
 import { h } from "../lib/dom.js";
 import { fieldError, fieldLabel, passwordInput } from "./FormControls.js";
+import { fingerprintButton } from "./PasswordAction.js";
 
 /** Why the password is asked, for a send above the amount chosen, or one that can't be counted. */
 export function sendPasswordWhy({ limit, always }) {
@@ -84,16 +85,7 @@ export function askSendPassword({ limit, always = false, check }) {
         confirmBtn.textContent = "Confirm";
       }
     };
-    const fingerBtn = h("button", { class: "btn-outline btn-full", type: "button", text: "Use fingerprint", hidden: true, onclick: () => byFingerprint() });
-    const byFingerprint = async () => {
-      if (busy || closed) return;
-      const answer = await fingerprintPassword({ title: "Confirm this send" });
-      if (closed) return;
-      if (answer.ok && answer.secret) return submit(answer.secret);
-      if (answer.reason === "invalidated" || answer.reason === "off") fingerBtn.hidden = true;
-      input.focus();
-      showKeyboard().catch(() => {});
-    };
+    const { el: fingerBtn, ask: byFingerprint } = fingerprintButton({ input, title: "Confirm this send", busy: () => busy || closed, use: submit });
     const title = h("h2", { class: "send-password__title", id: "send-password-title", text: "Enter your password" });
     const modal = h("div", { class: "send-password", role: "dialog", "aria-modal": "true", "aria-labelledby": "send-password-title" }, [
       title,

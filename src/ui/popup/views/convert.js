@@ -3,24 +3,22 @@ import {
   formatDuskExact,
   formatFee,
   formatLuxForInput,
-  formatLuxToDusk,
   parseDuskToLux,
   safeBigInt,
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { h } from "../../lib/dom.js";
-import { guarded } from "../../lib/clickGuard.js";
 import { subnav } from "../../components/Subnav.js";
-import "../../components/GasEditor.js";
+import { kv } from "../../components/KvRow.js";
 import { amountField } from "../../components/AmountField.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
-import { fieldLabel, reviewActions, submitOnGasEnter } from "../../components/FormControls.js";
-import { gasFeeLux, payGuard, reviewGas, startingGas } from "../../components/NetworkGas.js";
+import { fieldLabel } from "../../components/FormControls.js";
+import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { segmented } from "../../components/Segmented.js";
-import { sendFromReview } from "./sent.js";
+import { txReview } from "../txReview.js";
 
 // Shield moves DUSK from the profile's public balance to its shielded one,
 // Unshield back: one large amount field, what's available after the fee with
@@ -188,52 +186,27 @@ export function convertConfirmView(ov, { state, actions } = {}) {
   const fromRail = kind === TX_KIND.SHIELD ? "Public" : "Shielded";
   const toRail = kind === TX_KIND.SHIELD ? "Shielded" : "Public";
 
-  // Back returns to Shield with the draft, so Review has no Cancel. Its
-  // button says what it does, the amount as Review shows it: "Shield 2 DUSK".
-  const confirmBtn = h("button", { class: "btn-primary", text: `${kind === TX_KIND.SHIELD ? "Shield" : "Unshield"} ${formatDuskExact(d.amountLux)} DUSK` });
-
-  // The network's gas price by default; Custom fee for gas of your own.
-  const { defaultGas, editor: gasEditor, error: confirmError, readGas } = reviewGas({ kind, amountLux: d.amountLux, ov, actions, gas: d?.gas });
-
-  // What pays covers it, with the fee as Custom fee changes it.
   const paying =
     kind === TX_KIND.SHIELD
       ? ov?.balance?.value
       : ov?.shieldedBalance?.spendable ?? ov?.shieldedBalance?.value;
-  const pay = payGuard({
-    editor: gasEditor,
-    availableLux: paying != null ? safeBigInt(paying, 0n) : null,
-    sendsLux: safeBigInt(d.amountLux, 0n),
-    shielded: kind === TX_KIND.UNSHIELD,
-    button: confirmBtn,
-  });
-
-  // It ignores a click for a moment once Review is up (clickGuard.js).
-  confirmBtn.addEventListener("click", guarded(async () => {
-    if (!pay.covered()) return;
-    const gas = readGas();
-    if (gas === false) return;
-    confirmBtn.disabled = true;
-    d.gas = gas;
-
-    const capGas = gas ?? defaultGas;
-    await sendFromReview({
-      state,
-      actions,
-      message: {
-        type: "DUSK_UI_SEND_TX",
-        params: {
-          kind,
-          amount: d.amountLux,
-          gas: gas || undefined,
-        },
-      },
+  // Confirm says what it does, the amount as Review shows it: "Shield 2 DUSK".
+  const { nav, gasEditor, end } = txReview({
+    state,
+    actions,
+    ov,
+    draft: d,
+    formRoute: "convert",
+    confirmText: `${kind === TX_KIND.SHIELD ? "Shield" : "Unshield"} ${formatDuskExact(d.amountLux)} DUSK`,
+    gas: { kind, amountLux: d.amountLux },
+    pays: { availableLux: paying != null ? safeBigInt(paying, 0n) : null, sendsLux: safeBigInt(d.amountLux, 0n), shielded: kind === TX_KIND.UNSHIELD },
+    send: (gas) => ({
+      message: { params: { kind, amount: d.amountLux, gas } },
       summary: {
         title: kind === TX_KIND.SHIELD ? "Shield" : "Unshield",
         amountLux: d.amountLux,
         line: `${fromRail} → ${toRail}`,
         from: kind === TX_KIND.SHIELD ? "from your public balance" : "from your shielded balance",
-        feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString(),
       },
       backRoute: "convert_confirm",
       doneRoute: "home",
@@ -241,34 +214,22 @@ export function convertConfirmView(ov, { state, actions } = {}) {
         // Done with, unless a newer draft took its place meanwhile.
         if (state.draft === d) state.draft = null;
       },
-    });
-    pay.draw();
-  }));
-  submitOnGasEnter(gasEditor, confirmBtn, { ready: () => pay.covered() });
+    }),
+  });
 
-  const kv = (label, rail) =>
-    h("div", { class: "kv" }, [
-      h("span", { class: "kv-label", text: label }),
-      h("span", { class: "kv-value" }, [h("span", {}, [withReviewWallet(profileNameEl(ov), actions?.review), h("span", { class: "kv-muted", text: ` · ${rail}` })])]),
-    ]);
+  const railRow = (label, rail) => kv(label, h("span", {}, [withReviewWallet(profileNameEl(ov), actions?.review), h("span", { class: "kv-muted", text: ` · ${rail}` })]));
 
   return [
-    subnav({
-      title: "Review",
-      onBack: () => {
-        state.route = "convert";
-        actions?.render?.().catch(() => {});
-      },
-    }),
+    nav,
     h("div", { class: "row convert-review" }, [
       h("div", { class: "review-head" }, [
         h("div", { class: "review-kind", text: kind === TX_KIND.SHIELD ? "Shield" : "Unshield" }),
         h("div", { class: "balance-amount" }, [formatDuskExact(d.amountLux), h("span", { class: "balance-unit", text: " DUSK" })]),
       ]),
       // Which balance it leaves and which it goes to, as the form said it.
-      h("div", { class: "group" }, [kv("From", fromRail), kv("To", toRail)]),
+      h("div", { class: "group" }, [railRow("From", fromRail), railRow("To", toRail)]),
       gasEditor,
-      reviewActions(confirmBtn, confirmError, pay.el),
+      end(),
     ]),
   ];
 }

@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { networks } from "@dusk-network/networks";
 import { describe, expect, it } from "vitest";
-import { w3sperOwnedWorkerPlugin } from "../vite.extension-workers.js";
+import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "../vite.extension-workers.js";
+import chromeConfig from "../vite.config.js";
+import firefoxConfig from "../vite.firefox.config.js";
 
 describe("the offer on the web wallet", () => {
   it("runs on each network's web wallet, in both builds, and nowhere else", async () => {
@@ -12,9 +14,7 @@ describe("the offer on the web wallet", () => {
       const { content_scripts: scripts } = JSON.parse(await readFile(path.resolve(process.cwd(), ...file), "utf8"));
       expect(scripts.find((s) => s.js.includes("requestLinkOffer.js")).matches.sort()).toEqual([...send].sort());
     }
-    for (const config of ["vite.config.js", "vite.firefox.config.js"]) {
-      expect(await readFile(path.resolve(process.cwd(), config), "utf8")).toContain('requestLinkOffer: "src/requestLinkOffer.js"');
-    }
+    for (const config of [chromeConfig, firefoxConfig]) expect(config.build.rollupOptions.input.requestLinkOffer).toBe("src/requestLinkOffer.js");
     // A classic script: no static imports in what's bundled, and nothing declared
     // at its top, which the extension's other content script shares.
     const script = await readFile(path.resolve(process.cwd(), "src", "requestLinkOffer.js"), "utf8");
@@ -76,8 +76,6 @@ describe("extension worker build config", () => {
       path.resolve(process.cwd(), "vite.extension-workers.js"),
       "utf8"
     );
-    const chromeConfig = await readFile(path.resolve(process.cwd(), "vite.config.js"), "utf8");
-    const firefoxConfig = await readFile(path.resolve(process.cwd(), "vite.firefox.config.js"), "utf8");
     const walletEngine = await readFile(
       path.resolve(process.cwd(), "src", "shared", "walletEngine.js"),
       "utf8"
@@ -95,10 +93,14 @@ describe("extension worker build config", () => {
     expect(plugin).toContain("cancelSource(reason)");
     expect(plugin).toContain("dusk__exu/src/sandbox/mod.js");
     expect(plugin).toContain("exu-sandbox-worker.js");
-    expect(chromeConfig).toContain("w3sperOwnedWorkerPlugin()");
-    expect(chromeConfig).toContain("exuSandboxWorkerPlugin()");
-    expect(firefoxConfig).toContain("w3sperOwnedWorkerPlugin()");
-    expect(firefoxConfig).toContain("exuSandboxWorkerPlugin()");
+    const named = (config) => config.plugins.map((p) => p.name);
+    const workers = [w3sperOwnedWorkerPlugin().name, exuSandboxWorkerPlugin().name];
+    expect(named(chromeConfig)).toEqual(expect.arrayContaining(workers));
+    expect(named(firefoxConfig)).toEqual(expect.arrayContaining([...workers, "dusk-firefox-manifest"]));
+    // Each browser's own place for the engine, and its own folder.
+    const built = ({ build, define }) => [build.outDir, define.__DUSK_BACKEND__, define.__DUSK_TARGET__, define.__DUSK_ENGINE_HOST__].join(" ");
+    expect(built(chromeConfig)).toBe('dist "extension" "chrome" "offscreen"');
+    expect(built(firefoxConfig)).toBe('dist-firefox "extension" "firefox" "enginePage"');
     expect(walletEngine).toContain("ownershipWorkers: 1");
     expect(walletEngine).toContain("createAddressSyncer(network)");
     expect(chromeManifest.content_security_policy.extension_pages).toContain("worker-src 'self'");

@@ -598,6 +598,18 @@ describe("what the To field says about what's typed", () => {
     expect(lookupDuskName.mock.calls.map(([name]) => name)).toEqual(["sofiadesign.dusk"]);
   });
 
+  it("says nothing of an emptied field, nor still names the contact it held", () => {
+    const state = newState();
+    state.addressBook.items = [{ id: "1", name: "Alice", address: ALICE.account, type: "account" }];
+    const form = mount(state);
+    typeInto(form.to, ALICE.account);
+    expect(shownBadges()).toEqual(expect.arrayContaining([saying("Alice")]));
+    typeInto(form.to, "some body?");
+    expect(shownBadges()).toEqual([ONLY_UNKNOWN]);
+    typeInto(form.to, "");
+    expect([shownBadges(), visibleText(form.nameBox())]).toEqual([[], ""]);
+  });
+
   it("says the same of what's too long to be a name and is no address either", () => {
     const form = mount(newState());
     for (const typo of [`${ALICE.account}x`, ALICE.account.slice(0, 70), `${ALICE.account.slice(0, 60)}0${ALICE.account.slice(61)}`]) {
@@ -2565,6 +2577,31 @@ describe("a request link", () => {
 
   // Sofía's, in the app: Chen picked from Contacts in place of the link's recipient, and the line stayed.
   // Amélie's: the 0,1 of a payment back to a stranger stayed in Send as she chose Chen from Contacts.
+  it.each([
+    ["a link pasted", "paste", `dusk:public-${BOB.account}@dusk:2?amount=2`, "2"],
+    ["a QR code's link", "scan", `dusk:public-${BOB.account}@dusk:2?amount=2`, "2"],
+    ["a QR code's account", "scan", BOB.account, ""],
+  ])("takes away why a link was refused once another recipient is put in by %s", async (_, way, good, amount) => {
+    const { openQrScanModal } = await import("./components/QrScanModal.js");
+    const state = newState();
+    const form = mount(state);
+    const put = async (link) => {
+      if (way === "paste") paste(form, link);
+      else {
+        openQrScanModal.mockResolvedValueOnce(link);
+        scanButton().click();
+      }
+      await settle();
+    };
+    await put(`dusk:public-${ALICE.account}@dusk:1?amount=1`);
+    expect(refusal()).toEqual([FOR_MAINNET]);
+    await put(good);
+    expect([refusal(), form.to.value, form.amount.value]).toEqual([[], BOB.account, amount]);
+    // Nor does Send say it again, drawn again.
+    const again = mount(state);
+    expect([refusal(), again.to.value, again.review.disabled]).toEqual([[], BOB.account, false]);
+  });
+
   it("stops saying it filled the recipient in once another is picked from Contacts, and clears the amount and memo it filled in", async () => {
     const state = newState();
     const form = mount(state);

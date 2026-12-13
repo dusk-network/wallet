@@ -3,7 +3,7 @@ import { isPopupView, isFullView } from "./env.js";
 import { emptyAddressBook, state, ONBOARD_ROUTES } from "./state.js";
 import { switchContext } from "./context.js";
 import { invalidateOverviewReads, refreshOverview, getActiveOrigin } from "./overview.js";
-import { h, setChildren } from "../lib/dom.js";
+import { h } from "../lib/dom.js";
 import { siteHostNodes } from "../lib/originDisplay.js";
 import { siteName } from "../lib/strings.js";
 import { MOTION } from "../lib/motion.js";
@@ -1980,6 +1980,72 @@ function keepContactsToTheirWallet(ov) {
 }
 
 // --- Main render ----------------------------------------------------------
+// A view with something to fill in: what's typed stays through redraws that
+// aren't about it (a network check, the phone coming back to the wallet).
+const form = (view) => (ov, opts) => keepForm(() => view(ov, opts));
+
+// The screens that make or import the first wallet, one for each of
+// ONBOARD_ROUTES.
+const SETUP_SCREENS = {
+  onboard_welcome: (_ov, opts) => onboardingWelcomeView(opts),
+  onboard_create_password: form((_ov, opts) => onboardingCreatePasswordView(opts)),
+  onboard_create_phrase: (_ov, opts) => onboardingCreatePhraseView(opts),
+  onboard_create_confirm: form((_ov, opts) => onboardingCreateConfirmView(opts)),
+  onboard_import: form((ov, opts) => onboardingImportView({ ...opts, ov })),
+};
+
+// An unlocked wallet's screens, by their route. Any other route is Home's.
+const SCREENS = new Map([
+  // Another wallet: added with the same screens as the first, and the password.
+  ["wallet_add", (_ov, opts) => onboardingWelcomeView({ ...opts, adding: true })],
+  ["wallet_add_phrase", (ov, opts) => onboardingCreatePhraseView({ ...opts, adding: true, ov })],
+  ["wallet_add_confirm", form((_ov, opts) => onboardingCreateConfirmView({ ...opts, adding: true }))],
+  ["wallet_add_import", (ov, opts) => {
+    const view = keepForm(() => onboardingImportView({ ...opts, adding: true, ov }));
+    // Kept, it says which wallet the phrase becomes by the wallets here now.
+    view.landing?.(ov);
+    return view;
+  }],
+  ["wallet_remove", (ov, opts) => {
+    // A wallet that went meanwhile, here or in another window, or the only one: Settings.
+    const wallets = Array.isArray(ov.wallets) ? ov.wallets : [];
+    const there = wallets.length > 1 && wallets.some((w) => w.key === state.walletRemove);
+    const view = there ? keepForm(() => removeWalletView(ov, opts)) : [];
+    if (view.length) return view;
+    Object.assign(state, { route: "options", walletRemove: null });
+    return optionsView(ov, opts);
+  }],
+  ["change_password", form(changePasswordView)],
+  ["send_password", form(sendPasswordView)],
+  ["recovery_phrase", form(recoveryPhraseView)],
+  ["check_words", form(checkWordsView)],
+  // After Confirm: the transaction's steps.
+  ["sent", (ov, opts) => {
+    // Payment is submitted: consume any web payment-link intent immediately so a reload on Sent cannot resurrect it.
+    if (IS_WEB_BUILD) forgetRequestLink(page);
+    followSent();
+    // A stake or an unstake with Sozu, completed: what it got or gave back, once its pool's event is read.
+    const sozu = state.sent.sozu && state.sent.hash ? sozuFactOfSent(ov, state, state.sent, { render, refresh: () => refreshActivitySoon({ state, render }, 0) }) : undefined;
+    return sentView(ov, { ...opts, sozu });
+  }],
+  ["send", sendFormView],
+  ["confirm", sendConfirmView],
+  ["convert", convertFormView],
+  ["convert_confirm", convertConfirmView],
+  ["stake", stakeFormView],
+  ["stake_confirm", stakeConfirmView],
+  ["sozu_confirm", sozuConfirmView],
+  ["asset_add_token", assetAddTokenView],
+  ["asset_add_nft", assetAddNftView],
+  ["asset_token", assetTokenView],
+  ["asset_token_confirm", assetTokenConfirmView],
+  ["asset_nft", assetNftView],
+  ["receive", receiveView],
+  ["tx", txDetailsView],
+  // Contacts open only unlocked: the wallet's key opens them.
+  ["contacts", addressBookView],
+]);
+
 export async function render({ forceRefresh = false, cached = false } = {}) {
   const myGen = renderGeneration;
   // `cached`: drawn from the overview read already, asking for none.
@@ -2081,36 +2147,8 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
       state.draft = { ...state.draft, linkAt: Number(state.draft.linkAt) || Date.now(), linkSetup: true };
     }
     if (state.draft?.linkSetup && Date.now() - Number(state.draft.linkAt) > LINK_WAITS_MS) state.draft = null;
-    if (!ONBOARD_ROUTES.has(state.route)) {
-      state.route = "onboard_welcome";
-    }
-
-    if (state.route === "onboard_welcome") {
-      setApp(onboardingWelcomeView({ state, actions }));
-      return;
-    }
-    // What's typed in stays through redraws that aren't about it (a network
-    // check, the phone coming back to the wallet), as an unlocked wallet's forms do.
-    if (state.route === "onboard_create_password") {
-      setApp(keepForm(() => onboardingCreatePasswordView({ state, actions })));
-      return;
-    }
-    if (state.route === "onboard_create_phrase") {
-      setApp(onboardingCreatePhraseView({ state, actions }));
-      return;
-    }
-    if (state.route === "onboard_create_confirm") {
-      setApp(keepForm(() => onboardingCreateConfirmView({ state, actions })));
-      return;
-    }
-    if (state.route === "onboard_import") {
-      setApp(keepForm(() => onboardingImportView({ state, actions, ov })));
-      return;
-    }
-
-    // Fallback
-    state.route = "onboard_welcome";
-    setApp(onboardingWelcomeView({ state, actions }));
+    if (!ONBOARD_ROUTES.has(state.route)) state.route = "onboard_welcome";
+    setApp(SETUP_SCREENS[state.route](ov, { state, actions }));
     return;
   }
 
@@ -2131,128 +2169,9 @@ export async function render({ forceRefresh = false, cached = false } = {}) {
 
   // Unlocked routes. A restore that another window's unlock overtook goes home.
   if (state.route === "restore") state.route = "home";
-  // Another wallet: added with the same screens as the first, and the password.
-  if (state.route === "wallet_add") {
-    setApp(onboardingWelcomeView({ state, actions, adding: true }));
-    return;
-  }
-  if (state.route === "wallet_add_phrase") {
-    setApp(onboardingCreatePhraseView({ state, actions, adding: true, ov }));
-    return;
-  }
-  if (state.route === "wallet_add_confirm") {
-    setApp(keepForm(() => onboardingCreateConfirmView({ state, actions, adding: true })));
-    return;
-  }
-  if (state.route === "wallet_add_import") {
-    const view = keepForm(() => onboardingImportView({ state, actions, adding: true, ov }));
-    // Kept, it says which wallet the phrase becomes by the wallets here now.
-    view.landing?.(ov);
-    setApp(view);
-    return;
-  }
-  if (state.route === "wallet_remove") {
-    // A wallet that went meanwhile, here or in another window, or the only one: Settings.
-    const wallets = Array.isArray(ov.wallets) ? ov.wallets : [];
-    const there = wallets.length > 1 && wallets.some((w) => w.key === state.walletRemove);
-    const view = there ? keepForm(() => removeWalletView(ov, { state, actions })) : [];
-    if (!view.length) Object.assign(state, { route: "options", walletRemove: null });
-    setApp(view.length ? view : optionsView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "change_password") {
-    setApp(keepForm(() => changePasswordView(ov, { state, actions })));
-    return;
-  }
-  if (state.route === "send_password") {
-    setApp(keepForm(() => sendPasswordView(ov, { state, actions })));
-    return;
-  }
-  if (state.route === "recovery_phrase") {
-    setApp(keepForm(() => recoveryPhraseView(ov, { state, actions })));
-    return;
-  }
-  if (state.route === "check_words") {
-    setApp(keepForm(() => checkWordsView(ov, { state, actions })));
-    return;
-  }
-  // After Confirm: the transaction's steps. Without one (a new popup), home.
-  if (state.route === "sent") {
-    if (state.sent) {
-      // Payment is submitted: consume any web payment-link intent immediately so a reload on Sent cannot resurrect it.
-      if (IS_WEB_BUILD) forgetRequestLink(page);
-      followSent();
-      // A stake or an unstake with Sozu, completed: what it got or gave back, once its pool's event is read.
-      const sozu = state.sent.sozu && state.sent.hash ? sozuFactOfSent(ov, state, state.sent, { render, refresh: () => refreshActivitySoon({ state, render }, 0) }) : undefined;
-      setApp(sentView(ov, { state, actions, sozu }));
-      return;
-    }
-    state.route = "home";
-  }
-  if (state.route === "send") {
-    setApp(sendFormView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "confirm") {
-    setApp(sendConfirmView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "convert") {
-    setApp(convertFormView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "convert_confirm") {
-    setApp(convertConfirmView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "stake") {
-    setApp(stakeFormView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "stake_confirm") {
-    setApp(stakeConfirmView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "sozu_confirm") {
-    setApp(sozuConfirmView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "asset_add_token") {
-    setApp(assetAddTokenView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "asset_add_nft") {
-    setApp(assetAddNftView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "asset_token") {
-    setApp(assetTokenView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "asset_token_confirm") {
-    setApp(assetTokenConfirmView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "asset_nft") {
-    setApp(assetNftView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "receive") {
-    setApp(receiveView(ov, { state, actions }));
-    return;
-  }
-  if (state.route === "tx") {
-    setApp(txDetailsView(ov, { state, actions }));
-    return;
-  }
-  // Contacts open only unlocked: the wallet's key opens them.
-  if (state.route === "contacts") {
-    setApp(addressBookView(ov, { state, actions }));
-    return;
-  }
-
-  // default: home
-  setApp(homeView(ov, { state, actions }));
+  // Sent without a transaction (a new popup) goes home.
+  if (state.route === "sent" && !state.sent) state.route = "home";
+  setApp((SCREENS.get(state.route) ?? homeView)(ov, { state, actions }));
 }
 
 // --- Payment links opened in the app ---------------------------------------------

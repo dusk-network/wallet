@@ -58,6 +58,21 @@ export function fieldHint(field, text) {
 }
 
 /**
+ * An error for a whole form, above its button, hidden until `show` gives it words.
+ * @returns {{ el: HTMLElement, show: (text?: string) => void }}
+ */
+export function formError() {
+  const el = h("div", { class: "field-error", role: "alert", hidden: true });
+  return {
+    el,
+    show(text) {
+      el.textContent = text || "";
+      el.hidden = !text;
+    },
+  };
+}
+
+/**
  * An error line under `field`, hidden until `show` gives it words; the field
  * is described by it, and marked invalid, while it shows. A group of fields
  * (`markInvalid: false`) is only described by it: ARIA has no invalid group.
@@ -66,13 +81,12 @@ export function fieldHint(field, text) {
  * @returns {{ el: HTMLElement, show: (text?: string) => void }}
  */
 export function fieldError(field, { markInvalid = true } = {}) {
-  const el = h("div", { class: "field-error", role: "alert", hidden: true });
-  const id = uniqueId(el);
+  const line = formError();
+  const id = uniqueId(line.el);
   return {
-    el,
+    el: line.el,
     show(text) {
-      el.textContent = text || "";
-      el.hidden = !text;
+      line.show(text);
       if (!text) field.removeAttribute("aria-invalid");
       else if (markInvalid) field.setAttribute("aria-invalid", "true");
       describedBy(field, id, Boolean(text));

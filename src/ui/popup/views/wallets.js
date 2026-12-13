@@ -8,7 +8,8 @@ import { h } from "../../lib/dom.js";
 import { HOLD_TO_SHOW_TEXT, holdToShow, onPageAway } from "../../lib/pageAway.js";
 import { isFirefoxAndroid } from "../../lib/device.js";
 import { shortAddress } from "../../lib/strings.js";
-import { decimalInput, fieldError, fieldLabel, newPasswordField, passwordForm, passwordInput, unlockPasswordField } from "../../components/FormControls.js";
+import { decimalInput, fieldError, fieldLabel, formError, newPasswordField, passwordForm, passwordInput, unlockPasswordField } from "../../components/FormControls.js";
+import { passwordAction, passwordTyped } from "../../components/PasswordAction.js";
 import { PHRASE_WARNING, srpGridEl } from "./onboarding.js";
 import { PHRASE_MATCHES_TEXT, createWordCheck, wordsMismatch } from "../../components/WordCheck.js";
 import { wordPlaces } from "../../../shared/recoveryWords.js";
@@ -16,30 +17,16 @@ import { subnav } from "../../components/Subnav.js";
 import { isExtensionRuntime } from "../../../platform/runtime.js";
 import { platform } from "../../../platform/index.js";
 import { switchContext } from "../context.js";
-import { fingerprintPassword, fingerprintStatus, showKeyboard, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
+import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { focusOnOpen } from "../../lib/focusOnOpen.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
-// A wrong password, or one that has to wait, is said under the password.
-const passwordRefusal = (message) => /^Incorrect password$|^Too many attempts/.test(String(message ?? ""));
-
-function passwordField({ label, placeholder, autocomplete = "current-password", onEnter }) {
-  const input = passwordInput({ placeholder, autocomplete, onEnter });
+function passwordField({ label, onEnter }) {
+  const input = passwordInput({ autocomplete: "current-password", onEnter });
   const error = fieldError(input);
   input.addEventListener("input", () => error.show(""));
   return { input, error, els: [fieldLabel(input, label), input, error.el] };
-}
-
-function formError() {
-  const el = h("div", { class: "field-error", role: "alert", hidden: true });
-  return {
-    el,
-    show(text) {
-      el.textContent = text || "";
-      el.hidden = !text;
-    },
-  };
 }
 
 const backToSettings = (state, actions) => {
@@ -65,43 +52,23 @@ export function removeWalletView(ov, { state, actions } = {}) {
   // The password the wallets share, named for what it is.
   const pwd = unlockPasswordField({ onEnter: () => btn.click() });
   const err = formError();
-
-  let busy = false;
-  const btn = h("button", {
-    class: "btn-destructive btn-full",
-    type: "button",
+  const { btn, busy } = passwordAction({
+    state,
+    style: "btn-destructive",
     text: "Remove wallet",
-    onclick: async () => {
-      if (busy) return;
-      err.show("");
-      pwd.error.show("");
-      if (!pwd.input.value) {
-        pwd.error.show("Enter your password.");
-        pwd.input.focus();
-        return;
-      }
-      busy = true;
-      btn.disabled = true;
-      pwd.input.disabled = true;
-      btn.textContent = "Removing…";
-      try {
-        // The wallet open now may be the one going: whatever began on it is for nothing.
-        if (wallet.active) switchContext(state);
-        const res = await actions?.send?.({ type: "DUSK_UI_REMOVE_WALLET", walletKey: wallet.key, password: pwd.input.value });
-        pwd.input.value = "";
-        if (res?.error) throw new Error(res.error.message ?? "Couldn't remove the wallet");
-        actions?.showToast?.(`${name} removed.`);
-        state.needsRefresh = true;
-        backToSettings(state, actions);
-      } catch (e) {
-        const message = e?.message ?? String(e);
-        if (passwordRefusal(message)) pwd.error.show(message);
-        else err.show(message);
-        busy = false;
-        btn.disabled = false;
-        pwd.input.disabled = false;
-        btn.textContent = "Remove wallet";
-      }
+    busyText: "Removing…",
+    pwd,
+    err,
+    failed: "Couldn't remove the wallet",
+    ask: (password) => {
+      // The wallet open now may be the one going: whatever began on it is for nothing.
+      if (wallet.active) switchContext(state);
+      return actions?.send?.({ type: "DUSK_UI_REMOVE_WALLET", walletKey: wallet.key, password });
+    },
+    done: () => {
+      actions?.showToast?.(`${name} removed.`);
+      state.needsRefresh = true;
+      backToSettings(state, actions);
     },
   });
 
@@ -120,7 +87,7 @@ export function removeWalletView(ov, { state, actions } = {}) {
       err.el,
       btn,
     ]),
-  ], { busy: () => busy });
+  ], { busy });
 }
 
 /** What a reset takes with the wallets: the app has no connected sites. */
@@ -143,77 +110,31 @@ export function resetWalletView(ov, { state, actions } = {}) {
   }
   const pwd = unlockPasswordField({ onEnter: () => btn.click() });
   const err = formError();
-  let busy = false;
-
-  const reset = async (password) => {
-    if (busy) return;
-    busy = true;
-    btn.disabled = true;
-    fingerBtn.disabled = true;
-    pwd.input.disabled = true;
-    btn.textContent = "Resetting…";
-    try {
+  // With a fingerprint in place of the password, where it's on: the password it kept.
+  const { btn, fingerBtn, busy } = passwordAction({
+    state,
+    style: "btn-destructive",
+    text: "Reset wallet",
+    busyText: "Resetting…",
+    pwd,
+    err,
+    fingerprint: "Reset wallet",
+    failed: "Wallet reset failed",
+    ask: (password) => {
       switchContext(state);
       const payload = { type: "DUSK_UI_RESET_WALLET", password };
       if (IS_WEB_BUILD && resetVaultRevision) payload.expectedVaultRevision = resetVaultRevision;
-      const res = await actions?.send?.(payload);
-      pwd.input.value = "";
-      if (res?.error) throw new Error(res.error.message ?? "Wallet reset failed");
+      return actions?.send?.(payload);
+    },
+    done: async () => {
       // No wallet, no password to keep for a fingerprint.
       await turnFingerprintOff();
       actions?.showToast?.("Wallet reset. Import again to continue.", 2500);
       state.route = "home";
       state.needsRefresh = true;
       await actions?.render?.({ forceRefresh: true });
-    } catch (e) {
-      const message = e?.message ?? String(e);
-      if (passwordRefusal(message)) pwd.error.show(message);
-      else err.show(message);
-      busy = false;
-      btn.disabled = false;
-      fingerBtn.disabled = false;
-      pwd.input.disabled = false;
-      btn.textContent = "Reset wallet";
-    }
-  };
-
-  const btn = h("button", {
-    class: "btn-destructive btn-full",
-    type: "button",
-    text: "Reset wallet",
-    onclick: () => {
-      err.show("");
-      pwd.error.show("");
-      if (!pwd.input.value) {
-        pwd.error.show("Enter your password.");
-        pwd.input.focus();
-        return;
-      }
-      reset(pwd.input.value);
     },
   });
-  // The fingerprint in place of the password, where it's on: the password it kept.
-  const fingerBtn = h("button", {
-    class: "btn-outline btn-full",
-    type: "button",
-    text: "Use fingerprint",
-    hidden: true,
-    onclick: async () => {
-      if (busy) return;
-      err.show("");
-      const answer = await fingerprintPassword({ title: "Reset wallet" });
-      if (!pwd.input.isConnected) return;
-      if (answer.ok && answer.secret) return reset(answer.secret);
-      if (answer.reason === "invalidated" || answer.reason === "off") fingerBtn.hidden = true;
-      pwd.input.focus();
-      showKeyboard().catch(() => {});
-    },
-  });
-  fingerprintStatus()
-    .then(({ on }) => {
-      if (on && pwd.input.isConnected) fingerBtn.hidden = false;
-    })
-    .catch(() => {});
   focusOnOpen(pwd.input);
 
   return Object.assign([
@@ -228,7 +149,7 @@ export function resetWalletView(ov, { state, actions } = {}) {
       btn,
       fingerBtn,
     ]),
-  ], { busy: () => busy });
+  ], { busy });
 }
 
 /**
@@ -247,12 +168,6 @@ export function recoveryPhraseView(ov, { state, actions } = {}) {
   const wallets = Array.isArray(ov?.wallets) ? ov.wallets : [];
   const open = wallets.length > 1 ? wallets.find((w) => w.key === ov?.walletKey) : null;
   const page = h("div", { class: "row onboard-form" });
-  // Read under way, in the popup's context then (`asked`): the form stays
-  // through redraws meanwhile, not through another wallet opening, and what
-  // comes after one did isn't shown. Shown, the words go with the next.
-  let busy = false;
-  let asked = null;
-
   const words = (mnemonic) => {
     const hold = isFirefoxAndroid();
     const shown = srpGridEl(mnemonic, { blurred: hold });
@@ -275,69 +190,21 @@ export function recoveryPhraseView(ov, { state, actions } = {}) {
     ];
   };
 
-  const show = async (password) => {
-    if (busy) return;
-    busy = true;
-    asked = state.context;
-    btn.disabled = true;
-    fingerBtn.disabled = true;
-    pwd.input.disabled = true;
-    btn.textContent = "Checking…";
-    try {
-      const res = await actions?.send?.({ type: "DUSK_UI_RECOVERY_PHRASE", password });
-      pwd.input.value = "";
-      if (res?.error) throw new Error(res.error.message ?? "Couldn't read the recovery phrase");
-      busy = false;
-      if (!page.isConnected || state.context !== asked) return;
-      page.replaceChildren(...words(String(res?.result ?? "")).filter(Boolean));
-    } catch (e) {
-      const message = e?.message ?? String(e);
-      if (passwordRefusal(message)) pwd.error.show(message);
-      else err.show(message);
-      busy = false;
-      btn.disabled = false;
-      fingerBtn.disabled = false;
-      pwd.input.disabled = false;
-      btn.textContent = "Show recovery phrase";
-    }
-  };
-
-  const btn = h("button", {
-    class: "btn-primary btn-full",
-    type: "button",
+  // Read under way, the form stays through redraws, not through another wallet
+  // opening, and what comes after one did isn't shown (`page`). Shown, the
+  // words go with the next.
+  const { btn, fingerBtn, busy } = passwordAction({
+    state,
     text: "Show recovery phrase",
-    onclick: () => {
-      err.show("");
-      pwd.error.show("");
-      if (!pwd.input.value) {
-        pwd.error.show("Enter your password.");
-        pwd.input.focus();
-        return;
-      }
-      show(pwd.input.value);
-    },
+    busyText: "Checking…",
+    pwd,
+    err,
+    page,
+    fingerprint: "Show recovery phrase",
+    failed: "Couldn't read the recovery phrase",
+    ask: (password) => actions?.send?.({ type: "DUSK_UI_RECOVERY_PHRASE", password }),
+    done: (res) => page.replaceChildren(...words(String(res?.result ?? "")).filter(Boolean)),
   });
-  const fingerBtn = h("button", {
-    class: "btn-outline btn-full",
-    type: "button",
-    text: "Use fingerprint",
-    hidden: true,
-    onclick: async () => {
-      if (busy) return;
-      err.show("");
-      const answer = await fingerprintPassword({ title: "Show recovery phrase" });
-      if (!pwd.input.isConnected) return;
-      if (answer.ok && answer.secret) return show(answer.secret);
-      if (answer.reason === "invalidated" || answer.reason === "off") fingerBtn.hidden = true;
-      pwd.input.focus();
-      showKeyboard().catch(() => {});
-    },
-  });
-  fingerprintStatus()
-    .then(({ on }) => {
-      if (on && pwd.input.isConnected) fingerBtn.hidden = false;
-    })
-    .catch(() => {});
 
   page.replaceChildren(
     ...[
@@ -348,7 +215,7 @@ export function recoveryPhraseView(ov, { state, actions } = {}) {
       fingerBtn,
     ].filter(Boolean)
   );
-  return Object.assign([subnav({ title: "Recovery phrase", onBack: () => backToSettings(state, actions) }), page], { busy: () => busy && state.context === asked });
+  return Object.assign([subnav({ title: "Recovery phrase", onBack: () => backToSettings(state, actions) }), page], { busy });
 }
 
 /**
@@ -422,73 +289,25 @@ export function checkWordsView(ov, { state, actions } = {}) {
     words.focus();
   };
 
-  const start = async (password) => {
-    if (busy) return;
-    busy = true;
-    asked = state.context;
-    btn.disabled = true;
-    fingerBtn.disabled = true;
-    pwd.input.disabled = true;
-    btn.textContent = "Checking…";
-    try {
-      const res = await actions?.send?.({ type: "DUSK_UI_CHECK_RECOVERY_WORDS", password });
-      pwd.input.value = "";
-      if (res?.error) throw new Error(res.error.message ?? "Couldn't read the recovery phrase");
-      busy = false;
-      if (!page.isConnected || state.context !== asked) return;
-      check(password, Number(res?.count) || 12);
-    } catch (e) {
-      const message = e?.message ?? String(e);
-      if (passwordRefusal(message)) pwd.error.show(message);
-      else err.show(message);
-      busy = false;
-      btn.disabled = false;
-      fingerBtn.disabled = false;
-      pwd.input.disabled = false;
-      btn.textContent = "Start check";
-    }
-  };
-
-  const btn = h("button", {
-    class: "btn-primary btn-full",
-    type: "button",
+  const { btn, fingerBtn, busy: starting } = passwordAction({
+    state,
     text: "Start check",
-    onclick: () => {
-      err.show("");
-      pwd.error.show("");
-      if (!pwd.input.value) {
-        pwd.error.show("Enter your password.");
-        pwd.input.focus();
-        return;
-      }
-      start(pwd.input.value);
+    busyText: "Checking…",
+    pwd,
+    err,
+    page,
+    fingerprint: "Check your recovery phrase",
+    failed: "Couldn't read the recovery phrase",
+    ask: (password) => {
+      asked = state.context;
+      return actions?.send?.({ type: "DUSK_UI_CHECK_RECOVERY_WORDS", password });
     },
+    done: (res, password) => check(password, Number(res?.count) || 12),
   });
-  const fingerBtn = h("button", {
-    class: "btn-outline btn-full",
-    type: "button",
-    text: "Use fingerprint",
-    hidden: true,
-    onclick: async () => {
-      if (busy) return;
-      err.show("");
-      const answer = await fingerprintPassword({ title: "Check your recovery phrase" });
-      if (!pwd.input.isConnected) return;
-      if (answer.ok && answer.secret) return start(answer.secret);
-      if (answer.reason === "invalidated" || answer.reason === "off") fingerBtn.hidden = true;
-      pwd.input.focus();
-      showKeyboard().catch(() => {});
-    },
-  });
-  fingerprintStatus()
-    .then(({ on }) => {
-      if (on && pwd.input.isConnected) fingerBtn.hidden = false;
-    })
-    .catch(() => {});
 
   page.replaceChildren(...pwd.els, err.el, btn, fingerBtn);
   focusOnOpen(pwd.input);
-  return Object.assign([subnav({ title: "Check your recovery phrase", onBack: () => backToSettings(state, actions) }), page], { busy: () => busy && state.context === asked });
+  return Object.assign([subnav({ title: "Check your recovery phrase", onBack: () => backToSettings(state, actions) }), page], { busy: () => starting() || (busy && state.context === asked) });
 }
 
 /**
@@ -502,61 +321,39 @@ export function changePasswordView(ov, { state, actions } = {}) {
   const again = newPasswordField({ caption: "Confirm password", placeholder: "Same password again", onEnter: () => btn.click() });
   const several = (Array.isArray(ov?.wallets) && ov.wallets.length > 1) || Number(ov?.walletsHere) > 1;
   const err = formError();
-  const fields = [current, next, again];
-
-  let busy = false;
-  const btn = h("button", {
-    class: "btn-primary btn-full",
-    type: "button",
+  const fine = (field, ok, problem) => {
+    if (ok) return true;
+    field.error.show(problem);
+    field.input.focus();
+    return false;
+  };
+  let newPassword = "";
+  const { btn, busy } = passwordAction({
+    state,
     text: "Change password",
-    onclick: async () => {
-      if (busy) return;
-      err.show("");
-      for (const f of fields) f.error.show("");
-      if (!current.input.value) {
-        current.error.show("Enter your password.");
-        current.input.focus();
-        return;
-      }
-      if (next.input.value.length < 8) {
-        next.error.show("Use at least 8 characters.");
-        next.input.focus();
-        return;
-      }
-      if (next.input.value !== again.input.value) {
-        again.error.show("The passwords don't match.");
-        again.input.focus();
-        return;
-      }
-      if (next.input.value === current.input.value) {
-        next.error.show("Use a different password from the current one.");
-        next.input.focus();
-        return;
-      }
-      busy = true;
-      btn.disabled = true;
-      for (const f of fields) f.input.disabled = true;
-      btn.textContent = "Changing…";
-      try {
-        const newPassword = next.input.value;
-        const res = await actions?.send?.({ type: "DUSK_UI_CHANGE_PASSWORD", password: current.input.value, newPassword });
-        if (res?.error) throw new Error(res.error.message ?? "Couldn't change the password");
-        for (const f of fields) f.input.value = "";
-        actions?.showToast?.("Password changed.");
-        backToSettings(state, actions);
-        // Fingerprint unlock kept the old password: it keeps the new one, after a fingerprint, or it's off.
-        if ((await fingerprintStatus()).on) {
-          const on = await turnFingerprintOn(newPassword);
-          if (!on.ok) actions?.showToast?.("Fingerprint unlock is off. Turn it on again in Settings.", 3000);
-        }
-      } catch (e) {
-        const message = e?.message ?? String(e);
-        if (passwordRefusal(message)) current.error.show(message);
-        else err.show(message);
-        busy = false;
-        btn.disabled = false;
-        for (const f of fields) f.input.disabled = false;
-        btn.textContent = "Change password";
+    busyText: "Changing…",
+    pwd: current,
+    fields: [current, next, again],
+    err,
+    check: () =>
+      passwordTyped(current) &&
+      fine(next, next.input.value.length >= 8, "Use at least 8 characters.") &&
+      fine(again, next.input.value === again.input.value, "The passwords don't match.") &&
+      fine(next, next.input.value !== current.input.value, "Use a different password from the current one."),
+    failed: "Couldn't change the password",
+    // Refused, the three stay, to put right the one that's wrong.
+    keepRefused: true,
+    ask: (password) => {
+      newPassword = next.input.value;
+      return actions?.send?.({ type: "DUSK_UI_CHANGE_PASSWORD", password, newPassword });
+    },
+    done: async () => {
+      actions?.showToast?.("Password changed.");
+      backToSettings(state, actions);
+      // Fingerprint unlock kept the old password: it keeps the new one, after a fingerprint, or it's off.
+      if ((await fingerprintStatus()).on) {
+        const on = await turnFingerprintOn(newPassword);
+        if (!on.ok) actions?.showToast?.("Fingerprint unlock is off. Turn it on again in Settings.", 3000);
       }
     },
   });
@@ -570,7 +367,7 @@ export function changePasswordView(ov, { state, actions } = {}) {
       err.el,
       btn,
     ]),
-  ], { busy: () => busy });
+  ], { busy });
 }
 
 /**
@@ -588,8 +385,40 @@ export function sendPasswordView(ov, { state, actions } = {}) {
   const err = formError();
   const amountRow = h("div", { class: "onboard-form send-password-amount" }, [fieldLabel(amount, "Above this amount, in DUSK"), amount, amountError.el]);
   const passwordRow = h("div", { class: "onboard-form" }, pwd.els);
-  let busy = false;
-  const btn = h("button", { class: "btn-primary btn-full", type: "button" });
+  let limitLux = null;
+  const { btn, busy } = passwordAction({
+    state,
+    busyText: "Checking…",
+    pwd,
+    err,
+    check: () => {
+      amountError.show("");
+      limitLux = null;
+      if (on.checked) {
+        try {
+          limitLux = parseDuskToLux(String(amount.value ?? "").trim());
+        } catch {
+          limitLux = "";
+        }
+        if (!String(amount.value ?? "").trim() || !limitLux) {
+          amountError.show(`Enter an amount such as 100 or ${amountForInput("100.5")}. 0 asks on every send.`);
+          amount.focus();
+          return false;
+        }
+      }
+      return passwordTyped(pwd);
+    },
+    failed: "Couldn't save it",
+    refusal: (message) => (/^Incorrect/.test(message) ? "Wrong password." : message),
+    ask: (password) => actions?.send?.({ type: "DUSK_UI_SET_SEND_PASSWORD", password, limitLux }),
+    done: () => {
+      // Shown at once: the overview read again says the same.
+      for (const shown of [state.overview, ov]) if (shown) shown.sendPasswordLimit = limitLux;
+      actions?.showToast?.("Saved.");
+      state.needsRefresh = true;
+      backToSettings(state, actions);
+    },
+  });
   const drawChoice = () => {
     amountRow.hidden = !on.checked;
     btn.textContent = on.checked ? "Save" : "Turn off";
@@ -598,53 +427,6 @@ export function sendPasswordView(ov, { state, actions } = {}) {
     passwordRow.hidden = btn.hidden;
   };
   on.addEventListener("change", drawChoice);
-  btn.addEventListener("click", async () => {
-    if (busy) return;
-    err.show("");
-    amountError.show("");
-    pwd.error.show("");
-    let limitLux = null;
-    if (on.checked) {
-      try {
-        limitLux = parseDuskToLux(String(amount.value ?? "").trim());
-      } catch {
-        limitLux = "";
-      }
-      if (!String(amount.value ?? "").trim() || !limitLux) {
-        amountError.show(`Enter an amount such as 100 or ${amountForInput("100.5")}. 0 asks on every send.`);
-        amount.focus();
-        return;
-      }
-    }
-    if (!pwd.input.value) {
-      pwd.error.show("Enter your password.");
-      pwd.input.focus();
-      return;
-    }
-    busy = true;
-    btn.disabled = true;
-    pwd.input.disabled = true;
-    const text = btn.textContent;
-    btn.textContent = "Checking…";
-    try {
-      const res = await actions?.send?.({ type: "DUSK_UI_SET_SEND_PASSWORD", password: pwd.input.value, limitLux });
-      pwd.input.value = "";
-      if (res?.error) throw new Error(res.error.message ?? "Couldn't save it");
-      // Shown at once: the overview read again says the same.
-      for (const shown of [state.overview, ov]) if (shown) shown.sendPasswordLimit = limitLux;
-      actions?.showToast?.("Saved.");
-      state.needsRefresh = true;
-      backToSettings(state, actions);
-    } catch (e) {
-      const message = e?.message ?? String(e);
-      if (passwordRefusal(message)) pwd.error.show(/^Incorrect/.test(message) ? "Wrong password." : message);
-      else err.show(message);
-      busy = false;
-      btn.disabled = false;
-      pwd.input.disabled = false;
-      btn.textContent = text;
-    }
-  });
   drawChoice();
   return Object.assign([
     subnav({ title: "Password on big sends", onBack: () => backToSettings(state, actions) }),
@@ -660,5 +442,5 @@ export function sendPasswordView(ov, { state, actions } = {}) {
       err.el,
       btn,
     ]),
-  ], { busy: () => busy });
+  ], { busy });
 }

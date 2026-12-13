@@ -29,6 +29,7 @@ import { guarded, screenShown } from "../lib/clickGuard.js";
 import { isPhone } from "../lib/device.js";
 import { holdWhileOffline } from "../lib/offline.js";
 import { contractIdText, shortAddress, shortEvmAddress } from "../lib/strings.js";
+import { MAX_U64, accountEnumToString, formatTokenUnits } from "../lib/tokens.js";
 import { fieldError, fieldLabel, passwordInput, submitOnGasEnter, textInput } from "../components/FormControls.js";
 import { fullAddressEl, shortAddressEl } from "../components/ShortAddress.js";
 import { contractValueEl } from "../components/ContractValue.js";
@@ -59,7 +60,6 @@ import { reasonText } from "../popup/views/sent.js";
 import { getExtensionApi, runtimeGetURL, runtimeSendMessage, tabsCreate } from "../../platform/extensionApi.js";
 
 const app = document.getElementById("app");
-const MAX_U64 = 18446744073709551615n;
 const TEXT_REVIEW_TITLE = "Text needs review";
 
 /**
@@ -189,41 +189,6 @@ async function sendResult(message) {
     throw new Error(res?.error?.message ?? "Request failed");
   }
   return Object.prototype.hasOwnProperty.call(res, "result") ? res.result : res;
-}
-
-function accountEnumToString(a) {
-  if (!a) return "";
-  if (typeof a === "string") return a;
-  if (typeof a === "object") {
-    if (typeof a.External === "string") return a.External;
-    if (typeof a.Contract === "string") return a.Contract;
-  }
-  try {
-    return JSON.stringify(a);
-  } catch {
-    return String(a);
-  }
-}
-
-function formatTokenUnits(units, decimals, { maxFrac = 6 } = {}) {
-  const u = safeBigInt(units, 0n);
-  let d = Number(decimals ?? 0);
-  if (!Number.isFinite(d) || d < 0) d = 0;
-  d = Math.min(64, Math.floor(d));
-
-  const s = u.toString();
-  if (d === 0) return s;
-
-  const pad = s.length <= d ? "0".repeat(d - s.length + 1) + s : s;
-  const intPart = pad.slice(0, -d) || "0";
-  let frac = pad.slice(-d);
-
-  frac = frac.replace(/0+$/, "");
-  if (typeof maxFrac === "number" && maxFrac >= 0 && frac.length > maxFrac) {
-    frac = frac.slice(0, maxFrac).replace(/0+$/, "");
-  }
-
-  return frac ? `${intPart}.${frac}` : intPart;
 }
 
 /**

@@ -25,7 +25,7 @@ import { subnav } from "../../components/Subnav.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { setNetworkSwitching } from "../../components/NetworkMenu.js";
-import { fieldLabel, integerInput, passwordInput, textInput, urlInput } from "../../components/FormControls.js";
+import { fieldLabel, formError, integerInput, passwordInput, textInput, urlInput } from "../../components/FormControls.js";
 import { profileLabelOf } from "../../components/ProfileName.js";
 import { copyButton } from "../../components/CopyButton.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
@@ -863,11 +863,11 @@ export function optionsView(ov, { state, actions } = {}) {
   };
 
   // A preset that couldn't be applied says so under the choice.
-  const switchError = h("div", { class: "field-error", role: "alert", hidden: true });
+  const switchError = formError();
   const applyPreset = async (preset) => {
     const pill = document.getElementById("network-pill");
     networkSelect.disabled = true;
-    switchError.hidden = true;
+    switchError.show("");
     setNetworkSwitching(pill, preset.label);
     try {
       // From now on, before the wallet answers or the overview is read again.
@@ -884,8 +884,7 @@ export function optionsView(ov, { state, actions } = {}) {
       setNetworkSwitching(pill, null);
       networkSelect.value = currentPresetId;
       showUnsaved();
-      switchError.textContent = e?.message ?? String(e);
-      switchError.hidden = false;
+      switchError.show(e?.message ?? String(e));
       actions?.renderHeader?.();
     } finally {
       networkSelect.disabled = false;
@@ -894,7 +893,7 @@ export function optionsView(ov, { state, actions } = {}) {
   networkSelect.addEventListener("change", () => {
     const preset = NETWORK_PRESETS.find((p) => p.id === networkSelect.value);
     if (!preset) return;
-    switchError.hidden = true;
+    switchError.show("");
     if (preset.id !== "custom") {
       if (preset.id !== currentPresetId) {
         applyPreset(preset);
@@ -926,14 +925,10 @@ export function optionsView(ov, { state, actions } = {}) {
   });
 
   // A URL that won't do, or a save that failed, says so above Save.
-  const networkError = h("div", { class: "field-error", role: "alert", hidden: true });
-  const showNetworkError = (text) => {
-    networkError.textContent = text || "";
-    networkError.hidden = !text;
-  };
+  const networkError = formError();
   for (const input of [nodeUrlInput, proverUrlInput, archiverUrlInput]) {
     input.addEventListener("input", () => {
-      showNetworkError("");
+      networkError.show("");
       showUnsaved();
     });
   }
@@ -946,7 +941,7 @@ export function optionsView(ov, { state, actions } = {}) {
       try {
         saveBtn.disabled = true;
         saveBtn.textContent = "Saving…";
-        showNetworkError("");
+        networkError.show("");
         const v = nodeUrlInput.value.trim();
         const pv = proverUrlInput.value.trim();
         const av = archiverUrlInput.value.trim();
@@ -970,7 +965,7 @@ export function optionsView(ov, { state, actions } = {}) {
         state.needsRefresh = true;
         await actions?.render?.({ forceRefresh: true });
       } catch (e) {
-        showNetworkError(e?.message ?? String(e));
+        networkError.show(e?.message ?? String(e));
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = prevText;
@@ -986,7 +981,7 @@ export function optionsView(ov, { state, actions } = {}) {
       proverUrlInput,
       fieldLabel(archiverUrlInput, "Archiver URL"),
       archiverUrlInput,
-      networkError,
+      networkError.el,
       unsavedNote,
       saveBtn,
     ])
@@ -1002,13 +997,13 @@ export function optionsView(ov, { state, actions } = {}) {
   const limitInput = integerInput({ "aria-label": "Gas limit", placeholder: "Gas limit", value: draft?.limit ?? custom?.limit ?? "2500000" });
   const priceInput = integerInput({ "aria-label": "Gas price (LUX)", placeholder: "Gas price (LUX)", value: draft?.price ?? custom?.price ?? "1" });
   const gasNote = h("p", { class: "settings-note" });
-  const gasError = h("div", { class: "field-error", role: "alert", hidden: true });
+  const gasError = formError();
   const gasFields = h("div", { class: "settings-gas-fields", hidden: !gasOn }, [
     fieldLabel(limitInput, "Gas limit"),
     limitInput,
     fieldLabel(priceInput, "Gas price (LUX)"),
     priceInput,
-    gasError,
+    gasError.el,
   ]);
   const showGasNote = () => {
     const gas = normalizeCustomGas({ limit: limitInput.value, price: priceInput.value });
@@ -1033,8 +1028,7 @@ export function optionsView(ov, { state, actions } = {}) {
   };
   const onGasInput = () => {
     const gas = normalizeCustomGas({ limit: limitInput.value, price: priceInput.value });
-    gasError.textContent = gas ? "" : "Enter a gas limit and a gas price above 0.";
-    gasError.hidden = Boolean(gas);
+    gasError.show(gas ? "" : "Enter a gas limit and a gas price above 0.");
     showGasNote();
     if (gas) saveGas(gas);
   };
@@ -1212,7 +1206,7 @@ export function optionsView(ov, { state, actions } = {}) {
     sitesSection ? section("Connected sites", sitesSection) : null,
     // Contacts is its own section, its title the row's, as Advanced's is the disclosure's; locked, there are none to show.
     ov?.isUnlocked ? h("section", { class: "settings-section" }, [h("div", { class: "group" }, [contactsRow])]) : null,
-    section("Network", [h("div", { class: "select-wrap" }, [networkSelect]), switchError, nodeDetails]),
+    section("Network", [h("div", { class: "select-wrap" }, [networkSelect]), switchError.el, nodeDetails]),
     // Advanced is its own section, its title the disclosure's.
     h("section", { class: "settings-section" }, [advanced]),
     section("Reset", [resetBtn], "settings-section--danger", { quiet: true }),

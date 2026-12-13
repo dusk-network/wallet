@@ -1389,6 +1389,39 @@ describe("liquid staking", () => {
     });
   });
 
+  it("keeps no gas of a Review pressed once the popup moved on, and sends nothing: back to the stake, saying why", async () => {
+    const overview = ov();
+    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
+    const app = popup(state, overview);
+    typeInto(field("Stake amount"), "100");
+    button("Review stake").click();
+    await settle();
+    const draft = state.sozuDraft;
+    body.querySelector("dusk-gas-editor").setGas({ limit: "6000000", price: "2" });
+    // The switch has begun, with this Review still up.
+    switchContext(state);
+    confirm().click();
+    await settle();
+    expect(draft.gas).toBeUndefined();
+    expect([state.route, state.sozuDraft]).toEqual(["stake", null]);
+    noticeSays(SWITCHED);
+    expect(app.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
+  });
+
+  it("sends a stake whose Custom fee is cleared with the call's own gas at the network's price, and counts its fee by it", async () => {
+    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const app = popup(state);
+    typeInto(field("Stake amount"), "100");
+    button("Review stake").click();
+    await settle();
+    body.querySelector("dusk-gas-editor").setGas({ limit: "", price: "" });
+    confirm().click();
+    await settle();
+    const sentTx = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
+    expect(sentTx.params.gas).toEqual({ limit: "5000000", price: "1" });
+    expect(state.sent.feeCapLux).toBe("5000000");
+  });
+
   describe("a stake's Review, drawn again after the popup moved away from where it was drafted", () => {
     const THIRD =
       "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";

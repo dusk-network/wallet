@@ -100,8 +100,38 @@ const FORMS = [
   ["Add wallet's import", "wallet_add_import", { onboard: { mode: "import", mnemonic: null, password: "", reveal: false, adding: true } }, [WORD(1), WORD(2), PASSWORD]],
   ["Add wallet's new phrase, checked", "wallet_add_confirm", { onboard: { mode: "create", mnemonic: WORDS.join(" "), password: "", reveal: false, adding: true, checkPlaces: [1, 2, 7] } }, [WORD(1), WORD(2), PASSWORD]],
 ];
+// The two that ask the password for the phrase, and the first wallet's, with none here yet.
+const NONE = { hasVault: false, isUnlocked: false, accounts: [], accountCount: 0, wallets: [], walletKey: null };
+const MORE_FORMS = [
+  ["Recovery phrase", "recovery_phrase", {}, [PASSWORD]],
+  ["Check the words", "check_words", {}, [PASSWORD]],
+  ["The first wallet's password", "onboard_create_password", { onboard: { mode: "create", mnemonic: null, password: "", reveal: false } }, [PASSWORD], NONE],
+  ["The first wallet's phrase, checked", "onboard_create_confirm", { onboard: { mode: "create", mnemonic: WORDS.join(" "), password: "set already", reveal: false, checkPlaces: [1, 2, 7] } }, [WORD(1), WORD(2)], NONE],
+];
 
 describe("a wallet form being filled in", () => {
+  it.each([...FORMS, ...MORE_FORMS])("%s keeps what's typed as the screen's drawn again", async (_, route, extra, selectors, over) => {
+    const t = await popupAt(route, extra, undefined, over);
+    const fields = fieldsOf(t.app, selectors);
+    typeAll(fields);
+    const typed = fields.map((f) => f.value);
+    expect(typed.length).toBeGreaterThan(0);
+    expect(typed.every(Boolean)).toBe(true);
+    // Not while a field's typed in, which holds a redraw off by itself.
+    document.activeElement?.blur?.();
+    await t.render();
+    expect([t.state.route, fieldsOf(t.app, selectors).map((f) => f.value)]).toEqual([route, typed]);
+  });
+
+  it("says which wallet an import becomes, also once another was added elsewhere meanwhile", async () => {
+    const t = await popupAt(...FORMS.find(([, route]) => route === "wallet_add_import").slice(1, 3));
+    const becomes = () => /becomes (Wallet \d+)/.exec(t.app.textContent)?.[1];
+    expect(becomes()).toBe("Wallet 3");
+    overview.wallets = [...overview.wallets, { ...overview.wallets[1], key: "w3", n: 3 }];
+    await t.render({ forceRefresh: true });
+    expect(becomes()).toBe("Wallet 4");
+  });
+
   it.each(FORMS)("%s is dropped, with what was typed, on another wallet, on leaving it and on a lock", async (_, route, extra, selectors) => {
     const t = await popupAt(route, extra);
     let fields = fieldsOf(t.app, selectors);
