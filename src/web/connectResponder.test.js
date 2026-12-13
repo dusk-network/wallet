@@ -228,17 +228,23 @@ describe("connect responder session", () => {
     }
   });
 
-  it("rejects REQ.expected that doesn't match before asking the person (4100)", async () => {
+  it("rejects REQ.expected that doesn't match before asking the person (4900 context_changed)", async () => {
     const t = setup();
     t.req("e1", "dusk_signMessage", SIGN, { fields: { expected: { chainId: "dusk:1" } } });
     await flush();
-    expect(t.replyTo("e1").msg.error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    expect(t.replyTo("e1").msg.error).toMatchObject({
+      code: DISCONNECTED,
+      data: { reason: "context_changed", sent: false },
+    });
     expect(t.approvals.begin).not.toHaveBeenCalled();
 
     const u = setup();
     u.req("e2", "dusk_signMessage", SIGN, { fields: { expected: { chainId: "dusk:2", account: "other" } } });
     await flush();
-    expect(u.replyTo("e2").msg.error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    expect(u.replyTo("e2").msg.error).toMatchObject({
+      code: DISCONNECTED,
+      data: { reason: "context_changed", sent: false },
+    });
   });
 
   it("signs only after a PONG for this request; terminal success wipes and closes", async () => {
@@ -532,6 +538,16 @@ describe("connect responder session", () => {
     await vi.waitFor(() => expect(c.win.close).toHaveBeenCalled(), { timeout: 1_000 });
     expect(c.wipe).toHaveBeenCalled();
     expect(c.openerWin.sent.at(-1).msg).toMatchObject({ type: "CLOSE", reason: "idle_timeout" });
+
+    // 4. Prepared popup that never receives a REQ also closes after idleLockMs, and accepts pre-REQ CLOSE.
+    const d = setup({ idleLockMs: 25 });
+    await vi.waitFor(() => expect(d.win.close).toHaveBeenCalled(), { timeout: 1_000 });
+    expect(d.responder.terminated).toBe(true);
+
+    const e = setup({ idleLockMs: 60_000 });
+    e.dispatch({ ...HEADER, type: "CLOSE", boot: e.responder.boot, sessionId: SID, reason: "dapp_closed" });
+    await vi.waitFor(() => expect(e.win.close).toHaveBeenCalled(), { timeout: 1_000 });
+    expect(e.responder.terminated).toBe(true);
   });
 
   it("fails closed when REQ.expected.account is set and execution account is empty", async () => {
@@ -539,7 +555,10 @@ describe("connect responder session", () => {
     t.gate.connection.mockResolvedValue({ connected: true, account: "" });
     t.req("empty-acct", "dusk_signMessage", SIGN, { fields: { expected: { account: "acct-1" } } });
     await vi.waitFor(() => expect(t.replyTo("empty-acct")).toBeTruthy());
-    expect(t.replyTo("empty-acct").msg.error.code).toBe(ERROR_CODES.UNAUTHORIZED);
+    expect(t.replyTo("empty-acct").msg.error).toMatchObject({
+      code: DISCONNECTED,
+      data: { reason: "context_changed", sent: false },
+    });
     expect(t.signer).not.toHaveBeenCalled();
   });
 
