@@ -257,12 +257,12 @@ test.describe("web wallet connect popup (dusk.connect.popup v1)", () => {
       await wallet.goto(`${BASE_URL}settings`);
       await expect(wallet.locator(".settings-sites")).toContainText(new URL(dappServer.origin).host);
 
-      // 4. REQ.expected for another chain fails closed before anything is asked (4100).
+      // 4. REQ.expected for another chain fails closed before anything is asked (4900 context_changed).
       {
         const { i } = await open();
         const r = await req(i, "dusk_signMessage", { message: "0x68656c6c6f" }, { expected: { chainId: "dusk:2" } });
         expect(r.ok).toBe(false);
-        expect(r.error.code).toBe(4100);
+        expect(r.error).toMatchObject({ code: 4900, data: { reason: "context_changed", sent: false } });
         expect((await info(i)).pings).toBe(0);
         await expect.poll(async () => (await info(i)).closed, { timeout: 10_000 }).toBe(true);
       }

@@ -78,7 +78,7 @@ export const CONNECT_TEXT = /*#__PURE__*/ Object.freeze({
 const HEADER = Object.freeze({ protocol: POPUP_PROTOCOL_ID, v: POPUP_PROTOCOL_VERSION });
 
 const userRejected = () => rpcError(ERROR_CODES.USER_REJECTED, "User rejected the request");
-const changedError = (what) => rpcError(ERROR_CODES.UNAUTHORIZED, what);
+const changedError = (what) => rpcError(DISCONNECTED, what, { reason: "context_changed", sent: false });
 const outcomeUnknownError = (requestId, hash = "") =>
   rpcError(DISCONNECTED, "This transaction may already have been sent. Check Activity in Dusk Wallet before trying again.", {
     reason: "outcome_unknown",
@@ -349,7 +349,10 @@ export function startConnectResponder({
 
   function assertLive() {
     if (terminated || openerGone()) {
-      throw rpcError(DISCONNECTED, "The requesting app is no longer available. Nothing was signed.", { reason: "opener_unreachable" });
+      throw rpcError(DISCONNECTED, "The requesting app is no longer available. Nothing was signed.", {
+        reason: "opener_unreachable",
+        sent: false,
+      });
     }
   }
 
@@ -450,7 +453,10 @@ export function startConnectResponder({
             if (prior.status === "unknown") throw outcomeUnknownError(requestId, prior.hash);
           }
           if (!(await verifyOpenerLive(requestId))) {
-            throw rpcError(DISCONNECTED, "The requesting app is no longer reachable. Nothing was signed.", { reason: "opener_unreachable" });
+            throw rpcError(DISCONNECTED, "The requesting app is no longer reachable. Nothing was signed.", {
+              reason: "opener_unreachable",
+              sent: false,
+            });
           }
           assertLive();
           // Reserve a durable "pending" receipt BEFORE handing a transaction to the engine:
@@ -599,8 +605,8 @@ export function startConnectResponder({
       return;
     }
     if (msg.type === "CLOSE") {
-      if (!boundOrigin) return;
       // Its reason is a token for logs, never words for this window.
+      // Authenticated by opener source, origin policy, and boot token even before the first REQ.
       terminate(CONNECT_TEXT.closed, { close: true });
       return;
     }
@@ -635,6 +641,7 @@ export function startConnectResponder({
   // 5. Only now: READY, with this boot's fresh token and nothing else.
   try {
     openerWin.postMessage(encodePopupEnvelope({ ...HEADER, type: "READY", boot }), "*");
+    armIdleTimer();
   } catch {
     terminate(CONNECT_TEXT.noOpener);
   }
