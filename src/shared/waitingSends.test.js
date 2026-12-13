@@ -1,21 +1,8 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Amélie's: the Wi-Fi off at Confirm, the extension said "Not sent" a second later and never waited, where the web
 // wallet waits with Cancel and sends it once the network answers. Chen's: such a send vanished when its page went.
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 const WALLET = "wallet-account";
 const NODE = "https://testnet.nodes.dusk.network";
@@ -551,6 +538,19 @@ describe("a payment the engine hands over after the wallet's background started 
     expect(await kept()).toEqual([]);
   });
 
+  it("waits for the engine after a port drop even when the node has no record yet", async () => {
+    localStorage.setItem("dusk_waiting_sends_v1", JSON.stringify({ s1: { ...record(), sendId: "s1", at: 1, hash: "d3", nonce: "9" } }));
+    host.underWay = vi.fn().mockRejectedValueOnce(new Error("Port closed")).mockResolvedValue(false);
+    network.says = "absent";
+    await waiting.followHandedOver(host);
+    expect(await kept()).toMatchObject([{ hash: "d3", waiting: true, unclear: true }]);
+    expect(host.release).not.toHaveBeenCalled();
+    network.says = "in";
+    await waiting.followHandedOver(host);
+    expect(host.follow).toHaveBeenCalledWith(expect.objectContaining({ hash: "d3" }));
+    expect(await kept()).toEqual([]);
+  });
+
   it("is said not sent once the engine is done with it and the node never had it", async () => {
     localStorage.setItem("dusk_waiting_sends_v1", JSON.stringify({ s1: { ...record(), sendId: "s1", at: 1, hash: "d2", nonce: "9" } }));
     vi.resetModules();
@@ -591,6 +591,36 @@ describe("a public payment handed to the node without a clear answer", () => {
     expect(attempt).toHaveBeenLastCalledWith({ found: { hash: "c1", nonce: "131" } });
     // Said Sent, by its ID, till its block's in (forgetWent).
     expect(await kept()).toEqual([expect.objectContaining({ sendId: "s1", hash: "c1", waiting: false, went: expect.any(Number) })]);
+  });
+
+  it("keeps the first attempt unclear if the port closes after the handover was recorded", async () => {
+    const attempt = vi.fn(async ({ found }) => {
+      if (found) return found;
+      await waiting.noteHandingOver("s1", { hash: "c1", nonce: "131" }, host);
+      throw new Error("The message port closed before a response was received.");
+    });
+    const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host }).catch(e => e);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await kept()).toMatchObject([{ hash: "c1", nonce: "131", waiting: true, unclear: true }]);
+    network.answers = true;
+    network.says = "in";
+    await askAgain();
+    expect(await sent).toEqual({ hash: "c1", nonce: "131" });
+    expect(attempt).toHaveBeenLastCalledWith({ found: { hash: "c1", nonce: "131" } });
+  });
+
+  it("does not overwrite a handed-over payment when another command reuses its ID", async () => {
+    const attempt = vi.fn().mockImplementationOnce(handsOverAndLoses("c1")).mockImplementation(({ found }) => found);
+    const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host });
+    await vi.advanceTimersByTimeAsync(0);
+    const duplicate = vi.fn();
+    await expect(waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt: duplicate, host }))
+      .rejects.toMatchObject({ data: { sent: "unknown", hash: "c1" } });
+    expect(duplicate).not.toHaveBeenCalled();
+    network.answers = true;
+    network.says = "in";
+    await askAgain();
+    expect(await sent).toEqual({ hash: "c1", nonce: "131" });
   });
 
   it("keeps a resend unclear when the engine propagated it but its reply port closed", async () => {

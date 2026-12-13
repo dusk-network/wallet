@@ -1,3 +1,4 @@
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The extension's notifications, recorded; nothing is shown. `meta` is the
@@ -48,20 +49,6 @@ vi.mock("../platform/extensionApi.js", () => ({
   tabsUpdate: vi.fn(async (id, { url }) => ext.tabs.push(`${id}:${url}`)),
 }));
 vi.mock("../shared/txStore.js", () => ({ getTxMeta: vi.fn(async () => ext.meta) }));
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 const HASH = "ab".repeat(32);
 const EXPLORER = `https://explorer.testnet.dusk.network/transactions/transaction/?id=${HASH}`;

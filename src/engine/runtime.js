@@ -1,13 +1,8 @@
-import { preloadProtocolDriver, setHandOverHook, startShieldedSync, waitTxExecuted, waitTxRemoved } from "../shared/walletEngine.js";
+import { preloadProtocolDriver, setHandOverHook, startShieldedSync } from "../shared/walletEngine.js";
 import { callEngine } from "./methods.js";
 import { serializeError } from "../shared/transport.js";
 import { keepPrimaryNamesWith } from "../shared/duskNames.js";
-import {
-  executionBlockHeight,
-  executionEventError,
-  executionEventOk,
-  waitForTxExecution,
-} from "../shared/txExecution.js";
+import { followTransaction } from "./txFollower.js";
 import { getExtensionApi, runtimeSendMessage } from "../platform/extensionApi.js";
 
 // ---------------------------------------------------------------------------
@@ -28,66 +23,8 @@ async function watchTxExecuted(hash, epoch) {
   activeTxWatches.add(hash);
 
   try {
-    const timeoutMs = 180_000;
-    const removedWatcher = waitTxRemoved(hash, { timeoutMs })
-      .catch((e) => {
-        if (/removed watcher not available/i.test(String(e?.message ?? e))) {
-          return new Promise(() => {});
-        }
-        throw e;
-      });
-    const event = await waitForTxExecution(
-      waitTxExecuted(hash, { timeoutMs }),
-      removedWatcher,
-      async (removedEvent) => {
-        try {
-          await runtimeSendMessage({
-            type: "DUSK_TX_REMOVED",
-            epoch,
-            hash,
-            reason: executionEventError(removedEvent) || "removed",
-          });
-        } catch {
-          // ignore
-        }
-      }
-    );
-
-    const ok = executionEventOk(event);
-    const error = ok ? "" : executionEventError(event);
-
-    try {
-      await runtimeSendMessage({
-        type: "DUSK_TX_EXECUTED",
-        epoch,
-        hash,
-        ok,
-        error,
-        // Its block, for what reads its events there as it completes (a stake's stDUSK).
-        blockHeight: executionBlockHeight(event),
-      });
-    } catch {
-      // ignore
-    }
-
-    // After a tx is processed, reconcile shielded state so pending phoenix
-    // nullifiers get cleared/marked spent and balances update quickly.
-    startShieldedSync({ force: false }).catch(() => {});
-  } catch (e) {
-    // A watcher timeout/error is not a transaction failure. The tx may still
-    // be in the mempool, and Phoenix nullifiers must remain reserved until
-    // execution/sync proves the spend or a deliberate pending-clear path exists.
-    try {
-      await runtimeSendMessage({
-        type: "DUSK_TX_UNKNOWN",
-        epoch,
-        hash,
-        reason: /timed out/i.test(String(e?.message ?? e))
-          ? "watcher_timeout"
-          : "watcher_unavailable",
-      });
-    } catch {
-      // ignore
+    if (await followTransaction(hash, epoch, runtimeSendMessage)) {
+      startShieldedSync({ force: false }).catch(() => {});
     }
   } finally {
     activeTxWatches.delete(hash);

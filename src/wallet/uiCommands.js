@@ -6,7 +6,10 @@ import { serializeStakeInfo } from "../shared/transport.js";
 import { nativeRewardRate, stakingFigures } from "../shared/rewardRate.js";
 import { contactsStore, forgetWalletContacts } from "../shared/contactsStore.js";
 import { askedOf, proveSendPassword, sendPasswordLimit, setSendPasswordLimit } from "../shared/sendPassword.js";
-import { checkVaultPassword, vaultPhrase } from "../shared/vault.js";
+import { checkAllEndpoints, checkNode, resetNetworkStatus } from "../shared/networkStatus.js";
+import { networkNameFromNodeUrl } from "../shared/network.js";
+import { endpointProblem } from "../shared/securityPolicy.js";
+import { checkVaultPassword, loadVault, vaultPhrase } from "../shared/vault.js";
 import { recoveryWordsMatch } from "@dusk-network/app-core/recovery-words";
 import { applyTxDefaults, defaultGasPriceOf } from "../shared/txDefaults.js";
 import {
@@ -139,12 +142,46 @@ async function sendPasswordCommand(message, host) {
 /** What reads or changes the password on big sends, for the wallet's own pages alone. */
 export const SEND_PASSWORD_COMMANDS = new Set(["DUSK_UI_SEND_PASSWORD_ASKS", "DUSK_UI_SEND_PASSWORD_PROVE", "DUSK_UI_SET_SEND_PASSWORD"]);
 
+export function networkChoice(message) {
+  const nodeUrl = String(message.nodeUrl ?? "").trim();
+  const proverUrl = String(message.proverUrl ?? "").trim();
+  const archiverUrl = String(message.archiverUrl ?? "").trim();
+  const problem = endpointProblem(nodeUrl, "node") || (proverUrl && endpointProblem(proverUrl, "prover")) ||
+    (archiverUrl && endpointProblem(archiverUrl, "archiver"));
+  if (problem) throw rpcError(ERROR_CODES.INVALID_PARAMS, problem);
+  return {
+    nodeUrl, ...(proverUrl && { proverUrl }), ...(archiverUrl && { archiverUrl }),
+    accept: Number.isInteger(message.acceptChain) ? message.acceptChain : null,
+  };
+}
+
+// The host probes the chain before taking its lock and rechecks ownership
+// inside it. Only then change the endpoints and their pinned chain together.
+export async function saveNetwork(choice) {
+  await resetNetworkStatus();
+  const { nodeUrl, proverUrl, archiverUrl, chainId } = await setSettings(choice);
+  const endpoints = { nodeUrl, proverUrl, archiverUrl };
+  return { endpoints, chainId, response: { ok: true, ...endpoints, networkName: networkNameFromNodeUrl(nodeUrl) } };
+}
+
 export async function handleUiCommand(
   message,
   { engineCall, ensureEngineConfigured, getEngineStatus }
 ) {
   const type = message?.type;
 
+  if (type === "DUSK_UI_STATUS") {
+    const vault = await loadVault();
+    const { isUnlocked, accounts } = await getEngineStatus();
+    return { hasVault: Boolean(vault), isUnlocked, accounts };
+  }
+  if (type === "DUSK_UI_CHECK_NODE" || type === "DUSK_UI_CHECK_NETWORK") {
+    const { nodeUrl, proverUrl, archiverUrl } = await getSettings();
+    const networkStatus = type === "DUSK_UI_CHECK_NODE"
+      ? await checkNode(nodeUrl)
+      : await checkAllEndpoints({ nodeUrl, proverUrl, archiverUrl });
+    return { ok: true, networkStatus };
+  }
   if (SEND_PASSWORD_COMMANDS.has(type)) return sendPasswordCommand(message, { engineCall, ensureEngineConfigured, getEngineStatus });
 
   if (type === "DUSK_UI_SET_NFT_SETTINGS") {

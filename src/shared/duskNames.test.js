@@ -1114,6 +1114,6 @@ describe("bundle boundary", () => {
     }
     expect('import { x } from "../shared/duskNames.js";').toMatch(namesCode);
     // The engine checks the names sites get.
-    expect(await read("engine", "runtime.js")).toMatch(/import \{[^}]*\blookupPrimaryName\b[^}]*\} from "\.\.\/shared\/duskNames\.js";/);
+    expect(await read("engine", "methods.js")).toMatch(/import \{[^}]*\blookupPrimaryName\b[^}]*\} from "\.\.\/shared\/duskNames\.js";/);
   });
 });

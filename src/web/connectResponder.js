@@ -15,6 +15,7 @@
 //   the opener right before anything is signed or sent (4900 when it's gone);
 // - key material wiped on terminal completion, CLOSE, opener loss, and pagehide.
 
+import { checkExpected, PINNABLE_METHODS } from "../shared/dappRpc.js";
 import { chainIdFromNodeUrl } from "../shared/chain.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import {
@@ -48,7 +49,7 @@ export const MAX_REQUESTS_PER_POPUP = 4;
 /** Methods after whose answer the window wipes its keys and closes. */
 export const TERMINAL_METHODS = /*#__PURE__*/ new Set(["dusk_sendTransaction", "dusk_signMessage", "dusk_signTypedData", "dusk_signAuth", "dusk_disconnect"]);
 /** Methods REQ.expected pins, checked before the approval and again under the lock. */
-export const PINNABLE_METHODS = /*#__PURE__*/ new Set(["dusk_sendTransaction", "dusk_signMessage", "dusk_signTypedData", "dusk_signAuth"]);
+export { PINNABLE_METHODS };
 // Every method but these needs a connected site; a site that isn't gets the neutral screen.
 // The first two connect one (dappRpc.js asks the person), the others need no connection.
 const UNGATED_METHODS = /*#__PURE__*/ new Set(["dusk_requestProfiles", "dusk_requestShieldedAddress", "dusk_disconnect", "dusk_openPaymentLink"]);
@@ -356,16 +357,6 @@ export function startConnectResponder({
     }
   }
 
-  function checkExpected(expected, { chainId, account }) {
-    if (!expected) return;
-    if (expected.chainId !== undefined && expected.chainId !== chainId) {
-      throw changedError("The wallet's network isn't the one the app expected");
-    }
-    if (expected.account !== undefined && expected.account !== account) {
-      throw changedError("The connected profile isn't the one the app expected");
-    }
-  }
-
   async function processRequest(msg, tracker) {
     const { method, requestId } = msg;
     const origin = boundOrigin;
@@ -402,7 +393,7 @@ export function startConnectResponder({
         return { kind: "neutral" };
       }
       if (PINNABLE_METHODS.has(method) && expected) {
-        checkExpected(expected, { chainId: await gate.chainId(), account: connection.account });
+        checkExpected(expected, { chainId: await gate.chainId(), account: connection.account ?? "" }, changedError);
       }
       if (RECEIPT_METHODS.has(method)) {
         paramsHash = await receiptParamsHash({ method, params, expected });
@@ -444,7 +435,7 @@ export function startConnectResponder({
             throw changedError("Wallet changed while awaiting approval");
           }
           const execChainId = executionContext?.nodeUrl ? chainIdFromNodeUrl(executionContext.nodeUrl) : await gate.chainId();
-          checkExpected(expected, { chainId: execChainId, account: String(executionContext?.account ?? "") });
+          checkExpected(expected, { chainId: execChainId, account: String(executionContext?.account ?? "") }, changedError);
           let key = null;
           if (RECEIPT_METHODS.has(method)) {
             key = receiptKey(String(executionContext?.walletId ?? ""), ctx.approvedRevision);

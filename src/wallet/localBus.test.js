@@ -1,3 +1,4 @@
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import vaults from "../shared/fixtures/vault-v1.json";
@@ -178,20 +179,6 @@ vi.mock("../shared/networkStatus.js", async (importOriginal) => {
     checkNode: (nodeUrl, opts) => (statusChecks.real ? real.checkNode(nodeUrl, opts) : Promise.resolve({ nodeStatus: statusChecks.nodeAnswers ? "online" : "offline", nodeUrl })),
   };
 });
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 const ACCOUNT =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";

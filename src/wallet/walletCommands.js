@@ -4,12 +4,14 @@
 // renamed, and a new password for all of them. Each runs in the wallet
 // lifecycle lock, unlocked, with the engine the host gives.
 
-import { addVaultWallet, changeVaultPassword, removeVaultWallet } from "../shared/vault.js";
+import { clearContacts, keepOnlyContactsOf } from "../shared/contactsStore.js";
+import { listedSettings } from "../shared/nodeNetwork.js";
+import { addVaultWallet, changeVaultPassword, createVault, loadVault, removeVaultWallet } from "../shared/vault.js";
 import { getSettings, setSettings } from "../shared/settings.js";
-import { adoptLegacyPermissions, getPermissions } from "../shared/permissions.js";
+import { adoptLegacyPermissions, clearAllPermissions, getPermissions } from "../shared/permissions.js";
 import { adoptLegacyTxs } from "../shared/txStore.js";
 import { adoptLegacyArrivals } from "../shared/bridgeArrival.js";
-import { forgetWalletData } from "../shared/walletReset.js";
+import { beginReset, clearWalletData, endReset, finishPendingReset, forgetWalletData } from "../shared/walletReset.js";
 import { getAccountNames } from "../shared/accountNames.js";
 import { forgetWallet, getWalletDirectory, noteActiveWallet, normalizeWalletName, setWalletName, walletLabel } from "../shared/wallets.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
@@ -24,6 +26,54 @@ const COMMANDS = new Set([
 ]);
 
 const UNLOCK_TIMEOUT_MS = 120_000;
+
+// Called under the host's lifecycle lock. A restore keeps its reset marker
+// through creation of the replacement vault. A fresh creation must finish
+// any interrupted reset before it can expose a wallet.
+export async function installWallet(message, host) {
+  const { mnemonic, password } = message;
+  if (!mnemonic || !password) throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
+  const restore = message.type === "DUSK_UI_RESTORE_WALLET";
+  host.checkEntry?.(restore);
+  if (!restore && await loadVault()) {
+    throw rpcError(ERROR_CODES.UNAUTHORIZED, "Reset the existing wallet before replacing it");
+  }
+  if ((await host.getEngineStatusStrict())?.isUnlocked) {
+    throw rpcError(ERROR_CODES.UNAUTHORIZED, restore ? "Lock the wallet first" : "Lock or reset the current wallet first");
+  }
+  host.clearStaleEngine?.();
+  const phrase = String(mnemonic);
+  let network;
+  let pending = restore;
+  if (restore) {
+    const keepContactsOf = await host.walletIdOf(phrase);
+    network = listedSettings(String((await getSettings())?.nodeUrl ?? ""));
+    host.beforeRestore?.();
+    await host.lockWallet("restore");
+    await beginReset({ keepContactsOf });
+    await clearAllPermissions();
+    await clearWalletData({ keepContactsOf });
+    await host.clearVault();
+  } else {
+    const reset = await finishPendingReset();
+    pending = reset.pending;
+    if (reset.keepContactsOf) await keepOnlyContactsOf(await host.walletIdOf(phrase));
+    else await clearContacts();
+    host.beforeCreate?.();
+  }
+
+  const wallet = await createVault(mnemonic, password);
+  if (pending) await endReset();
+  if (network) await setSettings(network);
+  if (pending) host.invalidateEngineConfig?.();
+  await host.ensureEngineConfigured();
+  const result = await host.unlock([{ ...wallet, mnemonic: phrase }], wallet, pending);
+  if (!restore && message.fresh === true) {
+    await host.engineCall("dusk_setShieldedCheckpointNow", { profileIndex: 0 }).catch(() => {});
+  }
+  await keepWalletShown(result);
+  return result;
+}
 
 /**
  * Keep what the switcher shows of the wallet unlocked now (`unlocked`, the

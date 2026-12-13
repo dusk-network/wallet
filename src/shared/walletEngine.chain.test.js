@@ -1,3 +1,4 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 
 import { AccountSyncer, AddressSyncer, Bookkeeper, useAsProtocolDriver } from "@dusk/w3sper";
@@ -18,20 +19,6 @@ const TESTNET = "https://testnet.nodes.dusk.network";
 const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const GAS = { limit: "2500000", price: "1" };
 const CONTRACT = `0x${"ab".repeat(32)}`;
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 // The core's calls that sign: public ones run; shielded ones need real notes,
 // so they stop there and a test reads what they were given.

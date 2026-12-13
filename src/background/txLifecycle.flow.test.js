@@ -1074,6 +1074,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.classifyTxPresence.mockResolvedValue({ state: "executed_success", tx: {} });
       await overview();
       await soon(async () => expect(await kept()).toBe("executed"));
+      expect(mocks.classifyTxPresence).toHaveBeenCalledTimes(1);
     });
 
     it("asks nothing of a send that's done", async () => {
@@ -1579,6 +1580,8 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     it("keeps a waiting payment with its transaction's ID as the engine hands it over, for the engine's page alone", async () => {
       const { getTxMeta } = await import("../shared/txStore.js");
+      const { engineCall } = await import("./engineHost.js");
+      engineCall.mockImplementation(async method => method === "dusk_sendUnderWay" ? { underWay: false } : true);
       // Kept by a background that stopped during its try: the engine still hands it over.
       localStorage.setItem(
         "dusk_waiting_sends_v1",

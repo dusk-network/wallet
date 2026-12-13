@@ -44,7 +44,7 @@
 
 import { STORAGE_KEYS } from "./storage.js";
 import { keyedStore } from "./keyedStore.js";
-import { SEND_CANCELLED_TEXT, unreachable, unreachableBeforeSent } from "./sendOutcome.js";
+import { markSent, SEND_CANCELLED_TEXT, unreachable, unreachableBeforeSent } from "./sendOutcome.js";
 
 export { SEND_CANCELLED_TEXT };
 
@@ -199,25 +199,29 @@ function inPlaceOf(error) {
 }
 
 // The payments waiting here, the oldest first: { sendId, record, attempt,
-// resolve, reject, state: "waiting" | "sending" | "unclear" | "held" |
+// resolve, reject, state: "first" | "waiting" | "sending" | "unclear" | "held" |
 // "replacing" | "settled", handedOver, stopping, refused, heldAt, accepted,
 // replacing }. "unclear": handed over without a clear answer, to be looked up
 // on the node; "held": its account sent something else while it waited, the
 // nonce then (`heldAt`), and it waits for Send it too, which takes that as
 // seen (`accepted`); "replacing": held, and another being sent in its place
 // from Send it too's Review (that one's `replacing`), till that one goes out.
-const queue = [];
-// Payments being tried the first time, before any waited, by their ID, with
-// what's kept of them (`record`): one called off meanwhile (`cancelled`) never
-// waits after its try; one handed over (`handedOver`) isn't said to have
-// nothing gone.
-const firstTries = new Map();
+// First attempts run concurrently until one starts waiting. On entering
+// the retry loop a payment takes its place at the tail in transition order.
+const sends = new Map();
+const queued = () => [...sends.values()].filter(item => item.state !== "first");
+
+function finish(item) {
+  item.state = "settled";
+  if (sends.get(item.sendId) === item) sends.delete(item.sendId);
+}
+
 let looping = false;
 // Ends the pause between asks at once: a payment joined, or the browser's back online.
 let wake = () => {};
 
 // Whether a payment is under way here: waiting, being tried, or looked up.
-const active = (sendId) => firstTries.has(sendId) || queue.some((item) => item.sendId === sendId && item.state !== "settled");
+const active = sendId => sends.has(sendId);
 
 // ----------------------------------------------------------------------------
 // What's kept on the device
@@ -299,9 +303,13 @@ const samePayment = (kept, again) => SAME_PAYMENT.every((key) => (key === "accou
 // (`replaces`): that one, as it was, or null where it isn't one to replace.
 // Another payment, or one from another wallet, profile or network, is refused,
 // and the one Home said wasn't sent stays as it was.
-const replacingNow = (sendId) => queue.some((item) => item.sendId === sendId && item.state === "replacing");
+const replacingNow = (sendId) => sends.get(sendId)?.state === "replacing";
 async function keepInPlace(record, replaces, opts) {
   const res = await changeKept((kept) => {
+    // A second command must never replace a live promise or its recovery evidence.
+    if (active(record.sendId) || Object.hasOwn(kept, record.sendId)) {
+      throw maybeSent(new Error("This payment ID is already in use."), kept[record.sendId]?.hash);
+    }
     const prior = replaces && replaces !== record.sendId && kept[replaces] && !kept[replaces].hash && (!active(replaces) || replacingNow(replaces)) ? kept[replaces] : null;
     if (prior && !samePayment(prior, record)) throw new Error(NOT_IN_PLACE_TEXT);
     if (prior) delete kept[replaces];
@@ -460,9 +468,7 @@ async function sentWhileHeld(item, host, now) {
 // in the place of a held one (`replacing`) that never went out, called off or
 // turned down, gives it back held; one that went, that one goes.
 function settle(item, how, error, opts) {
-  item.state = "settled";
-  const at = queue.indexOf(item);
-  if (at >= 0) queue.splice(at, 1);
+  finish(item);
   const held = item.replacing;
   if (how === "cancelled" || (how === "failed" && held?.state === "replacing")) {
     return forgetFor(item.sendId, item.prior, opts)
@@ -485,9 +491,7 @@ function settle(item, how, error, opts) {
 // sent, in its place. Its record went as that one was kept in its place.
 function replacedBy(held) {
   if (held?.state !== "replacing") return;
-  held.state = "settled";
-  const at = queue.indexOf(held);
-  if (at >= 0) queue.splice(at, 1);
+  finish(held);
   held.reject(inPlaceOf(sendCancelled()));
 }
 
@@ -521,35 +525,14 @@ async function keptRecord(sendId) {
 // transaction's ID: it's looked up on the node, or followed by that ID, the
 // next time the wallet asks (followHandedOver), and isn't said not sent.
 async function keepHandedOver(item, hash, stopped, opts) {
-  item.state = "settled";
-  const at = queue.indexOf(item);
-  if (at >= 0) queue.splice(at, 1);
+  finish(item);
   await changeKept((kept) => {
     if (kept[item.sendId]) kept[item.sendId] = { ...kept[item.sendId], hash, ...(stopped ? { stopped } : {}) };
   }, opts).catch(() => {});
 }
 
-// An error that says its payment may have gone out, with its ID.
-function maybeSent(failure, hash) {
-  const error = failure instanceof Error ? failure : new Error(String(failure?.message ?? failure));
-  try {
-    error.data = { ...(error.data && typeof error.data === "object" ? error.data : {}), sent: "unknown", ...(hash ? { hash } : {}) };
-  } catch {
-    // A frozen error says what it says.
-  }
-  return error;
-}
-
-// An error that says nothing went out, with its own words.
-function notSent(failure) {
-  const error = failure instanceof Error ? failure : new Error(String(failure?.message ?? failure));
-  try {
-    error.data = { ...(error.data && typeof error.data === "object" ? error.data : {}), sent: false };
-  } catch {
-    // A frozen error says what it says.
-  }
-  return error;
-}
+const maybeSent = (error, hash) => markSent(error, { sent: "unknown", ...(hash && { hash }) });
+const notSent = error => markSent(error, { sent: false });
 
 // A pause before the network is asked again: over after a while, as the
 // browser says it's back online, as the wallet's page shows again (a phone
@@ -599,6 +582,16 @@ async function endUnsent(item, host, ended, error) {
   item.reject(notSent(error ?? new Error(NOT_SENT_TEXT[ended] ?? REPLACED_TEXT)));
 }
 
+async function completeAttempt(item, result) {
+  if (result?.txPersisted === false) {
+    replacedBy(item.replacing);
+    await keepHandedOver(item, String(result?.result?.hash || item.handedOverHash || item.record?.hash || ""));
+  } else {
+    settle(item, "out");
+  }
+  item.resolve(result);
+}
+
 // A payment handed over without a clear answer, looked up on the node once
 // it answers: found, it went; nowhere, and its nonce unused, the transaction
 // made for it goes out again, once, as it is; the account's transaction at
@@ -625,13 +618,7 @@ async function settleUnclear(item, host) {
       return false;
     }
     if (item.state === "settled") return true;
-    if (result?.txPersisted === false) {
-      replacedBy(item.replacing);
-      await keepHandedOver(item, String(result?.result?.hash || hash || ""));
-    } else {
-      settle(item, "out");
-    }
-    item.resolve(result);
+    await completeAttempt(item, result);
     return true;
   }
   if (state === "replaced") {
@@ -655,13 +642,7 @@ async function settleUnclear(item, host) {
   }
   if (item.state === "settled") return true;
   if (!failure) {
-    if (result?.txPersisted === false) {
-      replacedBy(item.replacing);
-      await keepHandedOver(item, String(result?.result?.hash || item.handedOverHash || item.record?.hash || ""));
-    } else {
-      settle(item, "out");
-    }
-    item.resolve(result);
+    await completeAttempt(item, result);
     return true;
   }
   // Nothing of it here to send again (the engine started again meanwhile): it won't go out from here.
@@ -692,7 +673,7 @@ async function settleUnclear(item, host) {
 async function follow(host, { now = false } = {}) {
   if (looping) return;
   looping = true;
-  const pending = () => queue.some((item) => item.state === "waiting" || item.state === "unclear");
+  const pending = () => queued().some((item) => item.state === "waiting" || item.state === "unclear");
   let paused = !now;
   try {
     while (pending()) {
@@ -700,7 +681,7 @@ async function follow(host, { now = false } = {}) {
       paused = true;
       if (!pending()) break;
       if (!(await host.answers().catch(() => false))) continue;
-      for (const item of [...queue]) {
+      for (const item of queued()) {
         if (item.state === "unclear") {
           if (!(await settleUnclear(item, host))) break;
           continue;
@@ -732,13 +713,7 @@ async function follow(host, { now = false } = {}) {
         // Called off, or ended by a lock, while it was tried: said already.
         if (item.state === "settled") continue;
         if (!failure) {
-          if (result?.txPersisted === false) {
-            replacedBy(item.replacing);
-            await keepHandedOver(item, String(result?.result?.hash || item.handedOverHash || item.record?.hash || ""));
-          } else {
-            settle(item, "out");
-          }
-          item.resolve(result);
+          await completeAttempt(item, result);
           continue;
         }
         // Stopped as it was tried, as the wallet locked or its engine closed:
@@ -805,7 +780,8 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
   // said not sent in its place; where this one never goes out, it's held
   // again, as it was (Astra's: one turned down for its balance or gas took
   // the held payment with it).
-  const held = replaces ? queue.find((item) => item.sendId === String(replaces) && item.state === "held") : null;
+  const previous = replaces && sends.get(String(replaces));
+  const held = previous?.state === "held" ? previous : null;
   if (held) held.state = "replacing";
   // Kept before anything else happens to it: a wallet that closes from here
   // on finds it, and says what came of it. Not kept, it isn't sent.
@@ -814,13 +790,12 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
     prior = await keepInPlace(kept, String(replaces ?? ""), fence ? { fence } : undefined);
   } catch (error) {
     heldAgain(held, host);
+    if (error?.data?.sent === "unknown") throw error;
     throw notSent(error);
   }
-  let unclear = false;
-  let unclearHash = "";
-  if (!queue.some((item) => item !== held)) {
-    const first = { cancelled: false, handedOver: false, record: kept, replacing: held };
-    firstTries.set(sendId, first);
+  const item = { sendId, record: kept, attempt, prior, replacing: held, host, state: "first", handedOver: false };
+  if (!queued().some(other => other !== held)) {
+    sends.set(sendId, item);
     host.changed?.();
     try {
       const result = await attempt({ waited: false });
@@ -833,14 +808,14 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
     } catch (error) {
       // Revoked tab teardown: do not mutate shared WAITING_SENDS or enter local retry queue.
       // The new owner tab reconciles handed-over records (with hash) and treats un-handed ones as ended.
-      if (first.revoked) {
-        if (error?.data?.sent === "unknown" || first.handedOver) {
-          throw maybeSent(error, String(first.handedOverHash || error?.data?.hash || ""));
+      if (item.revoked) {
+        if (error?.data?.sent === "unknown" || item.handedOver) {
+          throw maybeSent(error, String(item.handedOverHash || error?.data?.hash || ""));
         }
-        throw sendCancelled(NOT_SENT_TEXT[first.revokedWhy] ?? NOT_SENT_TEXT.locked);
+        throw sendCancelled(NOT_SENT_TEXT[item.revokedWhy] ?? NOT_SENT_TEXT.locked);
       }
       // Called off as it was tried: nothing went out, and it never waits after.
-      if (first.cancelled && error?.data?.sent !== "unknown") {
+      if (item.cancelled && !item.handedOver && error?.data?.sent !== "unknown") {
         await forgetFor(sendId, prior).catch(() => {});
         heldAgain(held, host);
         throw sendCancelled();
@@ -848,32 +823,32 @@ export async function sendWhenReachable({ sendId, record, attempt, host, replace
       // Handed over with no clear answer: a public one is looked up on the
       // node once it answers; a shielded one is followed by its ID (the
       // host keeps it so), and its record goes only after TXS persistence succeeds.
-      if (error?.data?.sent === "unknown") {
+      if (error?.data?.sent === "unknown" || (item.handedOver && error?.data?.sent !== false)) {
         replacedBy(held);
-        const h = await handedOverHash(sendId, error);
+        const h = item.handedOverHash || await handedOverHash(sendId, error);
         if (!checkedOnNode(kept) || !h) {
-          if (error?.data?.txPersisted !== false) {
+          if (error?.data?.sent === "unknown" && error?.data?.txPersisted !== false) {
             await forget(sendId).catch(() => {});
           }
-          throw error;
+          throw maybeSent(error, h);
         }
-        unclear = true;
-        unclearHash = h;
+        Object.assign(item, { handedOver: true, handedOverHash: h, prior: null, replacing: null });
       } else if (!unreachableBeforeSent(error)) {
         // Turned down: Send said why, and one sent again from Home is said
         // not sent there again, as it was, as is one held.
-        await forgetFor(sendId, first.handedOver ? null : prior).catch(() => {});
-        if (first.handedOver) replacedBy(held);
+        await forgetFor(sendId, item.handedOver ? null : prior).catch(() => {});
+        if (item.handedOver) replacedBy(held);
         else heldAgain(held, host);
         throw error;
       }
     } finally {
-      firstTries.delete(sendId);
+      finish(item);
     }
   }
   return new Promise((resolve, reject) => {
-    queue.push({ sendId, record: kept, attempt, resolve, reject, state: unclear ? "unclear" : "waiting", handedOver: unclear, ...(unclearHash ? { handedOverHash: unclearHash } : {}), prior: unclear ? null : prior, ...(held && !unclear ? { replacing: held, host } : {}) });
-    tellWaits(host, sendId, true, unclear);
+    Object.assign(item, { resolve, reject, state: item.handedOver ? "unclear" : "waiting" });
+    sends.set(sendId, item);
+    tellWaits(host, sendId, true, item.handedOver);
     wake();
     follow(host).catch(() => {});
   });
@@ -892,13 +867,12 @@ export async function cancelWaitingSend(sendId, host) {
   const id = String(sendId ?? "");
   if (!id) return false;
   // Its first try under way: the engine settles it, and its try won't wait after.
-  const first = firstTries.get(id);
-  if (first) {
+  const item = sends.get(id);
+  if (item?.state === "first") {
     const { cancelled } = await host.cancelInEngine(id).catch(() => ({ cancelled: false }));
-    if (cancelled) first.cancelled = true;
+    if (cancelled) item.cancelled = true;
     return cancelled;
   }
-  const item = queue.find((each) => each.sendId === id);
   // Handed over already: it may have gone out, and is looked up, not called off.
   if (item?.handedOver && item.state !== "settled") return false;
   // Between tries, or held for Send it too (its Don't send): nothing of it is
@@ -931,8 +905,8 @@ export async function cancelWaitingSend(sendId, host) {
  * @returns {Promise<boolean>}
  */
 export async function sendHeld(sendId, host) {
-  const item = queue.find((each) => each.sendId === String(sendId ?? "") && each.state === "held");
-  if (!item) return false;
+  const item = sends.get(String(sendId ?? ""));
+  if (item?.state !== "held") return false;
   item.accepted = item.heldAt;
   item.state = "waiting";
   await changeKept((kept) => {
@@ -961,7 +935,7 @@ export async function sendHeld(sendId, host) {
  */
 export async function stopWaitingSends(why, host, { engineGone = false, lock } = {}) {
   const writeOpts = lock === false ? { lock: false } : undefined;
-  const items = queue.filter((item) => item.state !== "settled");
+  const items = queued();
   await Promise.all(
     items.map(async (item) => {
       // One being tried is called off where it's handed over; one handed
@@ -994,16 +968,15 @@ export async function stopWaitingSends(why, host, { engineGone = false, lock } =
  * Items already handed to the node (or unclear) reject with `sent: "unknown"` (never `sent: false`).
  */
 export function dropLocalWaitingQueue(why = "locked") {
-  for (const first of firstTries.values()) {
-    first.revoked = true;
-    first.revokedWhy = why;
-    if (!first.handedOver) first.cancelled = true;
-  }
-  const items = queue.splice(0, queue.length);
-  for (const item of items) {
-    if (item.state === "settled") continue;
+  for (const item of [...sends.values()]) {
+    if (item.state === "first") {
+      item.revoked = true;
+      item.revokedWhy = why;
+      if (!item.handedOver) item.cancelled = true;
+      continue;
+    }
     const wasUnclear = item.state === "unclear";
-    item.state = "settled";
+    finish(item);
     item.stopping = why;
     const hash = String(item.handedOverHash || item.record?.hash || "");
     if (item.handedOver || wasUnclear || hash) {
@@ -1034,10 +1007,11 @@ export function waitingForNetwork() {
     lux: String(record?.lux ?? ""),
     memo: String(record?.memo ?? ""),
   });
+  const items = [...sends.values()].filter(item => !item.handedOver && !item.cancelled && !item.revoked);
   return [
-    ...[...firstTries].filter(([, first]) => !first.handedOver && !first.cancelled && !first.revoked).map(([sendId, first]) => of(sendId, first.record)),
-    ...queue.filter((item) => (item.state === "waiting" || item.state === "sending") && !item.handedOver).map((item) => of(item.sendId, item.record)),
-  ];
+    ...items.filter(item => item.state === "first"),
+    ...items.filter(item => item.state === "waiting" || item.state === "sending"),
+  ].map(item => of(item.sendId, item.record));
 }
 
 /**
@@ -1060,9 +1034,7 @@ export async function waitingSendsOf({ walletId, nodeUrl }) {
   return Object.values(kept)
     .filter((record) => record?.walletId === walletId && record?.nodeUrl === nodeUrl)
     .map((record) => {
-      const first = firstTries.get(record.sendId);
-      if (first) return { ...record, ended: undefined, waiting: true, waits: false, ...(first.handedOver ? { unclear: true } : {}) };
-      const item = queue.find((each) => each.sendId === record.sendId && each.state !== "settled");
+      const item = sends.get(record.sendId);
       if (item?.state === "held") return { ...record, ended: undefined, waiting: true, waits: false, held: true };
       if (item) {
         const { held: _held, ...waiting } = record;
@@ -1138,16 +1110,11 @@ export async function noteHandingOver(sendId, sent, host, { lock } = {}) {
     return true;
   }, lock === false ? { lock: false } : undefined);
   if (!kept) return false;
-  const first = firstTries.get(id);
-  const item = queue.find((each) => each.sendId === id && each.state !== "settled");
-  if (first) {
-    first.handedOver = true;
-    first.handedOverHash = txHash;
-  }
+  const item = sends.get(id);
   // Handed over: what it took the place of never comes back.
   if (item) Object.assign(item, { handedOver: true, handedOverHash: txHash, prior: null });
-  replacedBy(first?.replacing ?? item?.replacing);
-  if (first || item) tellWaits(host, id, false, true);
+  replacedBy(item?.replacing);
+  if (item) tellWaits(host, id, false, true);
   // Fire-and-forget: never await followHandedOver inside the handover hook because
   // callers (e.g. attempt under WALLET_LIFECYCLE_LOCK) may hold a lock that an in-flight
   // followHandedOver is waiting to acquire.
@@ -1191,7 +1158,9 @@ export async function followHandedOver(host, { every = 0, txEpoch } = {}) {
       try {
         if (!canCommit()) break;
         // Still being handed over: neither said not sent nor followed, till it's done.
-        if (typeof host.underWay === "function" && (await Promise.resolve().then(() => host.underWay(record.sendId)).catch(() => false))) continue;
+        // A dropped engine port gives no proof the handover finished. The
+        // surrounding catch leaves the record for the next recovery pass.
+        if (host.underWay && await host.underWay(record.sendId) !== false) continue;
         if (!checkedOnNode(record) || !record.account || !record.nonce || typeof host.check !== "function") {
           const followed = await host.follow({ record, hash: record.hash, unclear: true, txEpoch: epoch, ...(session !== null ? { session } : {}) });
           if (followed === false) break;

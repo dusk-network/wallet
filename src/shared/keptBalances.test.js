@@ -1,21 +1,8 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Chen's on Firefox for Android: opened with no signal, the wallet showed "—" for every balance while saying
 // they "may be out of date". Lena's: the stake's figure kept, but nothing said it couldn't be read.
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 const NODE = "https://testnet.nodes.dusk.network";
 const place = { nodeUrl: NODE, account: "profile-1-account" };

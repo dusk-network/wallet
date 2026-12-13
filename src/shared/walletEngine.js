@@ -26,7 +26,7 @@ import { parseSozuPoolState } from "./sozuAdapter.js";
 import { blockedRecipient } from "./recipientBlocklist.js";
 import { askNodeChainId, chainIdForNode, chainRefusal, networkKeyOf, networkOf, noteChainId } from "./nodeNetwork.js";
 import { isRefusal, nodeRefusalText, propagationError } from "./nodeRefusal.js";
-import { SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
+import { markSent, SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
 
 import {
   clearNotes,
@@ -212,35 +212,14 @@ function toBigIntLike(v) {
   return null;
 }
 
-function toProgress01(v) {
-  // Convert common shapes (number/string/bigint) into a 0..1 float.
-  // Returns null when unknown.
-  try {
-    if (typeof v === "number" && Number.isFinite(v)) {
-      if (v > 1 && v <= 100) return v / 100;
-      if (v > 100 && v <= 10000) return v / 10000;
-      return v;
-    }
-    if (typeof v === "bigint") {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return null;
-      if (n > 1 && n <= 100) return n / 100;
-      if (n > 100 && n <= 10000) return n / 10000;
-      return n;
-    }
-    if (typeof v === "string") {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return null;
-      if (n > 1 && n <= 100) return n / 100;
-      if (n > 100 && n <= 10000) return n / 10000;
-      return n;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+function toProgress01(value) {
+  if (!["number", "bigint", "string"].includes(typeof value)) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  if (n > 1 && n <= 100) return n / 100;
+  if (n > 100 && n <= 10_000) return n / 10_000;
+  return n;
 }
-
 
 function ratioBigInt(num, den) {
   try {
@@ -1924,18 +1903,6 @@ export function forgetHandedOver({ sendId } = {}) {
   return { forgotten: true };
 }
 
-// An error with what's known of whether its send went out added to its data.
-function markSent(error, said) {
-  let err = error instanceof Error ? error : new Error(String(error?.message ?? error));
-  try {
-    err.data = { ...(err.data && typeof err.data === "object" ? err.data : {}), ...said };
-  } catch {
-    // A frozen transport error must still carry the handover outcome.
-    err = Object.assign(new Error(err.message), { name: err.name, data: { ...err.data, ...said } });
-  }
-  return err;
-}
-
 /**
  * The chain ID to sign for: the one this node is fixed to (nodeNetwork.js),
  * asked of the node again first. A node that says another, or a chain that
@@ -1982,15 +1949,6 @@ function patchNetworkEndpoints(network) {
     // Avoid re-patching if nothing changed.
     if (network.__duskPatchedEndpoints && network.__duskProveKey === proveKey) {
       return;
-    }
-
-    // Keep a reference to the original prove implementation for debugging.
-    if (!network.__duskOrigProve && typeof network.prove === "function") {
-      try {
-        network.__duskOrigProve = network.prove.bind(network);
-      } catch {
-        network.__duskOrigProve = network.prove;
-      }
     }
 
     const PROVE_TIMEOUT_MS = 180_000;
@@ -3593,8 +3551,8 @@ export function sendTransaction(params) {
       params && typeof params === "object" ? { ...params, profileIndex } : params
     ).finally(forgetSharedReads);
   }).catch((error) => {
-    // Only the hand-over sends (sayWhetherItWent), and what follows it reads
-    // nothing of the node: a network out of reach otherwise sent nothing.
+    // submit marks every outcome once propagation starts. Only earlier
+    // connection failures are safe to retry as new transactions.
     if (error?.data?.sent === undefined && unreachable(error)) throw markSent(error, { sent: false });
     throw error;
   });
