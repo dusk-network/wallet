@@ -533,8 +533,13 @@ const WALLET_PAGE_COMMANDS = new Set([...SEND_PASSWORD_COMMANDS, "DUSK_UI_RECOVE
 
 // For when a site last used its connection: anything but what any page can ask.
 const OPEN_TO_ALL = new Set(["dusk_getCapabilities", "dusk_chainId", "dusk_openPaymentLink"]);
-// What connects a site: its answer brings the provider state with it.
-const CONNECTS = new Set(["dusk_requestProfiles", "dusk_requestShieldedAddress"]);
+// Methods whose reply carries the current provider state snapshot for the origin.
+const STATE_REPLIES = new Set([
+  "dusk_requestProfiles",
+  "dusk_requestShieldedAddress",
+  "dusk_profiles",
+  "dusk_switchNetwork",
+]);
 
 function noteConnectionUse(origin, request) {
   if (OPEN_TO_ALL.has(String(request?.method ?? ""))) return;
@@ -679,8 +684,8 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         const pressed = typeof message.pressed === "boolean" ? message.pressed : undefined;
         const result = await handleRpc(origin, message.request, { pressed, approvalKey, resume, tabId: sender?.tab?.id }).finally(() => noteConnectionUse(origin, message.request));
         await updateDappActivity(message.request, activityContext);
-        // A connection's answer brings the site the wallet's network, read once it's connected.
-        sendResponse(CONNECTS.has(String(message.request?.method ?? "")) ? { id, result, state: await providerStateFor(origin) } : { id, result });
+        // Session- and network-bearing replies bring the site's current provider state snapshot.
+        sendResponse(STATE_REPLIES.has(String(message.request?.method ?? "")) ? { id, result, state: await providerStateFor(origin) } : { id, result });
         return;
       }
 
