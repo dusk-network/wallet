@@ -10,19 +10,16 @@
 // posts (android/ArrivalJob.kt): made once, kept apart from the 50, and
 // checked, never taken, as each of those notices carries it.
 
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 
-const KEY = STORAGE_KEYS.NOTICE_TOKENS;
+const store = keyedStore(STORAGE_KEYS.NOTICE_TOKENS);
 const KEPT = 50;
 const TOKEN = /^[0-9a-f]{32}$/;
 // A wallet's token for money coming in is kept by this key and the wallet.
 const INCOMING = "in:";
 
-async function read() {
-  const all = (await storage.get(KEY))?.[KEY];
-  return all && typeof all === "object" && !Array.isArray(all) ? all : {};
-}
+const read = store.read;
 
 const randomToken = () => [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -34,8 +31,7 @@ const randomToken = () => [...globalThis.crypto.getRandomValues(new Uint8Array(1
  * @returns {Promise<string>}
  */
 export function noticeTokenFor(hash, wallet = "") {
-  return withStorageLock(KEY, async () => {
-    const all = await read();
+  return store.edit(async (all, save) => {
     if (TOKEN.test(String(all[hash]?.token ?? ""))) return all[hash].token;
     const token = randomToken();
     const entries = Object.entries({ ...all, [hash]: { token, wallet: String(wallet ?? ""), at: Date.now() } });
@@ -43,7 +39,7 @@ export function noticeTokenFor(hash, wallet = "") {
       .filter(([key]) => !key.startsWith(INCOMING))
       .sort(([, a], [, b]) => (Number(b?.at) || 0) - (Number(a?.at) || 0))
       .slice(0, KEPT);
-    await storage.set({ [KEY]: Object.fromEntries([...entries.filter(([key]) => key.startsWith(INCOMING)), ...newest]) });
+    await save(Object.fromEntries([...entries.filter(([key]) => key.startsWith(INCOMING)), ...newest]));
     return token;
   });
 }
@@ -56,11 +52,10 @@ export function noticeTokenFor(hash, wallet = "") {
  */
 export function incomingNoticeToken(wallet) {
   const key = `${INCOMING}${wallet}`;
-  return withStorageLock(KEY, async () => {
-    const all = await read();
+  return store.edit(async (all, save) => {
     if (TOKEN.test(String(all[key]?.token ?? ""))) return all[key].token;
     const token = randomToken();
-    await storage.set({ [KEY]: { ...all, [key]: { token, wallet: String(wallet ?? ""), at: Date.now() } } });
+    await save({ ...all, [key]: { token, wallet: String(wallet ?? ""), at: Date.now() } });
     return token;
   });
 }
@@ -85,12 +80,11 @@ export async function isIncomingNoticeToken(wallet, token) {
  */
 export function takeNoticeToken(hash, token) {
   if (!TOKEN.test(String(token ?? ""))) return Promise.resolve(false);
-  return withStorageLock(KEY, async () => {
-    const all = await read();
+  return store.edit(async (all, save) => {
     if (all[hash]?.token !== token) return false;
     const rest = { ...all };
     delete rest[hash];
-    await storage.set({ [KEY]: rest });
+    await save(rest);
     return true;
   });
 }
@@ -101,9 +95,8 @@ export function takeNoticeToken(hash, token) {
  * @param {string} [wallet]
  */
 export function forgetNoticeTokens(wallet = "") {
-  return withStorageLock(KEY, async () => {
-    if (!wallet) return storage.remove(KEY);
-    const all = await read();
-    await storage.set({ [KEY]: Object.fromEntries(Object.entries(all).filter(([, kept]) => kept?.wallet !== wallet)) });
+  if (!wallet) return store.clear();
+  return store.edit(async (all, save) => {
+    await save(Object.fromEntries(Object.entries(all).filter(([, kept]) => kept?.wallet !== wallet)));
   });
 }

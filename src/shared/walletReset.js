@@ -28,6 +28,7 @@ import { clearPermissions } from "./permissions.js";
 import { clearSettings } from "./settings.js";
 import { clearSiteRecords, forgetWalletSiteRecords } from "./siteRecords.js";
 import { clearShieldedStore, forgetWalletNotes } from "./shieldedStore.js";
+import { keyedStore } from "./keyedStore.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
 import { clearTxs, forgetWalletTxs } from "./txStore.js";
 import { clearWaitingSends, forgetWalletUnsent } from "./waitingSends.js";
@@ -38,6 +39,39 @@ import { forgetWalletRequests, keepOnlyRequestsOf } from "./paymentRequests.js";
 import { forgetAppArrivals } from "../platform/notices.js";
 import { forgetSendDrafts } from "./sendDraftStore.js";
 import { forgetNoticeTokens } from "./noticeTokens.js";
+
+// A reset runs every reset action. Removing one wallet runs only forget
+// actions, each scoped to its ID or accounts. Permissions are cleared by
+// the reset caller before the vault is deleted.
+const stores = () => [
+  { reset: clearTxs, forget: forgetWalletTxs },
+  { reset: clearShieldedStore, forget: forgetWalletNotes },
+  { reset: clearActivityStore, forget: (walletId, accounts) => forgetWalletActivity({ walletId, accounts }) },
+  { reset: clearArrivals, forget: forgetWalletArrivals },
+  { reset: id => id ? keepOnlyContactsOf(id) : clearContacts(), forget: forgetWalletContacts },
+  { reset: keepOnlyAccountNamesOf, forget: forgetAccountNames },
+  { reset: keepOnlyAssetsOf, forget: forgetWalletAssets },
+  { reset: keepOnlyRequestsOf, forget: forgetWalletRequests },
+  { reset: clearWallets },
+  { reset: clearSettings },
+  { reset: clearSiteRecords, forget: forgetWalletSiteRecords },
+  { reset: () => forgetAppArrivals(), forget: forgetAppArrivals },
+  { reset: () => forgetNoticeTokens(), forget: forgetNoticeTokens },
+  { reset: () => forgetSendDrafts(), forget: forgetSendDrafts },
+  { reset: clearWaitingSends, forget: forgetWalletUnsent },
+  { reset: () => forgetKeptBalances(), forget: (_, accounts) => forgetKeptBalances(Array.isArray(accounts) ? accounts : []) },
+  { reset: () => forgetLastSends(), forget: forgetLastSends },
+  { forget: clearPermissions },
+  { forget: forgetWalletWebReceipts },
+  ...[STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES,
+    STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD, STORAGE_KEYS.WEB_CONNECT_RECEIPTS]
+    .map(key => ({ reset: keyedStore(key).clear })),
+];
+
+async function applyToStores(action, id, accounts) {
+  const results = await Promise.allSettled(stores().map(async store => store[action]?.(id, accounts)));
+  return results.every(result => result.status === "fulfilled");
+}
 
 /**
  * Note that a reset began, before anything is cleared: for a restore, with
@@ -55,34 +89,7 @@ export async function beginReset({ keepContactsOf } = {}) {
  * @param {{ keepContactsOf?: string | null }} [opts]
  */
 export async function clearWalletData({ keepContactsOf } = {}) {
-  const contacts = keepContactsOf ? keepOnlyContactsOf(keepContactsOf) : clearContacts();
-  const results = await Promise.allSettled([
-    clearTxs(),
-    clearShieldedStore(),
-    clearActivityStore(),
-    clearArrivals(),
-    contacts,
-    keepOnlyAccountNamesOf(keepContactsOf),
-    keepOnlyAssetsOf(keepContactsOf),
-    keepOnlyRequestsOf(keepContactsOf),
-    clearWallets(),
-    clearSettings(),
-    clearSiteRecords(),
-    // The sends the app on Android looks for while it's away, and their notices and their tokens.
-    forgetAppArrivals(),
-    forgetNoticeTokens(),
-    // A payment typed in Send, kept by the page: in the app, past a restart.
-    forgetSendDrafts(),
-    // Payments from Send that waited for the network, or weren't sent.
-    clearWaitingSends(),
-    // The balances read last, shown where they can't be read.
-    forgetKeptBalances(),
-    // Each wallet's last payment, said in the tab the wallet runs in.
-    forgetLastSends(),
-    // Names checked and rates read, kept by account or by node, and the password on big sends.
-    storage.remove([STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES, STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD, STORAGE_KEYS.WEB_CONNECT_RECEIPTS]),
-  ]);
-  if (results.some((r) => r.status === "rejected")) {
+  if (!await applyToStores("reset", keepContactsOf)) {
     throw new Error("The old wallet's data couldn't be cleared. Try again.");
   }
 }
@@ -145,24 +152,5 @@ async function forgetWalletWebReceipts(walletId) {
 export async function forgetWalletData({ walletId, accounts }) {
   const id = String(walletId ?? "").trim();
   if (!id) return false;
-  const results = await Promise.allSettled([
-    clearPermissions(id),
-    forgetWalletSiteRecords(id),
-    forgetWalletTxs(id),
-    forgetWalletArrivals(id),
-    forgetAccountNames(id),
-    forgetWalletAssets(id),
-    forgetWalletContacts(id),
-    forgetWalletNotes(id),
-    forgetWalletRequests(id),
-    forgetWalletActivity({ walletId: id, accounts }),
-    forgetAppArrivals(id),
-    forgetNoticeTokens(id),
-    forgetSendDrafts(id),
-    forgetWalletUnsent(id),
-    forgetKeptBalances(Array.isArray(accounts) ? accounts : []),
-    forgetLastSends(id),
-    forgetWalletWebReceipts(id),
-  ]);
-  return results.every((r) => r.status === "fulfilled");
+  return applyToStores("forget", id, accounts);
 }

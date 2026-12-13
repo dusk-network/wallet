@@ -20,13 +20,13 @@
 
 import { contactsNamespace } from "./contactsCrypto.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { keyedStore } from "./keyedStore.js";
 
 const RECORDS = STORAGE_KEYS.CONTACTS;
 const PLAIN = STORAGE_KEYS.ADDRESS_BOOK;
 const LIMIT = 200;
 
-const one = (fn) => withStorageLock(RECORDS, fn);
+const { locked: one, read: readRecords } = keyedStore(RECORDS);
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /**
@@ -238,7 +238,7 @@ export function clearContacts() {
 export function keepOnlyContactsOf(walletId) {
   return one(async () => {
     const namespace = await contactsNamespace(walletId);
-    const records = (await storage.get(RECORDS))?.[RECORDS];
+    const records = await readRecords();
     const own = isObject(records) && Object.hasOwn(records, namespace) ? records[namespace] : null;
     if (own) await storage.set({ [RECORDS]: { [namespace]: own } });
     await storage.remove(own ? PLAIN : [RECORDS, PLAIN]);
@@ -252,7 +252,7 @@ export function keepOnlyContactsOf(walletId) {
 export function forgetWalletContacts(walletId) {
   return one(async () => {
     const namespace = await contactsNamespace(walletId);
-    const records = (await storage.get(RECORDS))?.[RECORDS];
+    const records = await readRecords();
     if (!isObject(records) || !Object.hasOwn(records, namespace)) return;
     const { [namespace]: _gone, ...rest } = records;
     await storage.set({ [RECORDS]: rest });

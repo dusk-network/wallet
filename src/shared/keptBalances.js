@@ -7,8 +7,8 @@
 // `sozu`: Sozu's status, with what the profile holds there).
 // A reset forgets them all, and removing a wallet its own (walletReset.js).
 
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 
 const KEY = STORAGE_KEYS.KEPT_BALANCES;
 
@@ -26,15 +26,12 @@ const KEYS = [...new Set(Object.values(KEY_OF))];
 // writing, to write its own over it (round 40's second review: two windows'
 // Staking each wrote back the map it read, and the one written last dropped
 // the other's account).
-const underLock = (key, fn) => withStorageLock(key, fn);
+const stores = Object.fromEntries(KEYS.map(key => [key, keyedStore(key)]));
 
 // One profile's on one node.
 const placeOf = ({ nodeUrl, account }) => `${String(nodeUrl ?? "")}\n${String(account ?? "")}`;
 
-async function readAll(key = KEY) {
-  const all = (await storage.get(key))?.[key];
-  return all && typeof all === "object" && !Array.isArray(all) ? all : {};
-}
+
 
 // Writes one after another: each reads what the one before wrote.
 let writes = Promise.resolve();
@@ -55,8 +52,7 @@ export function keepBalances(place, read) {
       // The parts read now that are kept under this key.
       const parts = Object.keys(KEY_OF).filter((name) => KEY_OF[name] === key && read?.[name] && typeof read[name] === "object");
       if (!parts.length) continue;
-      await underLock(key, async () => {
-        const all = await readAll(key);
+      await stores[key].edit(async (all, save) => {
         const was = all[at] ?? {};
         const kept = { ...was };
         // A part read now, with when: written as it changes, and once a minute
@@ -68,7 +64,7 @@ export function keepBalances(place, read) {
         }
         if (JSON.stringify(kept) === JSON.stringify(was)) return;
         all[at] = kept;
-        await storage.set({ [key]: all });
+        await save(all);
       });
     }
   });
@@ -85,7 +81,7 @@ export async function keptBalancesOf(place) {
   if (!place?.nodeUrl || !place?.account) return null;
   await writes;
   const at = placeOf(place);
-  const parts = (await Promise.all(KEYS.map(async (key) => (await readAll(key))[at]))).filter((part) => part && typeof part === "object");
+  const parts = (await Promise.all(KEYS.map(async (key) => (await stores[key].read())[at]))).filter((part) => part && typeof part === "object");
   return parts.length ? Object.assign({}, ...parts) : null;
 }
 
@@ -118,13 +114,12 @@ export async function withKeptBalances(place, read, { stakeRead = true } = {}) {
 export async function forgetKeptBalances(accounts) {
   await writes;
   if (!accounts) {
-    await Promise.all(KEYS.map((key) => underLock(key, () => storage.remove(key))));
+    await Promise.all(KEYS.map((key) => stores[key].clear()));
     return;
   }
   const gone = new Set(accounts.map(String));
   for (const key of KEYS) {
-    await underLock(key, async () => {
-      const all = await readAll(key);
+    await stores[key].edit(async (all, save) => {
       let changed = false;
       for (const at of Object.keys(all)) {
         if (gone.has(at.split("\n")[1])) {
@@ -132,7 +127,7 @@ export async function forgetKeptBalances(accounts) {
           changed = true;
         }
       }
-      if (changed) await storage.set({ [key]: all });
+      if (changed) await save(all);
     });
   }
 }

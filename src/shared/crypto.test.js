@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { deriveVaultKey, encryptMnemonic, decryptMnemonic, newKeySalt, serializeEncryptInfo, deserializeEncryptInfo } from "./crypto.js";
+import { deriveVaultKey, decryptMnemonicWithKey, newKeySalt, serializeEncryptInfo, deserializeEncryptInfo } from "./crypto.js";
+
+import { encryptMnemonic } from "./fixtures/sealedPhrase.js";
 
 const hasWebCrypto = typeof globalThis.crypto?.subtle !== "undefined";
 
@@ -28,7 +30,7 @@ const hasWebCrypto = typeof globalThis.crypto?.subtle !== "undefined";
     const serial = serializeEncryptInfo(enc);
     const deserial = deserializeEncryptInfo(serial);
 
-    const dec = await decryptMnemonic(deserial, pwd);
+    const dec = await decryptMnemonicWithKey(deserial, await deriveVaultKey(pwd, deserial.salt, deserial.iterations));
     expect(dec).toBe(mnemonic);
   });
 

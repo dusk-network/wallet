@@ -13,9 +13,13 @@ import {
   deriveBlsSecretKeyFromSeed,
   signBlsMessageBytes,
   signProfileTypedDataDigest,
-  verifyBlsDigestSignature,
-  verifyTypedDataDigestSignature,
+  BLS_SIGN_DST,
 } from "./blsDigest.js";
+
+const verifyBlsDigestSignature = (pk, digest, signature) =>
+  bls12_381.verifyShortSignature(signature, digest, pk, { DST: BLS_SIGN_DST });
+const verifyTypedDataDigestSignature = (pk, digest, signature) =>
+  verifyBlsDigestSignature(pk, buildTypedDataSignedMessage(digest), signature);
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -92,8 +96,6 @@ describe("blsDigest module surface", () => {
       "deriveBlsSecretKeyFromSeed",
       "signBlsMessageBytes",
       "signProfileTypedDataDigest",
-      "verifyBlsDigestSignature",
-      "verifyTypedDataDigestSignature",
     ]);
   });
 

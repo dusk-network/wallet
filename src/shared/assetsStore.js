@@ -1,6 +1,6 @@
-import { withStorageLock } from "./storageLock.js";
+import { keyedStore } from "./keyedStore.js";
 import { bytesToHex, hexToBytes } from "./bytes.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { STORAGE_KEYS } from "./storage.js";
 
 function normalizeWalletId(walletId) {
   const id = String(walletId ?? "").trim();
@@ -68,222 +68,69 @@ function normalizeTokenDriver(driver) {
   throw new Error(`Unsupported token driver: ${raw}`);
 }
 
-async function getAll() {
-  const res = await storage.get({ [STORAGE_KEYS.ASSETS]: {} });
-  const all = res?.[STORAGE_KEYS.ASSETS];
-  return all && typeof all === "object" ? all : {};
+const assets = keyedStore(STORAGE_KEYS.ASSETS);
+
+function location(walletId, networkKey, profileIndex) {
+  return [normalizeWalletId(walletId), normalizeNetworkKey(networkKey), normalizeProfileIndex(profileIndex)];
 }
 
-async function setAll(next) {
-  await storage.set({ [STORAGE_KEYS.ASSETS]: next });
+function bucket(all, [id, net, idx]) {
+  const profile = all[id]?.[net]?.[idx];
+  return {
+    tokens: Array.isArray(profile?.tokens) ? profile.tokens : [],
+    nfts: Array.isArray(profile?.nfts) ? profile.nfts : [],
+  };
 }
 
-function ensureBuckets(all, walletId, networkKey, profileIndex) {
-  const id = normalizeWalletId(walletId);
-  const net = normalizeNetworkKey(networkKey);
-  const idx = normalizeProfileIndex(profileIndex);
-
-  const w = all?.[id] && typeof all[id] === "object" ? { ...all[id] } : {};
-  const n = w?.[net] && typeof w[net] === "object" ? { ...w[net] } : {};
-  const p = n?.[String(idx)] && typeof n[String(idx)] === "object" ? { ...n[String(idx)] } : {};
-
-  const tokens = Array.isArray(p.tokens) ? [...p.tokens] : [];
-  const nfts = Array.isArray(p.nfts) ? [...p.nfts] : [];
-
-  return { id, net, idx, w, n, p: { ...p, tokens, nfts } };
-}
-
-/**
- * @typedef {Object} WatchedToken
- * @property {"DRC20"} type
- * @property {string} contractId 0x-prefixed 32-byte hex
- * @property {string} name
- * @property {string} symbol
- * @property {number} decimals
- * @property {string=} driver Optional token data-driver hint.
- * @property {number} addedAt
- */
-
-/**
- * @typedef {Object} WatchedNft
- * @property {"DRC721"} type
- * @property {string} contractId 0x-prefixed 32-byte hex
- * @property {string} tokenId u64 decimal string
- * @property {string} name
- * @property {string} symbol
- * @property {string} tokenUri
- * @property {number} addedAt
- */
-
-/**
- * @param {string} walletId
- * @param {string} networkKey
- * @param {number} profileIndex
- * @returns {Promise<{tokens: WatchedToken[], nfts: WatchedNft[]}>}
- */
 export async function getWatchedAssets(walletId, networkKey, profileIndex) {
-  const id = normalizeWalletId(walletId);
-  const net = normalizeNetworkKey(networkKey);
-  const idx = normalizeProfileIndex(profileIndex);
-  const all = await getAll();
-  const w = all?.[id];
-  const n = w && typeof w === "object" ? w?.[net] : null;
-  const p = n && typeof n === "object" ? n?.[String(idx)] : null;
-  const tokens = Array.isArray(p?.tokens) ? p.tokens : [];
-  const nfts = Array.isArray(p?.nfts) ? p.nfts : [];
-  return { tokens, nfts };
+  const path = location(walletId, networkKey, profileIndex);
+  return bucket(await assets.read(), path);
 }
 
-/**
- * @param {string} walletId
- * @param {string} networkKey
- * @param {number} profileIndex
- * @param {{contractId: any, name: any, symbol: any, decimals: any, driver?: any}} token
- * @returns {Promise<{tokens: WatchedToken[], nfts: WatchedNft[]}>}
- */
+function update(path, kind, matches, add) {
+  return assets.edit(async (all, save) => {
+    const [id, net, idx] = path;
+    const wallet = all[id] ?? {};
+    const network = wallet[net] ?? {};
+    const profile = bucket(all, path);
+    profile[kind] = profile[kind].filter(item => !matches(item));
+    if (add) profile[kind].unshift({ ...add, addedAt: Date.now() });
+    const next = { ...network, [idx]: { ...network[idx], ...profile } };
+    await save({ ...all, [id]: { ...wallet, [net]: next } });
+    return profile;
+  });
+}
+
+const tokenIs = id => item => String(item?.contractId) === id;
+const nftIs = (id, tokenId) => item => String(item?.contractId) === id && String(item?.tokenId) === tokenId;
+
 export async function watchToken(walletId, networkKey, profileIndex, token) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const all = await getAll();
-    const { id, net, idx, w, n, p } = ensureBuckets(all, walletId, networkKey, profileIndex);
-
-    const contractId = normalizeContractId(token?.contractId);
-    const name = normalizeName(token?.name, 64);
-    const symbol = normalizeName(token?.symbol, 16);
-    const decimals = normalizeDecimals(token?.decimals);
-    const driver = normalizeTokenDriver(token?.driver);
-
-    const nextTokens = p.tokens.filter((t) => String(t?.contractId) !== contractId);
-    nextTokens.unshift({
-      type: "DRC20",
-      contractId,
-      name,
-      symbol,
-      decimals,
-      ...(driver ? { driver } : {}),
-      addedAt: Date.now(),
-    });
-
-    const nextP = { ...p, tokens: nextTokens };
-    const nextN = { ...n, [String(idx)]: nextP };
-    const nextW = { ...w, [net]: nextN };
-    const nextAll = { ...all, [id]: nextW };
-    await setAll(nextAll);
-    return { tokens: nextTokens, nfts: p.nfts };
+  const path = location(walletId, networkKey, profileIndex);
+  const contractId = normalizeContractId(token?.contractId);
+  const driver = normalizeTokenDriver(token?.driver);
+  return update(path, "tokens", tokenIs(contractId), {
+    type: "DRC20", contractId, name: normalizeName(token?.name), symbol: normalizeName(token?.symbol, 16),
+    decimals: normalizeDecimals(token?.decimals), ...(driver && { driver }),
   });
 }
 
-/**
- * @param {string} walletId
- * @param {string} networkKey
- * @param {number} profileIndex
- * @param {any} contractId
- * @returns {Promise<{tokens: WatchedToken[], nfts: WatchedNft[]}>}
- */
 export async function unwatchToken(walletId, networkKey, profileIndex, contractId) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const all = await getAll();
-    const { id, net, idx, w, n, p } = ensureBuckets(all, walletId, networkKey, profileIndex);
-    const cid = normalizeContractId(contractId);
-
-    const nextTokens = p.tokens.filter((t) => String(t?.contractId) !== cid);
-    const nextP = { ...p, tokens: nextTokens };
-    const nextN = { ...n, [String(idx)]: nextP };
-    const nextW = { ...w, [net]: nextN };
-    const nextAll = { ...all, [id]: nextW };
-    await setAll(nextAll);
-    return { tokens: nextTokens, nfts: p.nfts };
-  });
+  return update(location(walletId, networkKey, profileIndex), "tokens", tokenIs(normalizeContractId(contractId)));
 }
 
-/**
- * @param {string} walletId
- * @param {string} networkKey
- * @param {number} profileIndex
- * @param {{contractId: any, tokenId: any, name: any, symbol: any, tokenUri?: any}} nft
- * @returns {Promise<{tokens: WatchedToken[], nfts: WatchedNft[]}>}
- */
 export async function watchNft(walletId, networkKey, profileIndex, nft) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const all = await getAll();
-    const { id, net, idx, w, n, p } = ensureBuckets(all, walletId, networkKey, profileIndex);
-
-    const contractId = normalizeContractId(nft?.contractId);
-    const tokenId = normalizeTokenId(nft?.tokenId);
-    const name = normalizeName(nft?.name, 64);
-    const symbol = normalizeName(nft?.symbol, 16);
-    const tokenUri = String(nft?.tokenUri ?? "").trim();
-
-    const key = `${contractId}:${tokenId}`;
-    const nextNfts = p.nfts.filter((x) => `${String(x?.contractId)}:${String(x?.tokenId)}` !== key);
-    nextNfts.unshift({
-      type: "DRC721",
-      contractId,
-      tokenId,
-      name,
-      symbol,
-      tokenUri,
-      addedAt: Date.now(),
-    });
-
-    const nextP = { ...p, nfts: nextNfts };
-    const nextN = { ...n, [String(idx)]: nextP };
-    const nextW = { ...w, [net]: nextN };
-    const nextAll = { ...all, [id]: nextW };
-    await setAll(nextAll);
-    return { tokens: p.tokens, nfts: nextNfts };
+  const path = location(walletId, networkKey, profileIndex);
+  const contractId = normalizeContractId(nft?.contractId);
+  const tokenId = normalizeTokenId(nft?.tokenId);
+  return update(path, "nfts", nftIs(contractId, tokenId), {
+    type: "DRC721", contractId, tokenId, name: normalizeName(nft?.name), symbol: normalizeName(nft?.symbol, 16),
+    tokenUri: String(nft?.tokenUri ?? "").trim(),
   });
 }
 
-/**
- * @param {string} walletId
- * @param {string} networkKey
- * @param {number} profileIndex
- * @param {any} contractId
- * @param {any} tokenId
- * @returns {Promise<{tokens: WatchedToken[], nfts: WatchedNft[]}>}
- */
 export async function unwatchNft(walletId, networkKey, profileIndex, contractId, tokenId) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const all = await getAll();
-    const { id, net, idx, w, n, p } = ensureBuckets(all, walletId, networkKey, profileIndex);
-
-    const cid = normalizeContractId(contractId);
-    const tid = normalizeTokenId(tokenId);
-    const key = `${cid}:${tid}`;
-
-    const nextNfts = p.nfts.filter((x) => `${String(x?.contractId)}:${String(x?.tokenId)}` !== key);
-    const nextP = { ...p, nfts: nextNfts };
-    const nextN = { ...n, [String(idx)]: nextP };
-    const nextW = { ...w, [net]: nextN };
-    const nextAll = { ...all, [id]: nextW };
-    await setAll(nextAll);
-    return { tokens: p.tokens, nfts: nextNfts };
-  });
+  return update(location(walletId, networkKey, profileIndex), "nfts", nftIs(normalizeContractId(contractId), normalizeTokenId(tokenId)));
 }
 
-/**
- * Forget a removed wallet's tokens and NFTs, on every network.
- * @param {string} walletId
- */
-export async function forgetWalletAssets(walletId) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const id = String(walletId ?? "").trim();
-    if (!id) return;
-    const { [id]: _gone, ...rest } = await getAll();
-    await setAll(rest);
-  });
-}
-
-/**
- * What a reset leaves of the tokens and NFTs watched: a wallet restored in
- * place of the ones here keeps its own, and no other's; else none stay.
- * @param {string | null} [walletId]
- */
-export async function keepOnlyAssetsOf(walletId) {
-  return withStorageLock(STORAGE_KEYS.ASSETS, async () => {
-    const id = String(walletId ?? "").trim();
-    const own = id ? (await getAll())[id] : null;
-    if (own) await setAll({ [id]: own });
-    else await storage.remove(STORAGE_KEYS.ASSETS);
-  });
-}
+export const forgetWalletAssets = assets.forget;
+export const keepOnlyAssetsOf = assets.keepOnly;

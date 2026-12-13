@@ -42,8 +42,8 @@
 // app (wallet/localBus.js): `host` is how each reaches the engine, the node
 // and its pages.
 
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 import { SEND_CANCELLED_TEXT, unreachable, unreachableBeforeSent } from "./sendOutcome.js";
 
 export { SEND_CANCELLED_TEXT };
@@ -240,10 +240,8 @@ export function setWaitingWriteGuard({ fence = null, lock = null } = {}) {
   defaultWaitingLock = typeof lock === "function" ? lock : null;
 }
 
-async function readKept() {
-  const kept = (await storage.get(STORAGE_KEYS.WAITING_SENDS))?.[STORAGE_KEYS.WAITING_SENDS];
-  return kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
-}
+const waitingStore = keyedStore(STORAGE_KEYS.WAITING_SENDS);
+const readKept = waitingStore.read;
 
 function changeKept(change, { lock, fence, useDefaultFence = true } = {}) {
   const effectiveLock = lock === false ? null : typeof lock === "function" ? lock : defaultWaitingLock;
@@ -258,12 +256,12 @@ function changeKept(change, { lock, fence, useDefaultFence = true } = {}) {
   // can never deadlock waiting on a queued writer that is waiting for that same lock.
   return run(() => {
     const next = writes.then(() =>
-      withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
+      waitingStore.locked(async save => {
         if (!allowed()) return false;
         const kept = await readKept();
         if (!allowed()) return false;
         const answer = change(kept);
-        await storage.set({ [STORAGE_KEYS.WAITING_SENDS]: kept });
+        await save(kept);
         return answer;
       })
     );
@@ -1259,8 +1257,8 @@ export async function forgetWalletUnsent(walletId) {
 /** Forgets every payment kept, as the wallet is reset. */
 export async function clearWaitingSends() {
   const next = writes.then(() =>
-    withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
-      await storage.remove(STORAGE_KEYS.WAITING_SENDS);
+    waitingStore.locked(async save => {
+      await save(null);
     })
   );
   writes = next.catch(() => {});

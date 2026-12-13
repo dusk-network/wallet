@@ -7,10 +7,10 @@
 //
 // STORAGE_KEYS.WALLETS: { active: key, wallets: { [key]: { walletId, accounts, name? } } }
 
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 
-const KEY = STORAGE_KEYS.WALLETS;
+const store = keyedStore(STORAGE_KEYS.WALLETS);
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** A wallet's name as given: one line, at most 32 characters; "" for none. */
@@ -33,7 +33,7 @@ export function nextWalletNumber(wallets) {
 
 /** @returns {Promise<{ active: string, wallets: Record<string, { walletId?: string, accounts?: string[], name?: string }> }>} */
 export async function getWalletDirectory() {
-  const stored = (await storage.get(KEY))?.[KEY];
+  const stored = await store.read();
   return {
     active: typeof stored?.active === "string" ? stored.active : "",
     wallets: isObject(stored?.wallets) ? stored.wallets : {},
@@ -41,9 +41,9 @@ export async function getWalletDirectory() {
 }
 
 function change(fn) {
-  return withStorageLock(KEY, async () => {
+  return store.locked(async save => {
     const next = fn(await getWalletDirectory());
-    await storage.set({ [KEY]: next });
+    await save(next);
     return next;
   });
 }
@@ -95,7 +95,7 @@ export function forgetWallet(key) {
 
 /** Forget every wallet, for a reset. */
 export function clearWallets() {
-  return withStorageLock(KEY, () => storage.remove(KEY));
+  return store.clear();
 }
 
 /**

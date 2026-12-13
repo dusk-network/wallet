@@ -511,8 +511,7 @@ describe("dappEvents", () => {
     port.onMessage.emit({ type: "DUSK_DAPP_HELLO", origin: "https://evil.example" });
     await new Promise((r) => setTimeout(r, 0));
 
-    await ev.broadcastProfilesChangedForOrigin("https://evil.example");
-    await ev.broadcastProfilesChangedForOrigin("https://dapp.example");
+    await ev.broadcastProfilesChangedAll();
 
     // Its own profile, from its first state, and never the other origin's.
     expect(port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE")?.state.profiles).toEqual([{ profileId: "account:0:acct0", account: "acct0" }]);
@@ -615,7 +614,7 @@ describe("dappEvents", () => {
         testnet: { acct0: check("alice.dusk", Date.now() - 10 * 60_000) },
         mainnet: { acct0: check("main.dusk") },
       };
-      await ev.broadcastProfilesChangedForOrigin("https://dapp.example");
+      await ev.handleVerifiedNamesDiff({}, verifiedNames);
       expect(profileEvents(port).at(-1)?.data).toEqual([{ profileId: "account:0:acct0", account: "acct0" }]);
     });
 
@@ -793,7 +792,7 @@ describe("dappEvents", () => {
       ["a new page's first state", (ev, page) => ev.registerDappPort(page), []],
       // The other site's profile is as it was: nothing to tell it.
       ["an update to every site", (ev) => ev.broadcastProfilesChangedAll(), []],
-      ["an update to the site", (ev) => ev.broadcastProfilesChangedForOrigin("https://dapp.example"), []],
+      ["an update to the site", (ev) => ev.handleVerifiedNamesDiff({ testnet: { acct1: verifiedNames.testnet.acct1 } }, verifiedNames), []],
     ])("never sends %s with a name removed while it read the names", async (_, read, otherGets) => {
       permissions = { "https://dapp.example": connected(0), "https://other.example": connected(1) };
       verifiedNames = { testnet: { acct0: check("alice.dusk"), acct1: check("bob.dusk") } };

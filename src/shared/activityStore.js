@@ -1,3 +1,5 @@
+import { database, done, result, epochWrite } from "./idb.js";
+
 // Transaction history kept on this device (IndexedDB): each public account's
 // entries from the archive node and the heights they cover, per network, so
 // Activity paints at once and a refresh only asks for what is new; the
@@ -22,60 +24,14 @@ const STORE_SHIELDED = "phoenix_history";
 const STORE_REFUSALS = "archive_refusals";
 const STORES = [STORE_META, STORE_ENTRIES, STORE_NAMES, STORE_POOLS, STORE_SHIELDED, STORE_REFUSALS];
 
-/** @type {Promise<IDBDatabase> | null} */
-let dbPromise = null;
-
-function openDb() {
-  if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB is not available in this environment"));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        db.createObjectStore(STORE_META, { keyPath: "ownerKey" });
-      }
-      if (!db.objectStoreNames.contains(STORE_ENTRIES)) {
-        const entries = db.createObjectStore(STORE_ENTRIES, { keyPath: "id" });
-        entries.createIndex("byOwnerHeight", ["ownerKey", "blockHeight"], { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_NAMES)) {
-        db.createObjectStore(STORE_NAMES, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_POOLS)) {
-        db.createObjectStore(STORE_POOLS, { keyPath: "network" });
-      }
-      if (!db.objectStoreNames.contains(STORE_SHIELDED)) {
-        db.createObjectStore(STORE_SHIELDED, { keyPath: "ownerKey" });
-      }
-      if (!db.objectStoreNames.contains(STORE_REFUSALS)) {
-        db.createObjectStore(STORE_REFUSALS, { keyPath: "url" });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("Failed to open the activity store"));
-  });
-  // A store that failed to open is opened again by the next call.
-  dbPromise.catch(() => {
-    dbPromise = null;
-  });
-  return dbPromise;
-}
-
-const done = (tx) =>
-  new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Activity store transaction failed"));
-  });
-
-const result = (req) =>
-  new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("Activity store read failed"));
-  });
+const openDb = database(DB_NAME, DB_VERSION, {
+  [STORE_META]: ["ownerKey"],
+  [STORE_ENTRIES]: ["id", { byOwnerHeight: ["ownerKey", "blockHeight"] }],
+  [STORE_NAMES]: ["id"],
+  [STORE_POOLS]: ["network"],
+  [STORE_SHIELDED]: ["ownerKey"],
+  [STORE_REFUSALS]: ["url"],
+});
 
 // The store's lifecycle: a count of wallet resets, kept beside the sync states.
 const LIFECYCLE = "lifecycle";
@@ -108,25 +64,11 @@ export async function getActivityEpoch() {
  */
 async function guardedWrite(stores, epoch, write) {
   const db = await openDb();
-  const tx = db.transaction([...new Set([STORE_META, ...stores])], "readwrite");
-  let refused = null;
-  const refuse = (error) => {
-    refused ??= error;
-    tx.abort();
-  };
-  if (epoch === undefined) write(tx, refuse);
-  else {
-    const life = tx.objectStore(STORE_META).get(LIFECYCLE);
-    life.onsuccess = () => {
-      if ((Number(life.result?.epoch) || 0) !== epoch) refuse(new StaleActivityError());
-      else write(tx, refuse);
-    };
-  }
-  try {
-    await done(tx);
-  } catch (error) {
-    throw refused ?? error;
-  }
+  return epochWrite(db, [STORE_META, ...stores], {
+    meta: STORE_META,
+    checks: epoch === undefined ? [] : [[LIFECYCLE, epoch]],
+    stale: StaleActivityError,
+  }, write);
 }
 
 /**

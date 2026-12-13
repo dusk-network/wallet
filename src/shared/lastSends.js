@@ -6,28 +6,18 @@
 // all, and removing a wallet its own (walletReset.js). Never an amount or a
 // recipient.
 
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
+import { STORAGE_KEYS } from "./storage.js";
 
-const KEY = STORAGE_KEYS.LAST_SENDS;
+const store = keyedStore(STORAGE_KEYS.LAST_SENDS);
 
 const placeOf = (walletId, nodeUrl) => `${String(walletId ?? "")}\n${String(nodeUrl ?? "")}`;
 
-async function readAll() {
-  const all = (await storage.get(KEY))?.[KEY];
-  return all && typeof all === "object" && !Array.isArray(all) ? all : {};
-}
+const readAll = store.read;
 
 // Writes one after another: each reads what the one before wrote.
-let writes = Promise.resolve();
-
 function change(edit) {
-  const next = writes.then(async () => {
-    const all = await readAll();
-    if (edit(all) === false) return;
-    await storage.set({ [KEY]: all });
-  });
-  writes = next.catch(() => {});
-  return next;
+  return store.edit((all, save) => edit(all) === false ? undefined : save(all));
 }
 
 /**
@@ -61,8 +51,7 @@ export function noteLastSendState(hash, state) {
  * @returns {Promise<{ hash: string, at: number, state: string } | null>}
  */
 export async function lastSendOf({ walletId, nodeUrl }) {
-  await writes;
-  return (await readAll())[placeOf(walletId, nodeUrl)] ?? null;
+  return store.locked(async () => (await readAll())[placeOf(walletId, nodeUrl)] ?? null);
 }
 
 /**
@@ -70,11 +59,7 @@ export async function lastSendOf({ walletId, nodeUrl }) {
  * @param {string} [walletId]
  */
 export async function forgetLastSends(walletId) {
-  await writes;
-  if (walletId === undefined) {
-    await storage.remove(KEY);
-    return;
-  }
+  if (walletId === undefined) return store.clear();
   await change((all) => {
     const before = Object.keys(all).length;
     for (const key of Object.keys(all)) if (key.split("\n")[0] === String(walletId)) delete all[key];

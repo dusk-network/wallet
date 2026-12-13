@@ -13,13 +13,13 @@
 // since, they're what's connected.
 
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { keyedStore } from "./keyedStore.js";
 
 const V1 = STORAGE_KEYS.PERMISSIONS;
 const V2 = STORAGE_KEYS.PERMISSIONS_V2;
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 // One lock for both, so a move from v1 and a change of v2 don't cross.
-const mutate = (fn) => withStorageLock(V2, fn);
+const { locked: mutate } = keyedStore(V2);
 
 async function readAll() {
   const [legacy, byWallet] = await Promise.all([V1, V2].map(async (key) => (await storage.get(key))?.[key]));

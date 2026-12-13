@@ -1,7 +1,7 @@
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { keyedStore } from "./keyedStore.js";
 
-const mutate = (fn) => withStorageLock(STORAGE_KEYS.TXS, fn);
+const { locked: mutate, read: getAll } = keyedStore(STORAGE_KEYS.TXS);
 
 let defaultWriteFence = null;
 let defaultWriteLock = null;
@@ -90,13 +90,6 @@ export async function getTxEpoch() {
 // keeps its place as this, so a watcher's late write brings back no part of
 // it: none without its network, profile and kind. Pruned before any record.
 const isForgotten = (meta) => meta?.forgotten === true;
-
-async function getAll() {
-  const items = await storage.get(STORAGE_KEYS.TXS);
-  return /** @type {Record<string, TxMeta>} */ (
-    items?.[STORAGE_KEYS.TXS] ?? {}
-  );
-}
 
 async function setAll(next) {
   await storage.set({ [STORAGE_KEYS.TXS]: next });

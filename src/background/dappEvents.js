@@ -331,20 +331,6 @@ export function broadcastToOrigin(origin, name, data) {
 }
 
 /**
- * Broadcast a provider event to all connected ports.
- *
- * @param {string} name
- * @param {any} data
- */
-export function broadcastToAll(name, data) {
-  for (const set of portsByOrigin.values()) {
-    for (const port of set) {
-      safePost(port, { type: "DUSK_PROVIDER_EVENT", name, data });
-    }
-  }
-}
-
-/**
  * Recompute and broadcast profile visibility for all open dapp ports.
  * This should be called when wallet locks/unlocks or permissions change.
  */
@@ -370,26 +356,6 @@ export async function broadcastProfilesChangedAll() {
     const visible = permission.profile ? [permission.profile] : [];
     for (const port of set) postProfiles(port, visible);
   }
-}
-
-/**
- * Broadcast profilesChanged for a single origin.
- *
- * @param {string} origin
- */
-export async function broadcastProfilesChangedForOrigin(origin) {
-  const permission = await readCurrent(async () => {
-    const status = await getEngineStatus();
-    const perms = await getPermissions(await siteWalletId(status));
-    const perm = perms?.[origin];
-    return permissionProfileState(
-      perm,
-      status,
-      Boolean(perm?.grants?.shieldedReceiveAddress),
-      await namesForOrigins([origin], perms, status)
-    );
-  });
-  for (const port of portsByOrigin.get(origin) ?? []) postProfiles(port, permission.profile ? [permission.profile] : []);
 }
 
 /**
