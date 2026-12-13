@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NAME_HIDES } from "@dusk-network/app-core/names";
-import { markAddressBookNameChecked, removeAddressBookEntry, upsertAddressBookEntry } from "../shared/addressBook.js";
+import { listAddressBook, markAddressBookNameChecked, removeAddressBookEntry, upsertAddressBookEntry } from "../shared/addressBook.js";
 import { duskNameErrorText, lookupDuskName } from "../shared/duskNames.js";
 import { noteChainId } from "../shared/nodeNetwork.js";
 import { TX_KIND } from "../shared/constants.js";
@@ -71,6 +71,21 @@ function mount(addressBook = {}, ov = { nodeUrl: NODE, accounts: [OWN], selected
 
 // A real account with one character changed: the right length, but no key.
 const MISTYPED = "2131Xe28JCogeQqgK4VTjtDwY5GJ5oFSUQgQobAiFbUKcXK2BzpJdoj4iGam2HGgkbnbykjqPVWmy3S83TDgqfPmtLgBv56ZzeuhHbuFy9bCerhU4JTwEi2oCxxPKSx5983T";
+
+describe("contacts that can't be read", () => {
+  it.each([
+    ["reads the wallet again where it locked meanwhile, for its unlock form", "Wallet locked", [{ forceRefresh: true }]],
+    ["is drawn again with why otherwise", "The store is out of reach", []],
+  ])("%s", async (_, message, args) => {
+    listAddressBook.mockRejectedValueOnce(new Error(message));
+    const state = { route: "contacts" };
+    const actions = { render: vi.fn(async () => {}) };
+    addressBookView({ nodeUrl: NODE, accounts: [OWN], selectedAccountIndex: 0, txs: [] }, { state, actions });
+    await settle();
+    expect(state.addressBook).toMatchObject({ loaded: false, loading: false, error: message });
+    expect(actions.render.mock.calls).toEqual([args]);
+  });
+});
 
 describe("contacts whose names look like another's", () => {
   it("say so in the list and the picker, each with its address, as Sofia's three Estudio Marta", () => {

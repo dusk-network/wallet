@@ -3,7 +3,6 @@ import {
   formatDuskExact,
   formatFee,
   formatLuxForInput,
-  parseDuskToLux,
   safeBigInt,
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
@@ -68,36 +67,16 @@ export function convertFormView(ov, { state, actions } = {}) {
 
   // Review is off while an amount typed won't do: the field says why. An empty
   // one leaves it on, for it to say what's missing.
-  function check(opts) {
-    const lux = readAmount(opts);
+  function check({ required = false } = {}) {
+    const lux = field.readLux({
+      empty: required ? "Enter an amount." : "",
+      // Not against a balance that can't be read now, as if it were 0.
+      wrong: (typed) =>
+        known && typed + feeLux > availRaw
+          ? shortfallText({ missingLux: typed + feeLux - availRaw, shielded: kind === TX_KIND.UNSHIELD })
+          : "",
+    });
     nextBtn.disabled = lux == null && Boolean(String(field.input.value ?? "").trim());
-    return lux;
-  }
-
-  // The amount as typed, checked as it is typed: an error under the field.
-  function readAmount({ required = false } = {}) {
-    const raw = String(field.input.value ?? "").trim();
-    if (!raw) {
-      field.setError(required ? "Enter an amount." : "");
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseDuskToLux(raw), 0n);
-    } catch {
-      field.setProblem(raw);
-      return null;
-    }
-    if (lux <= 0n) {
-      field.setError("Enter an amount greater than 0.");
-      return null;
-    }
-    // Not against a balance that can't be read now, as if it were 0.
-    if (known && lux + feeLux > availRaw) {
-      field.setError(shortfallText({ missingLux: lux + feeLux - availRaw, shielded: kind === TX_KIND.UNSHIELD }));
-      return null;
-    }
-    field.setError("");
     return lux;
   }
 

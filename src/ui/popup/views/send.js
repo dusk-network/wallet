@@ -342,40 +342,19 @@ export function sendFormView(ov, { state, actions } = {}) {
 
   // A desktop's Summary beside the form, drawn again as the form changes.
   let syncSummary = () => {};
-  function checkAmount(opts) {
-    const lux = readAmount(opts);
+  function checkAmount({ required = false } = {}) {
+    const lux = field.readLux({
+      empty: required ? "Enter an amount." : "",
+      wrong: (typed) => {
+        const maxLux = getMaxAmountLux();
+        if (maxLux == null || typed <= maxLux) return "";
+        return shortfallText({ missingLux: typed + feeLuxForRecipientType(detectedRecipientType) - (detectedRecipientType === "address" ? shSpendLux - waitingShieldedLux : pubBalLux - waitingPublicLux), shielded: detectedRecipientType === "address" });
+      },
+    });
     amountOff = lux == null && Boolean(String(amount.value ?? "").trim());
     syncReview();
     inCurrency.set(lux);
     syncSummary();
-    return lux;
-  }
-
-  // The amount as typed, checked as it is typed: an error under the field,
-  // and the amount in Lux when it can be sent.
-  function readAmount({ required = false } = {}) {
-    const raw = String(amount.value ?? "").trim();
-    if (!raw) {
-      field.setError(required ? "Enter an amount." : "");
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseDuskToLux(raw), 0n);
-    } catch {
-      field.setProblem(raw);
-      return null;
-    }
-    if (lux <= 0n) {
-      field.setError("Enter an amount greater than 0.");
-      return null;
-    }
-    const maxLux = getMaxAmountLux();
-    if (maxLux != null && lux > maxLux) {
-      field.setError(shortfallText({ missingLux: lux + feeLuxForRecipientType(detectedRecipientType) - (detectedRecipientType === "address" ? shSpendLux - waitingShieldedLux : pubBalLux - waitingPublicLux), shielded: detectedRecipientType === "address" }));
-      return null;
-    }
-    field.setError("");
     return lux;
   }
 

@@ -3,6 +3,7 @@ import { TX_KIND } from "../../../shared/constants.js";
 import { SOZU_ST_DUSK_DRIVER } from "../../../shared/sozuAdapter.js";
 import { h } from "../../lib/dom.js";
 import { MAX_U64, accountEnumToString, formatTokenUnits } from "../../lib/tokens.js";
+import { readInto, resultOf } from "../../lib/resource.js";
 import { waiting } from "../../components/Waiting.js";
 import { contractIdText, shortAddress } from "../../lib/strings.js";
 import { kv } from "../../components/KvRow.js";
@@ -130,32 +131,20 @@ export function ensureAssetsLoaded(ov, { state, actions } = {}) {
 
   if (!stale || st.loading) return st;
 
-  st.loading = true;
-  st.error = null;
-  // This read: one under way as the list changed (readWatchedAgain) lands nowhere.
-  const read = (st.read = {});
-
-  actions
-    ?.send?.({ type: "DUSK_UI_ASSETS_GET", profileIndex: idx })
-    .then((resp) => {
-      if (state.assets !== st || st.read !== read) return;
-      if (resp?.error) throw new Error(resp.error.message ?? "Failed to load watched assets");
-      const out = resp?.result ?? resp ?? {};
+  // One under way as the list changed (readWatchedAgain) lands nowhere.
+  readInto(st, {
+    ask: () => actions?.send?.({ type: "DUSK_UI_ASSETS_GET", profileIndex: idx }),
+    counts: () => state.assets === st,
+    land: (resp) => {
+      const out = resultOf(resp, "Failed to load watched assets");
       st.tokens = Array.isArray(out?.tokens) ? out.tokens : [];
       st.nfts = Array.isArray(out?.nfts) ? out.nfts : [];
-      st.loaded = true;
-      st.loading = false;
+    },
+    settled: () => {
       st.updatedAt = Date.now();
-      actions?.render?.().catch(() => {});
-    })
-    .catch((e) => {
-      if (state.assets !== st || st.read !== read) return;
-      st.loading = false;
-      st.loaded = false;
-      st.error = e?.message ?? String(e);
-      st.updatedAt = Date.now();
-      actions?.render?.().catch(() => {});
-    });
+    },
+    render: actions?.render,
+  });
 
   return st;
 }
@@ -211,9 +200,7 @@ function ensureTokenBalancesLoaded(ov, { state, actions } = {}) {
       .then((resp) => {
         // Marked stale since it was asked (a send of the token): it counts for nothing.
         if (state.assets !== st || reading.get(cid) !== read || !st.balancesAt[cid]) return;
-        if (resp?.error) throw new Error(resp.error.message ?? "Failed to fetch token balance");
-        const v = String(resp?.result ?? resp ?? "0");
-        st.balances[cid] = v;
+        st.balances[cid] = String(resultOf(resp, "Failed to fetch token balance") ?? "0");
         st.balancesAt[cid] = Date.now();
         actions?.render?.().catch(() => {});
       })
@@ -373,9 +360,7 @@ export function assetAddTokenView(ov, { state, actions } = {}) {
         actions?.render?.().catch(() => {});
 
         const cid = normalizeContractIdInput(st.contractId);
-        const resp = await actions?.send?.({ type: "DUSK_UI_DRC20_GET_METADATA", contractId: cid });
-        if (resp?.error) throw new Error(resp.error.message ?? "Failed to fetch token metadata");
-        st.meta = resp?.result ?? resp;
+        st.meta = resultOf(await actions?.send?.({ type: "DUSK_UI_DRC20_GET_METADATA", contractId: cid }), "Failed to fetch token metadata");
       } catch (e) {
         st.error = e?.message ?? String(e);
       } finally {

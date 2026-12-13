@@ -22,6 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
+- Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
 
 ## [0.4.1] - 2026-11-24
 

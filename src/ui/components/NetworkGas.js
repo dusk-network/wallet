@@ -1,6 +1,7 @@
 import { UI_DISPLAY_DECIMALS } from "../../shared/amount.js";
 import { defaultGasPriceOf, gasStatsRead, getDefaultGas, getMinimumGas } from "../../shared/txDefaults.js";
 import { h } from "../lib/dom.js";
+import { resultOf } from "../lib/resource.js";
 import { shortfallText } from "../lib/shortfall.js";
 import { formError } from "./FormControls.js";
 import { sameGas } from "./GasEditor.js";
@@ -45,9 +46,7 @@ export function startingGas({ defaultGas, minLimit, customGas, gas } = {}) {
  * @returns {Promise<{ price: string, busy: boolean, median: string } | null>}
  */
 export async function networkGasRule(actions) {
-  const response = await actions?.send?.({ type: "DUSK_UI_GET_CACHED_GAS_PRICE" });
-  if (response?.error) throw new Error(response.error.message ?? "Gas price unavailable");
-  const stats = response?.result ?? response;
+  const stats = resultOf(await actions?.send?.({ type: "DUSK_UI_GET_CACHED_GAS_PRICE" }), "Gas price unavailable");
   if (!gasStatsRead(stats)) return null;
   const rule = defaultGasPriceOf(stats);
   return { price: rule.price.toString(), busy: rule.busy, median: String(rule.median ?? "") };
@@ -167,9 +166,10 @@ export function payGuard({ editor, availableLux, sendsLux = 0n, shielded = false
 /**
  * A Review's fee (txReview.js): the gas editor for `kind` at the network's
  * price (useNetworkGas), the error above Confirm when gas won't do (or what
- * `sayError` gives it), and readGas: the gas to send, undefined for the network's, or false once the
- * error says why it can't be sent. An amount that comes back (`comesBack`), as
- * an unstake's or a claim's, is said as what you receive, the fee apart.
+ * `sayError` gives it), and readGas: the gas to send, undefined for the
+ * network's, or false once the error says why it can't be sent. An amount that
+ * comes back (`comesBack`), as an unstake's or a claim's, is said as what you
+ * receive, the fee apart.
  *
  * @param {{
  *   kind: string, gasOpts?: object, amountLux?: string, extraLux?: string[], comesBack?: boolean, ov?: object,

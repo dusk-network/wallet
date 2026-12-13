@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, installFakeDom, isShown, settle, typeInto } from "../testing/fakeDom.js";
+import { accessibleName, installPopupDom, isShown, settle, typeInto } from "../testing/fakeDom.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 
@@ -39,13 +39,7 @@ const flush = async () => {
 // The popup on `route`, with the wallet answering as `answer` says, and the
 // wallet's own messages to it delivered by `deliver`.
 async function popupAt(route, extra = {}, answer = async () => ({}), over = {}) {
-  const dom = installFakeDom({ pathname: "/popup.html" });
-  dom.document.body.innerHTML = "";
-  const actions = dom.document.createElement("div");
-  actions.id = "header-actions";
-  const app = dom.document.createElement("div");
-  app.id = "app";
-  dom.document.body.append(actions, app);
+  const { app } = installPopupDom({ pill: false });
   let onMessage = null;
   vi.stubGlobal("browser", {
     runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
@@ -405,19 +399,8 @@ describe("Import wallet's network", () => {
   });
 
   it("keeps the network picked on the setup screen's network menu for Import wallet", async () => {
-    const dom = installFakeDom({ pathname: "/popup.html" });
-    dom.document.body.innerHTML = "";
-    const pill = dom.document.createElement("button");
-    pill.id = "network-pill";
-    pill.className = "network-pill";
-    const label = dom.document.createElement("span");
-    label.className = "network-pill__label";
-    pill.appendChild(label);
-    const actions = dom.document.createElement("div");
-    actions.id = "header-actions";
-    const app = dom.document.createElement("div");
-    app.id = "app";
-    dom.document.body.append(pill, actions, app);
+    const dom = installPopupDom();
+    const { pill } = dom;
     vi.stubGlobal("browser", { runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: () => {} } } });
     vi.resetModules();
     const { send } = await import("../../wallet/bus.js");

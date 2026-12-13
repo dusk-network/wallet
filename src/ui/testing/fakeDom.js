@@ -587,6 +587,23 @@ export function installFakeDom({ elements, pathname = "/index.html", language = 
   return { document, window, clipboard };
 }
 
+/**
+ * The fake DOM with what popup.html gives app.js: the header's network pill
+ * (left out with `pill: false`) and its actions, and the screen.
+ * @param {{ pill?: boolean }} [opts]
+ * @returns {{ document: FakeDocument, window: object, clipboard: object, pill: HTMLElement, app: HTMLElement }}
+ */
+export function installPopupDom({ pill = true } = {}) {
+  const dom = installFakeDom({ pathname: "/popup.html" });
+  const make = (tag, props) => Object.assign(dom.document.createElement(tag), props);
+  const network = make("button", { id: "network-pill", className: "network-pill" });
+  network.append(make("span", { className: "network-pill__label" }));
+  const app = make("div", { id: "app" });
+  dom.document.body.innerHTML = "";
+  dom.document.body.append(...(pill ? [network] : []), make("div", { id: "header-actions" }), app);
+  return { ...dom, pill: network, app };
+}
+
 /** Whether `el` and every element around it are shown (not hidden, no display:none). */
 export function isShown(el) {
   for (let n = el; n?.nodeType === 1; n = n.parentNode) {
