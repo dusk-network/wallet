@@ -51,6 +51,14 @@ function engineCall(method, params) {
 }
 
 describe("who the engine answers", () => {
+  it.each(["local", "connect", "unknown"])("does not expose engine unlock to %s", async host => {
+    await expect(callEngine(host, "engine_unlock", { wallets: [] })).rejects.toMatchObject({ code: -32601 });
+  });
+
+  it.each([undefined, []])("refuses an empty wallet set from the background (%j)", async wallets => {
+    await expect(engineCall("engine_unlock", { wallets })).resolves.toMatchObject({ error: { code: -32602, message: "wallets are required" } });
+  });
+
   it.each(["engine_unlock", "engine_contactsOpen", "dusk_resendSend", "dusk_getAddresses", "constructor"])(
     "keeps %s out of the popup engine surface", async method => {
       await expect(callEngine("connect", method)).rejects.toMatchObject({ code: -32601 });
@@ -138,22 +146,27 @@ describe("the contacts' key", () => {
 });
 
 describe("a send's watcher", () => {
-  it("passes on the block its transaction went through in, as the node's event says it", async () => {
-    mocks.runtimeSendMessage.mockClear();
-    mocks.waitTxExecuted.mockResolvedValueOnce({ payload: { block_height: 4_700_000, gas_spent: 2_000_000, err: null } });
-    await engineCall("dusk_sendTransaction", { kind: "transfer", amount: "1", txEpoch: 4 });
-    await vi.waitFor(() =>
-      expect(mocks.runtimeSendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_TX_EXECUTED", hash: "0xsent", blockHeight: "4700000" }))
-    );
+  it("keeps the nonce and normalized pending nullifiers on the wire, but not a malformed epoch", async () => {
+    const watch = vi.fn();
+    mocks.sendTransaction.mockResolvedValueOnce({ hash: "shielded", nonce: 0n, nullifiers: ["AA", new Uint8Array([0, 255])] });
+    await expect(callEngine("extension", "dusk_sendTransaction", { txEpoch: "4" }, watch)).resolves.toEqual({
+      hash: "shielded", nonce: "0", nullifiers: ["aa", "00ff"],
+    });
+    expect(watch).toHaveBeenCalledWith("shielded", undefined);
+    expect(mocks.sendTransaction).toHaveBeenLastCalledWith({});
   });
 
-  it("hands the send's store count back with its events, and not to the send", async () => {
+  it.each([
+    ["passes on the block its transaction went through in, as the node's event says it", { block_height: 4_700_000, gas_spent: 2_000_000, err: null }, { blockHeight: "4700000" }],
+    ["hands the send's store count back with its events, and not to the send", {}, {}],
+  ])("%s", async (_scenario, payload, expected) => {
     mocks.runtimeSendMessage.mockClear();
+    mocks.waitTxExecuted.mockResolvedValueOnce({ payload });
     const response = await engineCall("dusk_sendTransaction", { kind: "transfer", amount: "1", txEpoch: 4 });
     expect(response.result).toEqual({ hash: "0xsent" });
     expect(mocks.sendTransaction).toHaveBeenLastCalledWith({ kind: "transfer", amount: "1" });
     await vi.waitFor(() =>
-      expect(mocks.runtimeSendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_TX_EXECUTED", hash: "0xsent", epoch: 4 }))
+      expect(mocks.runtimeSendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_TX_EXECUTED", hash: "0xsent", epoch: 4, ...expected }))
     );
   });
 });

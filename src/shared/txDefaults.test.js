@@ -3,43 +3,18 @@ import { DEFAULT_TRANSFER_GAS_BY_PRIVACY, DEFAULT_GAS_BY_KIND, MIN_TRANSFER_GAS_
 import { TX_KIND } from "./constants.js";
 
 describe("DEFAULT_GAS_BY_KIND", () => {
-  it("has a public fallback default for transfer", () => {
-    expect(DEFAULT_GAS_BY_KIND[TX_KIND.TRANSFER]).toEqual({
-      limit: "2500000",
-      price: "1",
-    });
+  it.each([
+    ["has a public fallback default for transfer", TX_KIND.TRANSFER, "2500000"],
+    ["has defaults for shield", TX_KIND.SHIELD, "50000000"],
+    ["has defaults for unshield", TX_KIND.UNSHIELD, "50000000"],
+    ["has defaults for contract_call", TX_KIND.CONTRACT_CALL, "500000000"],
+  ])("%s", (_scenario, kind, limit) => {
+    expect(DEFAULT_GAS_BY_KIND[kind]).toEqual({ limit, price: "1" });
   });
 
   it("has privacy-aware defaults for transfer", () => {
-    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.public).toEqual({
-      limit: "2500000",
-      price: "1",
-    });
-    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.shielded).toEqual({
-      limit: "50000000",
-      price: "1",
-    });
-  });
-
-  it("has defaults for shield", () => {
-    expect(DEFAULT_GAS_BY_KIND[TX_KIND.SHIELD]).toEqual({
-      limit: "50000000",
-      price: "1",
-    });
-  });
-
-  it("has defaults for unshield", () => {
-    expect(DEFAULT_GAS_BY_KIND[TX_KIND.UNSHIELD]).toEqual({
-      limit: "50000000",
-      price: "1",
-    });
-  });
-
-  it("has defaults for contract_call", () => {
-    expect(DEFAULT_GAS_BY_KIND[TX_KIND.CONTRACT_CALL]).toEqual({
-      limit: "500000000",
-      price: "1",
-    });
+    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.public).toEqual({ limit: "2500000", price: "1" });
+    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.shielded).toEqual({ limit: "50000000", price: "1" });
   });
 
   it("is frozen", () => {
@@ -70,18 +45,9 @@ describe("getDefaultGas", () => {
   });
 
   it("returns conservative shielded staking defaults", () => {
-    expect(getDefaultGas("stake", { privacy: "shielded" })).toEqual({
-      limit: "500000000",
-      price: "1",
-    });
-    expect(getDefaultGas("unstake", { privacy: "shielded" })).toEqual({
-      limit: "500000000",
-      price: "1",
-    });
-    expect(getDefaultGas("withdraw_reward", { privacy: "shielded" })).toEqual({
-      limit: "500000000",
-      price: "1",
-    });
+    for (const kind of ["stake", "unstake", "withdraw_reward"]) {
+      expect(getDefaultGas(kind, { privacy: "shielded" })).toEqual({ limit: "500000000", price: "1" });
+    }
   });
 
   it("handles case insensitivity", () => {
@@ -161,33 +127,15 @@ describe("Sozu's gas", () => {
 });
 
 describe("applyGasDefaults", () => {
-  it("fills missing limit and price", () => {
-    const result = applyGasDefaults("transfer", {});
-    expect(result).toEqual({ limit: "2500000", price: "1" });
-  });
-
-  it("fills privacy-aware transfer gas", () => {
-    const result = applyGasDefaults("transfer", {}, { privacy: "shielded" });
-    expect(result).toEqual({ limit: "50000000", price: "1" });
-  });
-
-  it("fills missing limit only", () => {
-    const result = applyGasDefaults("transfer", { price: "2" });
-    expect(result).toEqual({ limit: "2500000", price: "2" });
-  });
-
-  it("fills missing price only", () => {
-    const result = applyGasDefaults("transfer", { limit: "5000000" });
-    expect(result).toEqual({ limit: "5000000", price: "1" });
-  });
-
-  it("preserves provided values", () => {
-    const result = applyGasDefaults("transfer", { limit: "5000000", price: "2" });
-    expect(result).toEqual({ limit: "5000000", price: "2" });
-  });
-
-  it("fills defaults for explicit null (auto sentinel)", () => {
-    expect(applyGasDefaults("transfer", null)).toEqual({ limit: "2500000", price: "1" });
+  it.each([
+    ["fills missing limit and price", {}, "2500000", "1"],
+    ["fills privacy-aware transfer gas", {}, "50000000", "1", { privacy: "shielded" }],
+    ["fills missing limit only", { price: "2" }, "2500000", "2"],
+    ["fills missing price only", { limit: "5000000" }, "5000000", "1"],
+    ["preserves provided values", { limit: "5000000", price: "2" }, "5000000", "2"],
+    ["fills defaults for explicit null (auto sentinel)", null, "2500000", "1"],
+  ])("%s", (_scenario, gas, limit, price, options) => {
+    expect(applyGasDefaults("transfer", gas, options)).toEqual({ limit, price });
   });
 
   it("returns undefined when no defaults exist and gas undefined", () => {

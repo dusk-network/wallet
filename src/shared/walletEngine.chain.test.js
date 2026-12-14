@@ -43,6 +43,11 @@ async function addNode(nodeUrl, says = null) {
   return kept;
 }
 
+async function unlockOn(nodeUrl, chainId) {
+  await addNode(nodeUrl, chainId);
+  await engine.unlockWithMnemonic(MNEMONIC);
+}
+
 // The shielded note a shielded spend finds, and the tree it stops short of reading.
 async function holdNote(nodeUrl) {
   const store = await import("./shieldedStore.js");
@@ -138,8 +143,7 @@ describe("a node that changes its answer between its label and a signature", () 
 
 describe("a send that fails, and whether it went out", () => {
   it("says nothing went out when the node can't be reached before it's signed, as with no signal", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/account$/;
     const error = await engine.sendTransaction(KINDS["a public transfer"]()).catch((e) => e);
     expect(error).toBeInstanceOf(Error);
@@ -148,8 +152,7 @@ describe("a send that fails, and whether it went out", () => {
   });
 
   it("says it may have gone, with its ID to look it up by, when its hand-over gets no answer", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/propagate$/;
     const error = await engine.sendTransaction(KINDS["a public transfer"]()).catch((e) => e);
     expect(error.data).toMatchObject({ sent: "unknown", hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
@@ -160,8 +163,7 @@ describe("a send that fails, and whether it went out", () => {
   // Astra's: a node that checked it, then turned its hand-over down, didn't take it. Rusk 1.7.3's own
   // refusal (map_check_tx_error, behind HTTP 400): {"error":"Invalid input: Tx <id> not accepted: <why>"}.
   it("says nothing went out when the node turns the hand-over down in Rusk's own refusal, after checking it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.refuses = JSON.stringify({ error: `Invalid input: Tx ${"4f".repeat(32)} not accepted: gas price lower than minimum 1` });
     node.refusesAt = /\/propagate$/;
     const error = await engine.sendTransaction(KINDS["a public transfer"]()).catch((e) => e);
@@ -173,8 +175,7 @@ describe("a send that fails, and whether it went out", () => {
 
   // Astra's: a gateway in front of the node answers in JSON too, after the hand-over went through it.
   it("says it may have gone, with its ID, when what answers the hand-over is anything but the node's refusal, JSON or not", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.refusesAt = /\/propagate$/;
     for (const answer of [JSON.stringify({ error: "Gateway Timeout" }), "Invalid nonce", JSON.stringify({ error: "Internal server error" })]) {
       node.refuses = answer;
@@ -185,8 +186,7 @@ describe("a send that fails, and whether it went out", () => {
   });
 
   it("says nothing of it for a send that went", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const sent = await engine.sendTransaction(KINDS["a public transfer"]());
     expect(sent.hash).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -197,8 +197,7 @@ describe("the network's gas price", () => {
   // sends its activation at 2 just after a stake, and the extension read the median of the mempool while that waited
   // there alone. What waits is read as the web wallet reads it, for app-core's rule to work the price out from.
   it("is worked out from what waits in the node's mempool, as the web wallet reads it, and kept 30 seconds", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const asked = [];
     const fetch = node.fetch;
     vi.stubGlobal("fetch", async (input, init = {}) => {
@@ -216,8 +215,7 @@ describe("the network's gas price", () => {
   });
 
   it("is the minimum where the node can't list what waits", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const fetch = node.fetch;
     vi.stubGlobal("fetch", async (input, init = {}) =>
       new URL(String(input), "https://wallet.invalid").pathname === "/graphql" ? new Response("", { status: 503 }) : fetch(input, init)
@@ -235,8 +233,7 @@ describe("a payment from Send, called off", () => {
   afterEach(() => engine.setHandOverHook(null));
 
   it("never reaches the node once called off, also as the node is checking it, and says nothing was sent", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     // Called off as the node checks it: the hand-over after is refused.
     const fetch = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
@@ -256,8 +253,7 @@ describe("a payment from Send, called off", () => {
   });
 
   it("goes on once handed over, which Cancel can't undo, and is never handed over twice", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const sent = await engine.sendTransaction(payment("send-out"));
     expect(sent.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(engine.cancelSend({ sendId: "send-out" })).toEqual({ cancelled: false });
@@ -273,8 +269,7 @@ describe("a payment from Send, as it's handed over", () => {
   // Astra's: a payment that waited and reached the node as the wallet stopped was said not sent once it was back.
   // Sofía's: one whose first try was cut short by Android ending the app vanished; every try is told of now.
   it("is told of with its ID and nonce before it's handed over, on every try; one that can't be told of isn't handed over", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const asked = [];
     const fetch = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
@@ -318,8 +313,7 @@ describe("a public payment from Send handed over without a clear answer", () => 
   afterEach(() => engine.setHandOverHook(null));
 
   it("goes out again as the very transaction made for it, once the node turns out never to have had it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/propagate$/;
     const lost = await engine.sendTransaction(payment("send-lost")).catch((e) => e);
     expect(lost.data).toMatchObject({ sent: "unknown", hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
@@ -336,8 +330,7 @@ describe("a public payment from Send handed over without a clear answer", () => 
   });
 
   it("is followed by the next transaction's nonce, never shares it; forgotten, its nonce is free again", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/propagate$/;
     await engine.sendTransaction(payment("send-lost")).catch(() => {});
     node.drops = null;
@@ -354,8 +347,7 @@ describe("a public payment from Send handed over without a clear answer", () => 
   });
 
   it("locking mid-broadcast still lets forgetHandedOver release the ambiguous nonce instead of leaving a gap", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const baseFetch = node.fetch;
     let dropPropagate;
     vi.stubGlobal("fetch", async (input, init) => {
@@ -385,8 +377,7 @@ describe("a public payment from Send handed over without a clear answer", () => 
 
   // Astra's: signed for Testnet, it went to Mainnet's node once Mainnet was chosen as it waited, and was refused there.
   it("waits for the network it was made for, never handed to another, and goes out there once it's chosen again", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/propagate$/;
     const lost = await engine.sendTransaction(payment("send-lost")).catch((e) => e);
     await addNode("https://nodes.dusk.network");
@@ -399,8 +390,7 @@ describe("a public payment from Send handed over without a clear answer", () => 
   });
 
   it("can't be sent again once the wallet locked", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.drops = /\/propagate$/;
     await engine.sendTransaction(payment("send-lost")).catch(() => {});
     engine.lock();
@@ -437,8 +427,7 @@ describe("a public transaction of a site's, or a contract call, handed over with
   afterEach(() => engine.setHandOverHook(null));
 
   it("frees its nonce once the node is known not to have it, and keeps it taken where the node has it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     answering();
     node.drops = /\/propagate$/;
     const call = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
@@ -475,8 +464,7 @@ describe("any other public transaction handed over without a clear answer, kept 
   };
 
   it("says its nonce and account, keeps it as it was signed, and sends it again as it is, once, where the node never had it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     answering();
     node.drops = /\/propagate$/;
     const call = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
@@ -499,8 +487,7 @@ describe("any other public transaction handed over without a clear answer, kept 
   });
 
   it("isn't sent again on another network, nor once its account's nonce went past it, nor after a lock", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     answering();
     node.drops = /\/propagate$/;
     const call = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
@@ -557,8 +544,7 @@ describe("any other public transaction handed over without a clear answer, kept 
   // Astra's: the wallet was asked whether it's open once, before the node was asked of the transaction; locked as
   // the node answered, it still handed the transaction over.
   it("isn't sent once the wallet locks while the node is asked of it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     answering();
     node.drops = /\/propagate$/;
     const call = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
@@ -575,8 +561,7 @@ describe("any other public transaction handed over without a clear answer, kept 
   });
 
   it("keeps nothing of a payment from Send, which its queue follows, nor of one that went", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     engine.setHandOverHook(async () => {});
     node.drops = /\/propagate$/;
     const lost = await engine.sendTransaction({ ...KINDS["a public transfer"](), sendId: "send-lost" }).catch((e) => e);
@@ -591,8 +576,7 @@ describe("any other public transaction handed over without a clear answer, kept 
 describe("a prover out of reach", () => {
   // Astra's: a shielded payment proved as the network went failed, the engine's words for that read as no network.
   it("is the network out of reach, as the engine marks it", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     const network = await engine.ensureNetwork();
     const fetch = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
@@ -617,8 +601,7 @@ describe("a known network's own node", () => {
   });
 
   it("gets no signature while it answers with another network's chain ID", async () => {
-    await addNode(TESTNET);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(TESTNET);
     node.says = 1;
     await expect(engine.sendTransaction(KINDS["a public transfer"]())).rejects.toThrow(
       "testnet.nodes.dusk.network now says it's on Mainnet (chain 1), not Testnet (chain 2). Nothing was signed"
@@ -642,8 +625,7 @@ describe("every kind of transaction, on w3sper's real builders", () => {
   const each = Object.keys(KINDS);
 
   it.each(each)("%s carries the chain ID the node is fixed to", async (name) => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     await holdNote(HOSTILE);
     const sent = engine.sendTransaction(KINDS[name]());
     const shielded = /shielded|unshield/.test(name);
@@ -663,8 +645,7 @@ describe("every kind of transaction, on w3sper's real builders", () => {
   });
 
   it.each(each)("%s isn't signed while the node says another chain", async (name) => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     await holdNote(HOSTILE);
     node.says = 1;
     await expect(engine.sendTransaction(KINDS[name]())).rejects.toThrow("Nothing was signed");
@@ -685,8 +666,7 @@ describe("the wallet core", () => {
   };
 
   it("is never the node's: connecting with none loaded loads the wallet's own, and it signs", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     await (await engine.ensureNetwork()).disconnect();
     // None loaded, as w3sper's own disconnect leaves it.
     await useAsProtocolDriver(new Uint8Array(0)).cleanup();
@@ -698,8 +678,7 @@ describe("the wallet core", () => {
   });
 
   it("stays through a switch of node, whose node is asked for none", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     await engine.ensureNetwork();
     await addNode("https://other-node.example", 2);
     const coresAsked = wanted();
@@ -711,8 +690,7 @@ describe("the wallet core", () => {
 
 describe("a node's refusal of a transaction", () => {
   const refused = async (reply) => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     node.refuses = reply;
     return engine.sendTransaction(KINDS["a public transfer"]()).then(
       () => null,
@@ -731,8 +709,7 @@ describe("a node's refusal of a transaction", () => {
   });
 
   it("keeps a connection that failed apart: that may still have reached the node", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     const answers = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
       if (String(input).endsWith("/on/transactions/preverify")) throw new TypeError("Failed to fetch");
@@ -750,16 +727,14 @@ describe("messages, sign-ins and typed data", () => {
   };
 
   it.each(Object.keys(asks))("%s is refused while the node says another chain", async (name) => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     node.says = 1;
     await expect(asks[name]()).rejects.toThrow("Nothing was signed");
     expect(calls.map((c) => c.member).filter((m) => /moonlight|sign/.test(m))).toEqual([]);
   });
 
   it.each(Object.keys(asks))("%s goes ahead with a node that agrees, or that's out of reach", async (name) => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     expect((await asks[name]()).signature).toMatch(/^(0x)?[0-9a-f]+$/);
     node.says = null;
     expect((await asks[name]()).signature).toMatch(/^(0x)?[0-9a-f]+$/);
@@ -767,9 +742,23 @@ describe("messages, sign-ins and typed data", () => {
 });
 
 describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
+  function stubPresence(graphql) {
+    const answers = node.fetch;
+    const json = value => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/on/graphql/query")) return json(graphql());
+      if (/\/on\/account:[^/]+\/status$/.test(url)) return json({ nonce: Number(node.balance.nonce) });
+      return answers(input, init);
+    });
+  }
+
+  function stubMempool(liveIds) {
+    stubPresence(() => ({ tx: null, mempoolTxs: liveIds.map(id => ({ id })) }));
+  }
+
   it("blocks before preverify and propagate when prePropagateFence returns false (zero signed bytes leave the wallet)", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     const seenUrls = [];
     const answers = node.fetch;
     vi.stubGlobal("fetch", async (input, init) => {
@@ -788,24 +777,9 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
   });
 
   it("seedMoonlightNonces skips unsent records and registers unknown records in uncertainNonces so absent nonces settle free", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     const walletId = engine.getAccounts()[0];
-    const answers = node.fetch;
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTx: null, mempoolTxs: [] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubPresence(() => ({ tx: null, mempoolTx: null, mempoolTxs: [] }));
 
     // An unsent record must NOT advance lastOwnNonce.
     engine.seedMoonlightNonces([
@@ -838,20 +812,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     // so the next transaction safely uses nonce 2 (no collision with nonce 1 and no gap at nonce 3).
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [{ id: "0xlive1" }] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool(["0xlive1"]);
     engine.seedMoonlightNonces([
       { hash: "0xlive1", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
       { hash: "0xevicted2", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "2" },
@@ -865,20 +826,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     // nonce 1 instead of jumping to nonce 2.
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool([]);
     engine.setHandOverHook(async () => {});
     node.drops = /\/propagate$/;
     let unclearHash = "";
@@ -905,20 +853,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     // every candidate hash and keep nonce 1 taken if ANY candidate is live in the mempool!
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [{ id: "0xnew_same_nonce" }] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool(["0xnew_same_nonce"]);
     engine.seedMoonlightNonces([
       { hash: "0xold_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
       { hash: "0xnew_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
@@ -929,20 +864,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     // When ALL candidate hashes at nonce 1 are proven absent, nonce 1 is released cleanly.
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool([]);
     engine.seedMoonlightNonces([
       { hash: "0xold_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "submitted", nonce: "1" },
       { hash: "0xnew_same_nonce", nodeUrl: HOSTILE, walletId, profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
@@ -954,20 +876,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     // uncertainty for the entire nonce so absent B cannot later free nonce 1 while A is pending.
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool([]);
     node.drops = /\/propagate$/;
     const callA = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
     node.drops = null;
@@ -1014,24 +923,6 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
 
   it("seedMoonlightNonces collects sibling hashes order-independently across single and separate reseeds, folds active sendId hashes, and preserves confirmed floors", async () => {
     await addNode(HOSTILE, 2);
-    const answers = node.fetch;
-    const stubMempool = (liveIds) => {
-      vi.stubGlobal("fetch", async (input, init) => {
-        const url = String(input);
-        if (url.endsWith("/on/graphql/query")) {
-          return new Response(
-            JSON.stringify({ tx: null, mempoolTxs: liveIds.map((id) => ({ id })) }),
-            { headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (/\/on\/account:[^/]+\/status$/.test(url)) {
-          return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return answers(input, init);
-      });
-    };
 
     // Case 1: Cached confirmed nonce 1 (e.g. after switching wallets and back while chain nonce is still 0).
     // Reseeding [live submitted(1), old unknown(1)] in EITHER order (plus a higher evicted nonce 2),
@@ -1042,21 +933,10 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
       await engine.unlockWithMnemonic(MNEMONIC);
       const walletId = engine.getAccounts()[0];
       let graphqlCalls = 0;
-      vi.stubGlobal("fetch", async (input, init) => {
-        const url = String(input);
-        if (url.endsWith("/on/graphql/query")) {
-          graphqlCalls += 1;
-          const liveIds = variant === "unknown-only-empty-mempool" ? [] : ["0xlive_confirmed_1"];
-          return new Response(JSON.stringify({ tx: null, mempoolTxs: liveIds.map((id) => ({ id })) }), {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        if (/\/on\/account:[^/]+\/status$/.test(url)) {
-          return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return answers(input, init);
+      stubPresence(() => {
+        graphqlCalls += 1;
+        const liveIds = variant === "unknown-only-empty-mempool" ? [] : ["0xlive_confirmed_1"];
+        return { tx: null, mempoolTxs: liveIds.map(id => ({ id })) };
       });
       const first = await engine.sendTransaction(KINDS["a public transfer"]());
       expect(String(first.nonce)).toBe("1");
@@ -1184,23 +1064,6 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
   it("forgetHandedOver preserves live siblings and confirmed nonces, and avoids permanent gaps below higher uncertain nonces", async () => {
     await addNode(HOSTILE, 2);
     const answers = node.fetch;
-    const stubMempool = (liveIds) => {
-      vi.stubGlobal("fetch", async (input, init) => {
-        const url = String(input);
-        if (url.endsWith("/on/graphql/query")) {
-          return new Response(
-            JSON.stringify({ tx: null, mempoolTxs: liveIds.map((id) => ({ id })) }),
-            { headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (/\/on\/account:[^/]+\/status$/.test(url)) {
-          return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return answers(input, init);
-      });
-    };
 
     // 1. Releasing an absent sendId handoff at nonce 1 while a live sibling exists at nonce 1
     // must keep nonce 1 in uncertainNonces so settlement checks the live sibling (next send = 2).
@@ -1425,7 +1288,6 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
 
   it("keepUnclear eviction hands off the oldest unclear send to uncertainNonces so its live nonce is not reused", async () => {
     await addNode(HOSTILE, 2);
-    const answers = node.fetch;
     engine.lock();
     await engine.unlockWithMnemonic(MNEMONIC);
     engine.setHandOverHook(async () => {});
@@ -1453,20 +1315,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     for (let i = 2; i <= 17; i += 1) {
       expect(engine.forgetHandedOver({ sendId: `evict-${i}` })).toEqual({ forgotten: true });
     }
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [{ id: oldestHash }] }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubMempool([oldestHash]);
     // Because send #1 was handed off to uncertainNonces on eviction, nonce 1 stays held (next send = 2).
     const next = await engine.sendTransaction(KINDS["a public transfer"]());
     expect(String(next.nonce)).toBe("2");
@@ -1475,22 +1324,8 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
   it("removeWallet forgets pinnedNonces, uncertainNonces, and unclearSends for the removed wallet", async () => {
     const OTHER_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     await addNode(HOSTILE, 2);
-    const answers = node.fetch;
     let liveMempool = [];
-    vi.stubGlobal("fetch", async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/on/graphql/query")) {
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: liveMempool.map((id) => ({ id })) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (/\/on\/account:[^/]+\/status$/.test(url)) {
-        return new Response(JSON.stringify({ nonce: Number(node.balance.nonce) }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return answers(input, init);
-    });
+    stubPresence(() => ({ tx: null, mempoolTxs: liveMempool.map((id) => ({ id })) }));
 
     const removeAndReaddW1 = async () => {
       await engine.switchWallet({ walletKey: "w2" });
@@ -1570,8 +1405,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
 
   it("does not permanently freeze Phoenix notes on ambiguous propagate errors, reserves on success, and fences against reset epoch", async () => {
     const store = await import("./shieldedStore.js");
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     const walletId = engine.getAccounts()[0];
     const nf = new Uint8Array(32).fill(0x5a);
     const nfHex = "5a".repeat(32);
@@ -1711,8 +1545,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
   });
 
   it("runs _onBeforePropagate through real submission + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
-    await addNode(HOSTILE, 2);
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockOn(HOSTILE, 2);
     const txStore = await import("./txStore.js");
     const { createDappRpc } = await import("./dappRpc.js");
     const { approveOrigin } = await import("./permissions.js");

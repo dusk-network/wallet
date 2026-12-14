@@ -1,3 +1,5 @@
+import { backgroundSender } from "../shared/fixtures/host.js";
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ERROR_CODES } from "../shared/errors.js";
@@ -22,30 +24,6 @@ const mocks = vi.hoisted(() => ({
   // Whether the node answers when it's asked whether it does.
   nodeAnswers: true,
 }));
-
-function makeLocalStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key(i) {
-      return Array.from(store.keys())[i] ?? null;
-    },
-    getItem(k) {
-      return store.get(String(k)) ?? null;
-    },
-    setItem(k, v) {
-      store.set(String(k), String(v));
-    },
-    removeItem(k) {
-      store.delete(String(k));
-    },
-    clear() {
-      store.clear();
-    },
-  };
-}
 
 vi.mock("../shared/txLifecycle.js", async (importOriginal) => ({
   ...(await importOriginal()),
@@ -186,15 +164,7 @@ async function importBackground() {
   expect(mocks.listener).toBeTypeOf("function");
 }
 
-async function sendBackgroundMessage(message, sender = {}) {
-  return await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("sendResponse timed out")), 1000);
-    mocks.listener(message, sender, (response) => {
-      clearTimeout(timeout);
-      resolve(response);
-    });
-  });
-}
+const sendBackgroundMessage = backgroundSender(mocks);
 
 async function seedTxMeta(hash, patch = {}) {
   const { putTxMeta } = await import("../shared/txStore.js");
@@ -213,7 +183,8 @@ async function seedTxMeta(hash, patch = {}) {
 }
 
 describe("background Phoenix tx lifecycle flow", () => {
-  let prevLocalStorage = null;
+  let engineCall, getEngineStatus, getTxMeta;
+  let prevLocalStorage;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -221,14 +192,16 @@ describe("background Phoenix tx lifecycle flow", () => {
     mocks.listener = null;
     mocks.sentMessages = [];
 
-    prevLocalStorage = globalThis.localStorage ?? null;
-    globalThis.localStorage = makeLocalStorage();
+    prevLocalStorage = globalThis.localStorage;
+    globalThis.localStorage = memoryStorage();
     globalThis.localStorage.setItem(
       "dusk_settings_v1",
       JSON.stringify({ nodeUrl: "https://testnet.nodes.dusk.network" })
     );
 
     await importBackground();
+    ({ engineCall, getEngineStatus } = await import("./engineHost.js"));
+    ({ getTxMeta } = await import("../shared/txStore.js"));
   });
 
   afterEach(() => {
@@ -236,49 +209,26 @@ describe("background Phoenix tx lifecycle flow", () => {
     else delete globalThis.localStorage;
   });
 
-  it("reconciles DUSK_TX_UNKNOWN to mempool without releasing Phoenix reservation", async () => {
-    const hash = "0xmem";
+  function waitForStatus(hash, status, extra = {}) {
+    return vi.waitFor(() => expect(mocks.sentMessages).toContainEqual(
+      expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status, ...extra })
+    ));
+  }
+
+  it.each([
+    ["reconciles DUSK_TX_UNKNOWN to mempool without releasing Phoenix reservation", "0xmem", "mempool", "mempool"],
+    ["keeps DUSK_TX_UNKNOWN unknown when tx is neither chain nor mempool", "0xunknown", "not_found", "unknown"],
+  ])("%s", async (_scenario, hash, state, status) => {
     await seedTxMeta(hash);
-    mocks.classifyTxPresence.mockResolvedValueOnce({ state: "mempool", tx: { id: hash } });
-
-    await expect(
-      sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" })
-    ).resolves.toEqual({ ok: true });
-
-    const { getTxMeta } = await import("../shared/txStore.js");
+    mocks.classifyTxPresence.mockResolvedValueOnce(state === "mempool" ? { state, tx: { id: hash } } : { state });
+    await expect(sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
     await expect(getTxMeta(hash)).resolves.toMatchObject({
-      status: "mempool",
-      reservationStatus: "pending",
-      pendingNullifiers: ["aa"],
+      status, reservationStatus: "pending", pendingNullifiers: ["aa"],
+      ...(state === "not_found" && { recoveryReason: "not_found" }),
     });
-
-    expect(mocks.sentMessages).toContainEqual(
-      expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "mempool" })
-    );
+    expect(mocks.sentMessages).toContainEqual(expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status }));
+    expect(mocks.sentMessages).not.toContainEqual(expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "failed" }));
     expect(mocks.notifyTxExecuted).not.toHaveBeenCalled();
-  });
-
-  it("keeps DUSK_TX_UNKNOWN unknown when tx is neither chain nor mempool", async () => {
-    const hash = "0xunknown";
-    await seedTxMeta(hash);
-    mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
-
-    await sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
-
-    const { getTxMeta } = await import("../shared/txStore.js");
-    await expect(getTxMeta(hash)).resolves.toMatchObject({
-      status: "unknown",
-      reservationStatus: "pending",
-      pendingNullifiers: ["aa"],
-      recoveryReason: "not_found",
-    });
-
-    expect(mocks.sentMessages).toContainEqual(
-      expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "unknown" })
-    );
-    expect(mocks.sentMessages).not.toContainEqual(
-      expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "failed" })
-    );
   });
 
   // Chen's, R01: handed over as the Wi-Fi came back flaky, the node never got it, its nonce stayed free, and it said
@@ -287,7 +237,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     const hash = "c".repeat(64);
     const kept = { privacy: "public", pendingNullifiers: [], reservationStatus: undefined, kind: "contract_call", status: "unknown", recoveryReason: "handover_unclear", walletId: "acct0", account: "acct0", nonce: "42", signedTx: "ab12" };
     await seedTxMeta(hash, kept);
-    const { getTxMeta } = await import("../shared/txStore.js");
     mocks.classifyTxPresence.mockResolvedValue({ state: "not_found" });
 
     // Nowhere, and its nonce unused: Not sent yet, still kept to go as it is.
@@ -310,8 +259,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   it("keeps a stake handed over without a clear answer with its account, its nonce and the transaction as signed", async () => {
-    const { engineCall } = await import("./engineHost.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     const hash = "9".repeat(64);
     engineCall.mockImplementation(async (method, params) => {
       if (method === "dusk_sendTransaction") {
@@ -330,8 +277,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   it("sends a send the node never had again as it was signed with Send it now, and drops it with Don't send", async () => {
-    const { engineCall } = await import("./engineHost.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     const wallet = { sender: { url: "chrome-extension://wallet/popup.html" } };
     const unsent = { privacy: "public", pendingNullifiers: [], reservationStatus: undefined, kind: "stake", status: "unsent", walletId: "acct0", account: "acct0", nonce: "42", signedTx: "ab12", profileIndex: 0 };
     const first = "e".repeat(64);
@@ -369,8 +314,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   // Astra's: Send it now handed it over and its answer was lost; it stayed Not sent yet, and Don't send then forgot it,
   // saying nothing left the wallet, though it may still go through.
   it("looks up a Send it now whose answer was lost, offering no Don't send meanwhile, and follows one not sent till its nonce is used", async () => {
-    const { engineCall } = await import("./engineHost.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     const wallet = { sender: { url: "chrome-extension://wallet/popup.html" } };
     const unsent = { privacy: "public", pendingNullifiers: [], reservationStatus: undefined, kind: "stake", status: "unsent", walletId: "acct0", account: "acct0", nonce: "42", signedTx: "ab12", profileIndex: 0 };
     const lost = "a1".repeat(32);
@@ -421,7 +364,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   // Astra's, the second time: Don't send answered as the node was asked of it; the answer, in its block, was written
   // as the wallet had it before, so it stayed out of every list as one not sent, and nothing said it went after all.
   it("says one chosen not to be sent as it was looked up went after all, as its block's answer comes", async () => {
-    const { getTxMeta } = await import("../shared/txStore.js");
     const wallet = { sender: { url: "chrome-extension://wallet/popup.html" } };
     const hash = "a4".repeat(32);
     await seedTxMeta(hash, { privacy: "public", pendingNullifiers: [], reservationStatus: undefined, kind: "stake", status: "unsent", walletId: "acct0", account: "acct0", nonce: "42", signedTx: "ab12", profileIndex: 0 });
@@ -448,7 +390,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   // Astra's: Send it now asked whether the wallet was open once, before anything waited; a lock or a reset meanwhile
   // still let the transaction go out after it.
   it("sends a send again with Send it now only once a lock or a reset under way is over, and not once it locked", async () => {
-    const { engineCall } = await import("./engineHost.js");
     const { getEngineStatusStrict } = await import("./engineHost.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
     const wallet = { sender: { url: "chrome-extension://wallet/popup.html" } };
@@ -480,8 +421,8 @@ describe("background Phoenix tx lifecycle flow", () => {
     await seedTxMeta(hash);
 
     await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
+    await waitForStatus(hash, "executed", { blockHeight: "4700000" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "executed",
       reservationStatus: "spent",
@@ -490,9 +431,6 @@ describe("background Phoenix tx lifecycle flow", () => {
       blockHeight: "4700000",
     });
 
-    await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual(
-      expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "executed", blockHeight: "4700000" })
-    ));
   });
 
   it("tells the UI the block the node has it in now, where it went in again in another", async () => {
@@ -502,7 +440,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual(expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "executed" })));
     const told = mocks.sentMessages.find((m) => m.type === "DUSK_UI_TX_STATUS" && m.hash === hash);
     await expect(getTxMeta(hash)).resolves.toMatchObject({ blockHeight: "4700005" });
@@ -519,8 +456,8 @@ describe("background Phoenix tx lifecycle flow", () => {
       ok: false,
       error: "OutOfGas",
     });
+    await waitForStatus(hash, "failed");
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
@@ -570,7 +507,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await vi.waitFor(async () => await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
@@ -595,7 +531,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: false, error: "OutOfGas" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await vi.waitFor(async () => await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
@@ -610,7 +545,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     const meta = await getTxMeta(hash);
     expect(meta).toMatchObject({
       status: "unknown",
@@ -629,8 +563,8 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
     await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true });
+    await waitForStatus(hash, "executed");
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     const meta = await getTxMeta(hash);
     expect(meta).toMatchObject({
       status: "executed",
@@ -651,7 +585,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     await sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
     await sendBackgroundMessage({ type: "DUSK_TX_RECHECK", hash });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "removed",
       reservationStatus: "recoverable",
@@ -672,7 +605,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
@@ -690,7 +622,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "unknown",
       recoveryReason: "removed_unconfirmed",
@@ -712,7 +643,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
@@ -747,7 +677,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     await expect(sendBackgroundMessage({ type: "DUSK_UI_RECHECK_TX", hash })).resolves.toMatchObject({ ok: true, result });
 
     // The reserved notes stay with it, whatever the recheck found.
-    const { getTxMeta } = await import("../shared/txStore.js");
     await expect(getTxMeta(hash)).resolves.toMatchObject({ ...stored, pendingNullifiers: ["aa"] });
 
     // One status, the one found; a recheck notifies nothing.
@@ -837,7 +766,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   it("lists every wallet's connected sites by wallet, and disconnects a site from its own", async () => {
-    const { getEngineStatus } = await import("../background/engineHost.js");
     const { approveOrigin, getPermissions } = await import("../shared/permissions.js");
     const { noteActiveWallet } = await import("../shared/wallets.js");
     const two = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, walletKey: "k1", wallets: [{ key: "k1", n: 1 }, { key: "k2", n: 2 }] };
@@ -870,7 +798,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   it("names the wallet a site's request is bound to beside its profiles, with more than one wallet", async () => {
-    const { getEngineStatus } = await import("../background/engineHost.js");
     const { getPending } = await import("../background/pending.js");
     const { setWalletName } = await import("../shared/wallets.js");
     const two = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, walletKey: "k2", wallets: [{ key: "k1", n: 1 }, { key: "k2", n: 2 }] };
@@ -971,7 +898,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
   describe("what pays for a site's request to send", () => {
     const ask = async (params, { accountIndex = 0, reply } = {}) => {
-      const { engineCall, getEngineStatus } = await import("../background/engineHost.js");
       const { getPending } = await import("../background/pending.js");
       const { approveOrigin } = await import("../shared/permissions.js");
       await approveOrigin("https://dapp.example", { profileId: `account:${accountIndex}:acct${accountIndex}`, accountIndex, grants: {} }, "acct0");
@@ -1008,7 +934,6 @@ describe("background Phoenix tx lifecycle flow", () => {
   describe("the contacts a site's request to send names its recipient by", () => {
     const BOOK = { c1: { id: "c1", name: "Bob", address: "bob-account", updatedAt: 1 } };
     const contactsFor = async ({ kind = "send_tx", unlocked = true, opens = true } = {}) => {
-      const { engineCall, getEngineStatus } = await import("../background/engineHost.js");
       const { getPending } = await import("../background/pending.js");
       getPending.mockReturnValueOnce({ kind, origin: "https://dapp.example", params: { kind: "transfer", privacy: "public" }, shown: { walletId: unlocked ? "acct0" : "" } });
       getEngineStatus.mockResolvedValueOnce(unlocked ? { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 } : { isUnlocked: false, accounts: [] });
@@ -1231,12 +1156,10 @@ describe("background Phoenix tx lifecycle flow", () => {
     const fromSite = { url: "https://dapp.example/", tab: { id: 7 } };
 
     beforeEach(async () => {
-      const { getEngineStatus } = await import("../background/engineHost.js");
       getEngineStatus.mockImplementation(async () => ({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, walletKey: "wallet-key" }));
     });
 
     afterEach(async () => {
-      const { getEngineStatus } = await import("../background/engineHost.js");
       getEngineStatus.mockImplementation(async () => ({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 }));
     });
 
@@ -1264,25 +1187,31 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
   });
 
+  const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
+
+  function firstSendOffline(hash) {
+    engineCall.mockImplementation(async (method) => {
+      if (method !== "dusk_sendTransaction") return true;
+      if (sends().length === 1) throw Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
+      return { hash };
+    });
+  }
+
   describe("the password on big sends, from the popup", () => {
     const params = { kind: "transfer", privacy: "public", to: "acct1", amount: "6000000000" };
     // A wallet page's messages, and a page's own content script's.
     const fromPage = { url: "chrome-extension://wallet/popup.html" };
     const fromSite = { url: "https://dapp.example/", tab: { id: 7 } };
     const status = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, walletKey: "wallet-key" };
-    let sends;
 
     beforeEach(async () => {
-      const { engineCall, getEngineStatus } = await import("../background/engineHost.js");
       getEngineStatus.mockImplementation(async () => status);
       engineCall.mockImplementation(async (method) => (method === "dusk_sendTransaction" ? { hash: "0xmine" } : method === "dusk_getCachedGasPrice" ? { median: "1" } : true));
-      sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
       const { setSendPasswordLimit } = await import("../shared/sendPassword.js");
       await setSendPasswordLimit(5_000_000_000n);
     });
 
     afterEach(async () => {
-      const { engineCall, getEngineStatus } = await import("../background/engineHost.js");
       getEngineStatus.mockImplementation(async () => ({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 }));
       engineCall.mockImplementation(async () => true);
     });
@@ -1316,7 +1245,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's: a payment above the amount that waited for the network failed "It waits for your password" as it
     // went, its ticket spent on the try the network didn't answer.
     it("goes out once the network answers on the password given for it once, however many tries it takes", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_getCachedGasPrice") return { median: "1" };
         if (method !== "dusk_sendTransaction") return true;
@@ -1344,7 +1272,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's: two payments above the amount, each given the password, three minutes offline: the second, which
     // waited behind the first, failed "It waits for your password", its ticket gone stale unchecked.
     it("checks each payment's password as it's taken, so one waiting behind another goes out on it, however long", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_getCachedGasPrice") return { median: "1" };
         if (method !== "dusk_sendTransaction") return true;
@@ -1415,7 +1342,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     const params = { kind: "transfer", privacy: "public", to: "acct1", amount: "1" };
 
     it("isn't sent from another wallet than the one it was reviewed on", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       const response = await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct9", params });
       expect(response).toMatchObject({ error: { message: "The wallet changed while you reviewed it." } });
       expect(engineCall).not.toHaveBeenCalledWith("dusk_sendTransaction", expect.anything());
@@ -1424,14 +1350,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Amélie's: the Wi-Fi off at Confirm, the popup said "Not sent" a second later and never waited.
     // Lena's and Chen's: a payment that waited went from Home's list and was in Activity only about 10 s later.
     it("keeps a payment that waited as sent before it leaves the waiting list, so the wallet's lists always have it", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
-      const offline = Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
-      engineCall.mockImplementation(async (method) => {
-        if (method !== "dusk_sendTransaction") return true;
-        if (sends().length === 1) throw offline;
-        return { hash: "0xwent" };
-      });
+      firstSendOffline("0xwent");
       // Each time its record leaves the waiting list: whether Activity's records have it by then.
       const left = [];
       const setItem = localStorage.setItem.bind(localStorage);
@@ -1458,14 +1377,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
 
     it("waits for the network where a payment from Send couldn't reach it before it went out, and goes out once it answers", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
-      const offline = Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
-      engineCall.mockImplementation(async (method) => {
-        if (method !== "dusk_sendTransaction") return true;
-        if (sends().length === 1) throw offline;
-        return { hash: "0xwaited" };
-      });
+      firstSendOffline("0xwaited");
       mocks.nodeAnswers = false;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -1493,8 +1405,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Chen's: the Wi-Fi dropped as she paid on her first phone, she paid the same from her second, and the first sent
     // its copy too once it had the network back, without asking.
     it("holds a payment that waited where its account sent something else meanwhile, and sends it on Send it too", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_lastOwnNonce") return { nonce: null };
         if (method !== "dusk_sendTransaction") return true;
@@ -1540,8 +1450,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's: Firefox's engine tab closed with a payment waiting, the wallet unlocked again before the network came
     // back, and the payment went out by itself.
     it("ends a payment waiting for the network as the engine's tab closes, said not sent, never going out by itself", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
       engineCall.mockImplementation(async (method) => {
         if (method !== "dusk_sendTransaction") return true;
         throw Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
@@ -1572,13 +1480,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's: a payment waiting on one profile, another picked meanwhile, failed "Wallet changed while awaiting
     // approval" as it went.
     it("goes out from the profile its Review was for, whichever is picked as it waits", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
-      engineCall.mockImplementation(async (method) => {
-        if (method !== "dusk_sendTransaction") return true;
-        if (sends().length === 1) throw Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
-        return { hash: "0xprofile" };
-      });
+      firstSendOffline("0xprofile");
       const reviewed = { ...params, _approvalContext: { walletId: "acct0", profileIndex: 1, account: "acct1", nodeUrl: "https://testnet.nodes.dusk.network" } };
       mocks.nodeAnswers = false;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1601,8 +1503,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
 
     it("keeps a waiting payment with its transaction's ID as the engine hands it over, for the engine's page alone", async () => {
-      const { getTxMeta } = await import("../shared/txStore.js");
-      const { engineCall } = await import("./engineHost.js");
       engineCall.mockImplementation(async method => method === "dusk_sendUnderWay" ? { underWay: false } : true);
       // Kept by a background that stopped during its try: the engine still hands it over.
       localStorage.setItem(
@@ -1621,7 +1521,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's: the background started again while the engine was handing a public payment over; the node didn't
     // have it yet, so it was said not sent, with Send it now, and the engine handed it over all the same.
     it("never says a payment the engine is still handing over wasn't sent, after the background started again", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       let underWay = true;
       engineCall.mockImplementation(async (method) => (method === "dusk_sendUnderWay" ? { underWay } : true));
       mocks.handedOverState.mockResolvedValue({ state: "absent" });
@@ -1643,8 +1542,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Chen's, as the extension has it: a public payment handed over as the connection went, which the node never had,
     // was said to "may still have reached the network", and Activity listed it as sent.
     it("handed over without a clear answer, isn't in Activity as sent, and goes out once more as it was made where the node never had it", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const { getTxMeta } = await import("../shared/txStore.js");
       engineCall.mockImplementation(async (method, sent) => {
         if (method === "dusk_sendTransaction") {
           // The engine tells of it with its ID and nonce before it's handed over, and loses the answer.
@@ -1684,8 +1581,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // Astra's, as the extension has it: a Testnet payment lost its answer, Mainnet was chosen meanwhile, and the
     // payment the node had all the same was kept as Mainnet's.
     it("keeps a payment the node had after all under the network it was sent on, whatever was chosen since", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const { getTxMeta } = await import("../shared/txStore.js");
       const { setSettings } = await import("../shared/settings.js");
       const TESTNET = "https://testnet.nodes.dusk.network";
       engineCall.mockImplementation(async (method, sent) => {
@@ -1724,8 +1619,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
 
     it("calls off a payment from Send waiting for the network, from a wallet page only, and sends nothing", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
-      const sends = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction");
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_cancelSend") return { cancelled: true };
         if (method !== "dusk_sendTransaction") return true;
@@ -1754,7 +1647,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // nothing of the payment just made.
     it("tells the tab the wallet runs in where its last payment within the hour stands, sent or waiting", async () => {
       const { putTxMeta } = await import("../shared/txStore.js");
-      const { engineCall } = await import("../background/engineHost.js");
       const page = { url: "chrome-extension://wallet/engine.html" };
       await expect(sendBackgroundMessage({ type: "DUSK_UI_LAST_SEND" }, page)).resolves.toEqual({ ok: true, result: null });
 
@@ -1787,7 +1679,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     // well within its hour.
     it("says where the wallet's last payment stands though Activity forgot its record once history had it", async () => {
       const { forgetTxs } = await import("../shared/txStore.js");
-      const { engineCall } = await import("../background/engineHost.js");
       engineCall.mockImplementation(async (method) => (method === "dusk_sendTransaction" ? { hash: "0xsettled" } : true));
       const page = { url: "chrome-extension://wallet/engine.html" };
       await expect(sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params })).resolves.toMatchObject({ ok: true, result: { hash: "0xsettled" } });
@@ -1801,7 +1692,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     // Marek's and Lena's: the default price followed the median with no ceiling, and each wallet read its own median.
     it("goes at the network's median up to the ceiling, by both wallets' one rule, where Review left the price to the network", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       let median = "900";
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_getCachedGasPrice") return { average: "300", max: "1000", median, min: "1" };
@@ -1821,7 +1711,6 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     // Lena's, three rounds: the median of a mempool holding only Sozu's activation, at 2, was everyone's price.
     it("goes at the minimum while what waits fits in a block, and the capped median once it doesn't, where Review left the price to the network", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       let stats = { mempool: [{ gasPrice: "2", gasLimit: "6000000" }] };
       engineCall.mockImplementation(async (method) => {
         if (method === "dusk_getCachedGasPrice") return stats;
@@ -1837,7 +1726,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
 
     it("goes from the wallet it was reviewed on, and a switch waits for it", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
       const { listTxs } = await import("../shared/txStore.js");
       const sent = Promise.withResolvers();
@@ -1888,7 +1776,6 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
 
     it("keeps nothing of a send that finished after it", async () => {
-      const { engineCall } = await import("../background/engineHost.js");
       const { getTxEpoch, listTxs } = await import("../shared/txStore.js");
       const epoch = await getTxEpoch();
       const sent = Promise.withResolvers();

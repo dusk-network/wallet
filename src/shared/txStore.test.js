@@ -1,35 +1,12 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
-function makeLocalStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key(i) {
-      return Array.from(store.keys())[i] ?? null;
-    },
-    getItem(k) {
-      return store.get(String(k)) ?? null;
-    },
-    setItem(k, v) {
-      store.set(String(k), String(v));
-    },
-    removeItem(k) {
-      store.delete(String(k));
-    },
-    clear() {
-      store.clear();
-    },
-  };
-}
 
 describe("txStore", () => {
   let prevLocalStorage = null;
 
   beforeEach(() => {
     prevLocalStorage = globalThis.localStorage ?? null;
-    globalThis.localStorage = makeLocalStorage();
+    globalThis.localStorage = memoryStorage();
   });
 
   afterEach(() => {

@@ -1,3 +1,4 @@
+import { backgroundSender } from "../shared/fixtures/host.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ERROR_CODES } from "../shared/errors.js";
 
@@ -277,15 +278,10 @@ async function restartBackground() {
   await importBackground();
 }
 
-async function sendBackgroundMessage(message, sender = {}) {
-  return await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("sendResponse timed out")), 1000);
-    mocks.listener(message, sender, (response) => {
-      clearTimeout(timeout);
-      resolve(response);
-    });
-  });
-}
+const sendBackgroundMessage = backgroundSender(mocks);
+const createWallet = () => sendBackgroundMessage({ type: "DUSK_UI_CREATE_WALLET", mnemonic: "wallet B", password: "password123" });
+const readOverview = () => sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+const unlock = () => sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
 
 async function fireAutoLockAlarm() {
   mocks.alarmListener({ name: AUTO_LOCK_ALARM_NAME });
@@ -321,7 +317,7 @@ describe("background auto-lock activity", () => {
   });
 
   it("keeps an unlocked wallet unlocked before timeout after service worker memory resets", async () => {
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     expect(activityRecord()).toEqual({ lastActivityAt: 1_000_000 });
 
     mocks.engineCall.mockClear();
@@ -337,7 +333,7 @@ describe("background auto-lock activity", () => {
   });
 
   it("locks and broadcasts profilesChanged only after persisted inactivity exceeds timeout", async () => {
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     mocks.engineCall.mockClear();
     mocks.broadcastProfilesChangedAll.mockClear();
 
@@ -523,11 +519,7 @@ describe("background auto-lock activity", () => {
   it("rejects replacement of an existing locked vault", async () => {
     mocks.engineUnlocked = false;
 
-    const response = await sendBackgroundMessage({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "wallet B",
-      password: "password123",
-    });
+    const response = await createWallet();
 
     expect(response.error.message).toMatch(/reset the existing wallet/i);
     expect(mocks.createVault).not.toHaveBeenCalled();
@@ -536,11 +528,7 @@ describe("background auto-lock activity", () => {
   it("rejects wallet creation while an engine is already unlocked", async () => {
     mocks.vault = null;
 
-    const response = await sendBackgroundMessage({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "wallet B",
-      password: "password123",
-    });
+    const response = await createWallet();
 
     expect(response.error.message).toMatch(/lock or reset/i);
     expect(mocks.createVault).not.toHaveBeenCalled();
@@ -550,11 +538,7 @@ describe("background auto-lock activity", () => {
     mocks.vault = null;
     mocks.getEngineStatus.mockRejectedValueOnce(new Error("engine unavailable"));
 
-    const response = await sendBackgroundMessage({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "wallet B",
-      password: "password123",
-    });
+    const response = await createWallet();
 
     expect(response.error.message).toBe("engine unavailable");
     expect(mocks.createVault).not.toHaveBeenCalled();
@@ -569,11 +553,7 @@ describe("background auto-lock activity", () => {
     });
     mocks.engineCall.mockRejectedValueOnce(new Error("unlock failed"));
 
-    const response = await sendBackgroundMessage({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "wallet B",
-      password: "password123",
-    });
+    const response = await createWallet();
 
     expect(response.error.message).toBe("unlock failed");
     expect(mocks.vault).toEqual({ v: 1 });
@@ -682,7 +662,7 @@ describe("background auto-lock activity", () => {
     mocks.engineUnlocked = false;
     mocks.engineCall.mockRejectedValueOnce(new Error("Engine call timed out"));
 
-    const response = await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    const response = await unlock();
 
     expect(response.error.message).toBe("Engine call timed out");
     expect(mocks.engineCall.mock.calls.map(([method]) => method)).toEqual([
@@ -706,17 +686,13 @@ describe("background auto-lock activity", () => {
       return { accounts: ["acct0"] };
     });
 
-    const unlock = sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    const opening = unlock();
     await unlockStarted;
-    const create = sendBackgroundMessage({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "wallet B",
-      password: "password123",
-    });
+    const create = createWallet();
     expect(mocks.createVault).not.toHaveBeenCalled();
 
     releaseUnlock();
-    await expect(unlock).resolves.toEqual({ ok: true, accounts: ["acct0"] });
+    await expect(opening).resolves.toEqual({ ok: true, accounts: ["acct0"] });
     await expect(create).resolves.toMatchObject({
       error: { message: expect.stringMatching(/reset the existing wallet/i) },
     });
@@ -769,7 +745,7 @@ describe("background auto-lock activity", () => {
   });
 
   it("reads what's staked in the same go as the public balance, natively and with Sozu, and none of it when a read fails", async () => {
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     const before = mocks.engineCall.getMockImplementation();
     const answers = (sozu) => async (method) => {
       if (method === "engine_walletId") return "acct0";
@@ -781,19 +757,19 @@ describe("background auto-lock activity", () => {
     try {
       // Eligible and locked, rewards aside, and what the Sozu stake is worth now.
       mocks.engineCall.mockImplementation(answers(() => ({ configured: true, position: { poolBalanceLux: "1790000000", stDuskBalanceLux: "1384000000" } })));
-      expect((await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" })).staked).toEqual({ lux: "1006790000000", native: "1005000000000", sozu: "1790000000" });
+      expect((await readOverview()).staked).toEqual({ lux: "1006790000000", native: "1005000000000", sozu: "1790000000" });
       // No Sozu on the network is none of it.
       mocks.engineCall.mockImplementation(answers(() => ({ configured: false })));
-      expect((await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" })).staked).toEqual({ lux: "1005000000000", native: "1005000000000", sozu: "0" });
+      expect((await readOverview()).staked).toEqual({ lux: "1005000000000", native: "1005000000000", sozu: "0" });
       // A position that couldn't be read, or a read that failed: not known, so no total counts it.
       mocks.engineCall.mockImplementation(answers(() => ({ configured: true, position: null })));
-      expect((await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" })).staked).toBeNull();
+      expect((await readOverview()).staked).toBeNull();
       mocks.engineCall.mockImplementation(
         answers(() => {
           throw new Error("Sozu timed out");
         })
       );
-      const overview = await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+      const overview = await readOverview();
       expect([overview.staked, overview.balance]).toEqual([null, { nonce: "1", value: "1150500000" }]);
     } finally {
       mocks.engineCall.mockImplementation(before);
@@ -835,7 +811,7 @@ describe("background auto-lock activity", () => {
     expect(mocks.readChainId).toHaveBeenCalledWith("https://my-node.example");
     expect(mocks.settings).toMatchObject({ nodeUrl: "https://my-node.example", chainId: 2 });
     // The overview carries it, as every page that draws the network reads it.
-    const overview = await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+    const overview = await readOverview();
     expect(overview.chainId).toBe(2);
   });
 
@@ -846,7 +822,7 @@ describe("background auto-lock activity", () => {
       mocks.settings = { ...mocks.settings, chainId: 2 };
       return { ok: true };
     });
-    const overview = await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+    const overview = await readOverview();
     expect(overview.chainId).toBeNull();
     await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_NETWORK_CHANGED" }));
     mocks.isStatusStale.mockReturnValue(false);
@@ -858,7 +834,7 @@ describe("background auto-lock activity", () => {
     mocks.isStatusStale.mockImplementation(isStatusStale);
     // Testnet's node, its chain ID known.
     mocks.settings = { ...mocks.settings, chainId: 2 };
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     const checks = () => mocks.checkAllEndpoints.mock.calls.length;
     const overview = async (ago, { node = "online", balance = true } = {}) => {
       status.getNetworkStatus.mockResolvedValue({ nodeStatus: node, proverStatus: "online", archiverStatus: "online", lastChecked: mocks.now - ago });
@@ -866,7 +842,7 @@ describe("background auto-lock activity", () => {
         if (method === "dusk_getPublicBalance" && !balance) throw new Error("Balance request timed out");
         return method === "engine_walletId" ? "acct0" : true;
       });
-      await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+      await readOverview();
     };
     try {
       const before = checks();
@@ -897,7 +873,7 @@ describe("background auto-lock activity", () => {
     mocks.checkAllEndpoints.mockImplementationOnce(async () => ({ nodeStatus: "online", proverStatus: "online", archiverStatus: "online", nodeChainId: 2 }));
     mocks.sentMessages.length = 0;
     try {
-      const overview = await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+      const overview = await readOverview();
       expect(overview.networkStatus.nodeStatus).toBe("checking");
       await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_NETWORK_CHANGED" }));
     } finally {
@@ -912,7 +888,7 @@ describe("background auto-lock activity", () => {
     const status = await import("../shared/networkStatus.js");
     mocks.isStatusStale.mockImplementation(isStatusStale);
     mocks.settings = { ...mocks.settings, chainId: 2 };
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     const checks = () => mocks.checkAllEndpoints.mock.calls.length;
     status.getNetworkStatus.mockResolvedValue({ nodeStatus: "offline", proverStatus: "online", archiverStatus: "online", lastChecked: mocks.now - 6_000 });
     mocks.engineCall.mockImplementation(async (method) => (method === "engine_walletId" ? "acct0" : true));
@@ -920,7 +896,7 @@ describe("background auto-lock activity", () => {
     mocks.sentMessages.length = 0;
     try {
       const before = checks();
-      await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
+      await readOverview();
       expect(checks()).toBe(before + 1);
       await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_NETWORK_CHANGED" }));
     } finally {
@@ -957,7 +933,7 @@ describe("background auto-lock activity", () => {
   });
 
   it("locks an idle wallet once a lowered timer runs out, and not before", async () => {
-    await sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
+    await unlock();
     mocks.engineCall.mockClear();
     // A test lowers the timer to 6 seconds; Settings can't.
     mocks.settings = { ...mocks.settings, autoLockTimeoutMinutes: 0.1 };

@@ -447,7 +447,7 @@ const WALLET_ID = "acct0";
 
 describe("walletEngine", () => {
   /** @type {typeof import('./walletEngine.js')} */
-  let engine;
+  let engine, store, AddressSyncer;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -473,6 +473,8 @@ describe("walletEngine", () => {
     );
 
     engine = await import("./walletEngine.js");
+    store = await import("./shieldedStore.js");
+    ({ AddressSyncer } = await import("@dusk/w3sper"));
   });
 
   afterEach(async () => {
@@ -481,7 +483,6 @@ describe("walletEngine", () => {
     } catch {
       // ignore
     }
-    const store = await import("./shieldedStore.js");
     for (const index of [0, 1]) await store.clearNotes(NETWORK_KEY, WALLET_ID, index, { resetMeta: true });
     vi.unstubAllGlobals();
     delete globalThis.__W3SPER_EXECUTE_IMPL__;
@@ -495,9 +496,13 @@ describe("walletEngine", () => {
     delete globalThis.__NOTES_READ__;
   });
 
+  async function unlockAccounts(accountCount) {
+    engine.configure({ accountCount, selectedAccountIndex: 0 });
+    await engine.unlockWithMnemonic(MNEMONIC);
+  }
+
   async function prepareReviewCache(tip = 10n) {
     await engine.unlockWithMnemonic(MNEMONIC);
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     await store.putShieldedMeta(NETWORK_KEY, WALLET_ID, 0, {
       checkpointBookmark: "0", checkpointBlock: "0", cursorBookmark: "10", cursorBlock: "100",
@@ -505,15 +510,13 @@ describe("walletEngine", () => {
     });
     const network = await engine.ensureNetwork();
     network.contracts = { transferContract: { call: { num_notes: async () => noteCount(tip) } } };
-    return store;
   }
 
   it("review: reconciles distinct spent and unspent sets correctly", async () => {
-    const store = await prepareReviewCache();
+    await prepareReviewCache();
     const a = new Uint8Array([0xaa]), b = new Uint8Array([0xbb]), c = new Uint8Array([0xcc]);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[a, a], [b, b], [c, c]]));
     await store.markNullifiersSpent(NETWORK_KEY, WALLET_ID, 0, [a, b]);
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const spent = vi.spyOn(AddressSyncer.prototype, "spent").mockImplementation(async (nullifiers) =>
       nullifiers.filter(n => bytesToHex(n) === "bb").map(n => n.buffer)
     );
@@ -525,10 +528,9 @@ describe("walletEngine", () => {
   });
 
   it("review: does not report up-to-date when spent reconciliation fails", async () => {
-    const store = await prepareReviewCache();
+    await prepareReviewCache();
     const a = new Uint8Array([0xaa]);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[a, a]]));
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const spent = vi.spyOn(AddressSyncer.prototype, "spent").mockRejectedValue(new Error("Offline during nullifier check"));
     try {
       await engine.startShieldedSync();
@@ -541,10 +543,9 @@ describe("walletEngine", () => {
   });
 
   it.each(["lock", "profile", "network"])("caught-up reconciliation cannot write after %s changes", async (change) => {
-    const store = await prepareReviewCache();
+    await prepareReviewCache();
     const a = new Uint8Array([0xaa]);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[a, a]]));
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const gate = Promise.withResolvers();
     const entered = Promise.withResolvers();
     const spent = vi.spyOn(AddressSyncer.prototype, "spent").mockImplementation(async () => {
@@ -567,10 +568,9 @@ describe("walletEngine", () => {
   });
 
   it.each([false, true])("review: a cursor beyond the chain tip is not considered caught up (force=%s)", async (force) => {
-    const store = await prepareReviewCache(9n);
+    await prepareReviewCache(9n);
     const orphan = new Uint8Array([0xaa]);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[orphan, orphan]]));
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const notes = vi.spyOn(AddressSyncer.prototype, "notes");
     try {
       await engine.startShieldedSync({ force });
@@ -586,13 +586,12 @@ describe("walletEngine", () => {
   it.each([[false, 1n], [false, 9n], [true, 9n], [false, 10n], [true, 10n]])(
     "rebuilds a replaced branch, preserving reservations and other profiles (force=%s, tip=%s)",
     async (force, tip) => {
-      const store = await prepareReviewCache(tip);
+      await prepareReviewCache(tip);
       await store.putShieldedMeta(NETWORK_KEY, WALLET_ID, 0, { anchorHash: "old-branch" });
       const orphan = new Uint8Array([0xaa]), replacement = new Uint8Array([0xbb]);
       await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[orphan, orphan]]));
       await store.putNotesMap(NETWORK_KEY, WALLET_ID, 1, new Map([[orphan, orphan]]));
       await store.putPendingNullifiers(NETWORK_KEY, WALLET_ID, 0, [orphan], "pending-tx");
-      const { AddressSyncer } = await import("@dusk/w3sper");
       const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockResolvedValueOnce(new ReadableStream({
         start(controller) {
           controller.enqueue([[new Map([[replacement, replacement]])], { bookmark: tip - 1n, blockHeight: 100n }]);
@@ -618,7 +617,7 @@ describe("walletEngine", () => {
     [false, "missing", 0n], [true, "missing", 0n],
     [false, "zero cursor", 0n], [true, "zero cursor", 0n],
   ])("clears spent-only legacy caches (force=%s, metadata=%s, tip=%s)", async (force, metadata, tip) => {
-    const store = await prepareReviewCache(tip);
+    await prepareReviewCache(tip);
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0, { resetMeta: true });
     if (metadata === "zero cursor") {
       await store.putShieldedMeta(NETWORK_KEY, WALLET_ID, 0, { cursorBookmark: "0", cursorBlock: "0" });
@@ -635,7 +634,6 @@ describe("walletEngine", () => {
     expect(await store.countNotes(NETWORK_KEY, WALLET_ID, 0)).toBe(0);
     expect((await store.getSpentNullifiers(NETWORK_KEY, WALLET_ID, 0)).map(bytesToHex)).toEqual(["aa"]);
 
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockResolvedValueOnce(new ReadableStream({
       start(controller) {
         if (tip > 0n) controller.enqueue([[new Map([[replacement, replacement]])], { bookmark: 0n, blockHeight: 100n }]);
@@ -668,7 +666,7 @@ describe("walletEngine", () => {
   });
 
   it("does not publish caught-up status after cancellation during preflight", async () => {
-    const store = await prepareReviewCache();
+    await prepareReviewCache();
     const network = await engine.ensureNetwork();
     const gate = Promise.withResolvers(), entered = Promise.withResolvers();
     const query = vi.spyOn(network, "query").mockImplementation(async () => {
@@ -688,7 +686,6 @@ describe("walletEngine", () => {
 
   it("cancels a blocked note reader on lock without waiting for another chunk", async () => {
     await prepareReviewCache(11n);
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const cancel = vi.fn();
     let controller;
     const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockResolvedValue(new ReadableStream({
@@ -704,9 +701,8 @@ describe("walletEngine", () => {
   });
 
   it("commits the prefetched final chunk before stopping at the scan target", async () => {
-    const store = await prepareReviewCache(12n);
+    await prepareReviewCache(12n);
     const network = await engine.ensureNetwork();
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const ahead = Promise.withResolvers();
     let scanning = false;
     const query = vi.spyOn(network, "query").mockImplementation(async () => {
@@ -737,9 +733,8 @@ describe("walletEngine", () => {
   });
 
   it("rejects scan data when the captured chain anchor changes mid-scan", async () => {
-    const store = await prepareReviewCache(11n);
+    await prepareReviewCache(11n);
     const network = await engine.ensureNetwork();
-    const { AddressSyncer } = await import("@dusk/w3sper");
     const query = vi.spyOn(network, "query");
     const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementationOnce(async () => {
       query.mockResolvedValue({ block: { header: { hash: "replacement-branch" } } });
@@ -757,7 +752,6 @@ describe("walletEngine", () => {
   });
 
   it.each(["lock", "profile", "network", "sync"])("does not publish abandoned unlock metadata errors after %s changes", async (change) => {
-    const store = await import("./shieldedStore.js");
     const gate = Promise.withResolvers(), entered = Promise.withResolvers();
     const init = vi.spyOn(store, "ensureShieldedMeta").mockImplementationOnce(async () => {
       entered.resolve(); return await gate.promise;
@@ -781,7 +775,6 @@ describe("walletEngine", () => {
   });
 
   it("still surfaces a current unlock metadata failure", async () => {
-    const store = await import("./shieldedStore.js");
     const init = vi.spyOn(store, "ensureShieldedMeta").mockRejectedValueOnce(new Error("Metadata unavailable"));
     try {
       await engine.unlockWithMnemonic(MNEMONIC);
@@ -790,7 +783,7 @@ describe("walletEngine", () => {
   });
 
   it("allows a balance read to finish when only a newer sync supersedes its metadata read", async () => {
-    const store = await prepareReviewCache();
+    await prepareReviewCache();
     const gate = Promise.withResolvers(), entered = Promise.withResolvers();
     const count = vi.spyOn(store, "countNotes").mockImplementationOnce(async () => {
       entered.resolve(); return await gate.promise;
@@ -1147,8 +1140,7 @@ describe("walletEngine", () => {
   });
 
   it("selectAccountIndex derives missing profiles sequentially", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
     expect(engine.getAccounts()).toEqual(["acct0"]);
 
@@ -1159,8 +1151,7 @@ describe("walletEngine", () => {
   });
 
   it("selectAccountIndex invalidates stale shielded sync status", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     const started = await engine.startShieldedSync({ force: true });
     expect(started.started).toBe(true);
@@ -1182,8 +1173,7 @@ describe("walletEngine", () => {
   });
 
   it("signMessage signs a domain-separated envelope (uses selected profileIndex)", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     const origin = "https://example.com";
     const chainId = "dusk:2";
@@ -1222,8 +1212,7 @@ describe("walletEngine", () => {
   });
 
   it("signMessage signs a Uint8Array that extension messaging turned into an object, as its bytes", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
     const bytes = new TextEncoder().encode("I agree to the shop terms");
     const res = await engine.signMessage({
@@ -1237,8 +1226,7 @@ describe("walletEngine", () => {
   });
 
   it("signMessage refuses plain text instead of signing bytes guessed from it", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
     for (const message of ["I agree to the shop terms", "SGVsbG8sIER1c2sh"]) {
       await expect(
@@ -1311,7 +1299,6 @@ describe("walletEngine", () => {
   it("sends a shielded transfer only on the wallet, profile and node its review was for", async () => {
     engine.configure({ nodeUrl: NETWORK_KEY, accountCount: 1, selectedAccountIndex: 0 });
     await engine.unlockWithMnemonic(MNEMONIC);
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[new Uint8Array([0xaa]), new Uint8Array([0x01])]]));
     const send = { kind: "transfer", privacy: "shielded", to: "addr0", amount: "1", profileIndex: 0 };
@@ -1327,8 +1314,7 @@ describe("walletEngine", () => {
   });
 
   it("signAuth returns the signed canonical login envelope", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
     const origin = "https://example.com";
     const chainId = "dusk:2";
@@ -1361,8 +1347,7 @@ describe("walletEngine", () => {
   });
 
   it("sendTransaction respects profileIndex (transfer)", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     const result = await engine.sendTransaction({
       kind: "transfer",
@@ -1394,8 +1379,7 @@ describe("walletEngine", () => {
   });
 
   it("sendTransaction requires transfer privacy and validates recipient rail", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     await expect(
       engine.sendTransaction({ kind: "transfer", to: "acct0", amount: "1" })
@@ -1415,8 +1399,7 @@ describe("walletEngine", () => {
   });
 
   it("serializes transactions against their initially selected profile", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
     let releaseFirst;
     let markFirstStarted;
     const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
@@ -1471,10 +1454,8 @@ describe("walletEngine", () => {
   });
 
   it("serializes concurrent Phoenix transfers until pending nullifiers are written", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     const notes = new Map();
     notes.set(new Uint8Array([0xaa]), new Uint8Array([0x01]));
@@ -1534,9 +1515,7 @@ describe("walletEngine", () => {
   });
 
   it("keeps no reservation of a Phoenix send that a lock and a new unlock overtook", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
-    const store = await import("./shieldedStore.js");
+    await unlockAccounts(1);
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[new Uint8Array([0xaa]), new Uint8Array([0x01])]]));
 
@@ -1558,10 +1537,8 @@ describe("walletEngine", () => {
   });
 
   it("persists returned nullifiers for shielded contract calls", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     const notes = new Map();
     notes.set(new Uint8Array([0xcc]), new Uint8Array([0x01]));
@@ -1592,10 +1569,8 @@ describe("walletEngine", () => {
   });
 
   it("persists returned nullifiers for unshield transactions", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     const notes = new Map();
     notes.set(new Uint8Array([0xdd]), new Uint8Array([0x01]));
@@ -1803,8 +1778,7 @@ describe("walletEngine", () => {
   });
 
   it("reads a token's balance once for a few seconds per profile, and again after a send", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
     const TOKEN = "cd".repeat(32);
     const node = vi.fn(async () => new Response(new TextEncoder().encode('"42"')));
     vi.stubGlobal("fetch", node);
@@ -1851,8 +1825,7 @@ describe("walletEngine", () => {
     const formsAsked = (node) => node.mock.calls.map(([, init]) => formOf(init));
 
     beforeEach(async () => {
-      engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-      await engine.unlockWithMnemonic(MNEMONIC);
+      await unlockAccounts(2);
     });
 
     it("reads the standard's exact balance, and asks in its form from then on", async () => {
@@ -2043,8 +2016,7 @@ describe("walletEngine", () => {
   });
 
   it("asks again for a token balance whose read stalled past 15 s, rather than wait on it for good", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
     const TOKEN = "cd".repeat(32);
     let stalled = true;
     const node = vi.fn(async () => (stalled ? new Promise(() => {}) : new Response(new TextEncoder().encode('"42"'))));
@@ -2101,8 +2073,7 @@ describe("walletEngine", () => {
   });
 
   it("returns owner-separated stake status for local owner profiles", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => ({
       amount: { value: 10n, locked: 0n, eligibility: 0n, total: 10n },
@@ -2125,8 +2096,7 @@ describe("walletEngine", () => {
   });
 
   it("returns related stake positions owned by the selected profile", async () => {
-    engine.configure({ accountCount: 3, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(3);
 
     const stakeInfoByAccount = new Map([
       ["acct0", {
@@ -2196,8 +2166,7 @@ describe("walletEngine", () => {
 
   // Round 40's review: a stake whose request timed out came back as no stake, which Staking kept as read.
   it("says whether the stake itself was read, not where its request failed", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
     globalThis.__W3SPER_STAKE_KEYS__ = vi.fn(async () => null);
     globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => {
       throw new Error("Stake request timed out");
@@ -2210,8 +2179,7 @@ describe("walletEngine", () => {
   // Round 40's second review: another profile's stake, which the selected one owns, unread as its request failed,
   // went from relatedStakes, and the status was said read all the same.
   it("says the stakes weren't all read where another profile's failed", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
     globalThis.__W3SPER_STAKE_KEYS__ = vi.fn(async (account) => (String(account) === "acct1" ? { account: "acct1", owner: { Account: "acct0" } } : null));
     globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async (account) => {
       if (String(account) === "acct1") throw new Error("Stake request timed out");
@@ -2225,8 +2193,7 @@ describe("walletEngine", () => {
   });
 
   it("marks missing and contract stake owners as not wallet-manageable", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
     globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => ({
       amount: { value: 10n, locked: 0n, eligibility: 0n, total: 10n },
@@ -2257,8 +2224,7 @@ describe("walletEngine", () => {
   });
 
   it("passes explicit and candidate owner profiles to owner-aware staking builders", async () => {
-    engine.configure({ accountCount: 2, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(2);
 
     globalThis.__W3SPER_STAKE_INFO__ = vi.fn(async () => ({
       amount: { value: 10n, locked: 0n, eligibility: 0n, total: 10n },
@@ -2283,10 +2249,8 @@ describe("walletEngine", () => {
   });
 
   it("persists returned nullifiers for shielded staking when explicitly requested", async () => {
-    engine.configure({ accountCount: 1, selectedAccountIndex: 0 });
-    await engine.unlockWithMnemonic(MNEMONIC);
+    await unlockAccounts(1);
 
-    const store = await import("./shieldedStore.js");
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     const notes = new Map();
     notes.set(new Uint8Array([0xee]), new Uint8Array([0x01]));
@@ -2328,7 +2292,6 @@ describe("walletEngine", () => {
       network.blockHeight = 4_000_000n;
       const leavesFromPos = vi.fn(async () => new Response(Uint8Array.from(FIRST.flatMap((l) => [...l]))));
       network.contracts = { transferContract: { call: { num_notes: async () => noteCount(6n), leaves_from_pos: leavesFromPos } } };
-      const { AddressSyncer } = await import("@dusk/w3sper");
       const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementation(async function () {
         const res = await this.network.contracts.transferContract.call.leaves_from_pos(new Uint8Array(8), {});
         await res.arrayBuffer();
@@ -2378,7 +2341,6 @@ describe("walletEngine", () => {
     // spent, its two outputs, and the shield's note, with the values its
     // keys give them, by position.
     async function profileNotes() {
-      const store = await import("./shieldedStore.js");
       await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([
         [NULLIFIERS[0], FIRST[0]], [NULLIFIERS[1], FIRST[1]],
         [bytes("aa".repeat(32)), L493], [bytes("bb".repeat(32)), L494], [bytes("cc".repeat(32)), L495],
@@ -2515,9 +2477,7 @@ describe("walletEngine", () => {
       else if (change === "reset") await activity.clearActivityStore();
       else {
         // The sync finds the chain it anchored to replaced.
-        const store = await import("./shieldedStore.js");
         await store.putShieldedMeta(NETWORK_KEY, WALLET_ID, 0, { anchorBlock: "100", anchorHash: "old-chain" });
-        const { AddressSyncer } = await import("@dusk/w3sper");
         scan = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementation(() => new Promise(() => {}));
         await engine.startShieldedSync({ force: true });
         await vi.waitFor(async () => expect(await activity.getNoteHeightPool("mainnet")).toBeNull());
@@ -2549,7 +2509,6 @@ describe("walletEngine", () => {
       const history = engine.getShieldedHistory();
       await reading.promise;
       globalThis.__NOTES_READ__ = null;
-      const { AddressSyncer } = await import("@dusk/w3sper");
       const scan = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementation(() => new Promise(() => {}));
       try {
         await engine.startShieldedSync({ force: true });
@@ -2625,9 +2584,7 @@ describe("walletEngine", () => {
       expect(await activity.getNoteHeightPool("mainnet")).not.toBeNull();
       expect(await activity.getShieldedHistoryRecord(`mainnet::${WALLET_ID}::0`)).not.toBeNull();
       // The node's chain was rebuilt: the block the sync anchored to is another one.
-      const store = await import("./shieldedStore.js");
       await store.putShieldedMeta(NETWORK_KEY, WALLET_ID, 0, { anchorBlock: "100", anchorHash: "old-chain" });
-      const { AddressSyncer } = await import("@dusk/w3sper");
       const notes = vi.spyOn(AddressSyncer.prototype, "notes").mockImplementation(() => new Promise(() => {}));
       try {
         await engine.startShieldedSync({ force: true });

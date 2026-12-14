@@ -1,3 +1,4 @@
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_KEYS } from "../shared/storage.js";
@@ -32,26 +33,10 @@ import {
 } from "./session.js";
 
 function installFakeWebEnvironment() {
-  const store = new Map();
   const storageListeners = new Set();
   const channels = new Set();
 
-  const localStorage = {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => {
-      store.set(k, String(v));
-    },
-    removeItem: (k) => {
-      store.delete(k);
-    },
-    clear: () => {
-      store.clear();
-    },
-  };
+  const localStorage = memoryStorage();
 
   class FakeBroadcastChannel {
     constructor(name) {
