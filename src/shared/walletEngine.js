@@ -3368,10 +3368,12 @@ function paymentBuilder(kind, params, profile) {
   if (!call && !privacy) throw new Error('Transfer privacy is required: expected "public" or "shielded"');
   if (privacy !== "shielded" && privacy !== "public") throw new Error('Invalid privacy: expected "public" or "shielded"');
   const shielded = privacy === "shielded";
-  const explicitTo = !call || Boolean(params.to);
-  const to = call ? String(params.to || (shielded ? profile.address : profile.account)) : params.to;
+  const explicitTo = !call || (params.to !== undefined && params.to !== null && params.to !== "");
+  const rawTo = explicitTo ? params.to : (shielded ? profile.address : profile.account);
+  const to = String(rawTo ?? "");
   if (explicitTo) {
-    const type = classifyDuskIdentifier(to);
+    const untrimmed = typeof rawTo !== "string" || rawTo !== rawTo.trim();
+    const type = untrimmed ? "" : classifyDuskIdentifier(to);
     if (!call && type !== "address" && type !== "account") throw new Error("Invalid recipient: expected a Dusk account or shielded address");
     if (shielded && type !== "address") throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
     if (!shielded && (type !== "account" || !isAccount(to))) throw new Error(`Public ${kind} requires a public recipient (base58 account)`);

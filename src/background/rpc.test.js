@@ -9,7 +9,7 @@ import { hashTypedDataHex } from "@dusk/typed-data";
 const PUBLIC_ACCOUNT =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const OFF_CURVE_PUBLIC_ACCOUNT =
-  "M8vMuVUZZrHCW3LBFKEctWFJerYmT2HghQNuGHKrgV6BQqgkYK1A4FZLX3Nm9Rri63RZwL4gQCMhLyJRJQE5MQouqqu77Dr1rQnHqk1W7zAf4WKZqr6MgdxzkxFwFjo8ZM";
+  "m6P85Y7p6eRvcJjautg8WRs54wQ6zhLDVQ5S1XdQqxF6zD72HMp9W76BYwfPXVwM4fuaUsQqUmDPaB9SEd2JdvzcLkqbUXUWqVcbYchYUpD4wXbi1TbGE6TvvyZYsufbrJL";
 const SHIELDED_ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 
@@ -2265,7 +2265,7 @@ describe("background rpc handler", () => {
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
 
-  it("dusk_sendTransaction rejects an off-curve 96-byte public recipient before approval", async () => {
+  it("dusk_sendTransaction rejects a flag-valid off-curve 96-byte public recipient before approval on transfer and contract_call", async () => {
     connectDefaultAccount();
     await expect(
       askDapp("dusk_sendTransaction", {
@@ -2278,7 +2278,50 @@ describe("background rpc handler", () => {
       code: ERROR_CODES.INVALID_PARAMS,
       message: "Public transfer requires a public recipient account",
     });
+    await expect(
+      askDapp("dusk_sendTransaction", {
+        kind: "contract_call",
+        privacy: "public",
+        to: OFF_CURVE_PUBLIC_ACCOUNT,
+        contractId: "11".repeat(32),
+        fnName: "transfer",
+        fnArgs: "0x",
+        amount: "0",
+        deposit: "0",
+      })
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.INVALID_PARAMS,
+      message: "Public contract_call requires a public recipient account",
+    });
     expect(requestUserApproval).not.toHaveBeenCalled();
     expect(engineCall).not.toHaveBeenCalledWith("dusk_sendTransaction", expect.anything());
+  });
+
+  it("dusk_sendTransaction normalizes padded recipient whitespace once before approval and engine dispatch", async () => {
+    connectDefaultAccount();
+    requestUserApproval.mockResolvedValueOnce({ approved: true });
+    engineCall.mockImplementation(async (method) => {
+      if (method === "dusk_getCachedGasPrice") return { median: "1" };
+      if (method === "dusk_sendTransaction") return { hash: "0x" + "aa".repeat(32), nonce: "1" };
+      return {};
+    });
+
+    await askDapp("dusk_sendTransaction", {
+      kind: "transfer",
+      privacy: "public",
+      to: `  ${PUBLIC_ACCOUNT}\n`,
+      amount: "1",
+    });
+    expect(requestUserApproval).toHaveBeenCalledWith(
+      "send_tx",
+      "https://dapp.example",
+      expect.objectContaining({ to: PUBLIC_ACCOUNT }),
+      SHOWN,
+      SENDS
+    );
+    expect(engineCall).toHaveBeenCalledWith(
+      "dusk_sendTransaction",
+      expect.objectContaining({ to: PUBLIC_ACCOUNT })
+    );
   });
 });

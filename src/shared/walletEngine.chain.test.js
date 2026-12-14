@@ -588,6 +588,15 @@ describe("any other public transaction handed over without a clear answer, kept 
     await expect(pending).rejects.toMatchObject({ data: { sent: false } });
     expect(engine.isUnlocked()).toBe(true);
     expect(node.signed).toHaveLength(signed);
+
+    // Calling rebroadcastTx with a stale unlockGeneration rejects immediately before contacting the node.
+    const staleGen = engine.getUnlockGeneration() - 1;
+    const fetchSpy = vi.fn(origFetch);
+    vi.stubGlobal("fetch", fetchSpy);
+    await expect(
+      engine.rebroadcastTx({ ...kept, hash: call.data.hash, nodeUrl: TESTNET, unlockGeneration: staleGen })
+    ).rejects.toMatchObject({ data: { sent: false } });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("keeps nothing of a payment from Send, which its queue follows, nor of one that went", async () => {

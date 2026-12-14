@@ -1760,7 +1760,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(posted).toContainEqual({ type: "sync" });
   });
 
-  it("refuses DUSK_UI_RESEND_TX when a lock and reopen happen during the pre-command idle check", async () => {
+  it("refuses all web-fenced send and send-password commands when a lock+reopen or unlock happens during the pre-command idle check", async () => {
     const { localSend } = await import("../wallet/localBus.js");
     const { rebroadcastTx } = await import("../shared/walletEngine.js");
     const { putTxMeta } = await import("../shared/txStore.js");
@@ -1779,23 +1779,53 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       profileIndex: 0,
       nodeUrl: "https://testnet.nodes.dusk.network",
     });
-    rebroadcastTx.mockClear();
 
-    // Pause DUSK_UI_RESEND_TX inside its pre-command lockIfIdle() -> getSettings()
-    // check, then lock AND reopen the wallet (new web session + new unlockGeneration)
-    // before lockIfIdle() returns. Without pre-idle session/generation capture, resend
-    // would adopt the reopened session and rebroadcast.
-    let reopened = false;
-    settingsHooks.beforeGetSettings = async () => {
-      settingsHooks.beforeGetSettings = null;
+    const cases = [
+      ["DUSK_UI_RESEND_TX", { type: "DUSK_UI_RESEND_TX", hash }],
+      ["DUSK_UI_SEND_TX", { type: "DUSK_UI_SEND_TX", walletId, params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } }],
+      ["DUSK_UI_DROP_TX", { type: "DUSK_UI_DROP_TX", hash }],
+      ["DUSK_UI_CANCEL_SEND", { type: "DUSK_UI_CANCEL_SEND", sendId: "send-00000001" }],
+      ["DUSK_UI_SEND_HELD", { type: "DUSK_UI_SEND_HELD", sendId: "send-00000001" }],
+      ["DUSK_UI_DROP_UNSENT", { type: "DUSK_UI_DROP_UNSENT", sendId: "send-00000001" }],
+      ["DUSK_UI_SET_SEND_PASSWORD", { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "1000" }],
+      ["DUSK_UI_SEND_PASSWORD_PROVE", { type: "DUSK_UI_SEND_PASSWORD_PROVE", password: PASSWORD, summary: "test" }],
+    ];
+
+    for (const [label, msg] of cases) {
+      rebroadcastTx.mockClear();
+      engine.sendTransaction.mockClear();
+      let reopened = false;
+      settingsHooks.beforeGetSettings = async () => {
+        settingsHooks.beforeGetSettings = null;
+        expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
+        expect((await localSend(unlockWallet())).ok).toBe(true);
+        reopened = true;
+      };
+      const res = await localSend(msg);
+      expect(reopened, label).toBe(true);
+      expect(res.error?.message, label).toMatch(/wallet locked/i);
+      expect(rebroadcastTx, label).not.toHaveBeenCalled();
+      expect(engine.sendTransaction, label).not.toHaveBeenCalled();
+    }
+
+    // Fail-closed when entrySession is null (command starts while locked right before an in-flight unlock claims ownership).
+    for (const msg of [
+      { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "1000" },
+      { type: "DUSK_UI_SEND_TX", walletId, params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } },
+    ]) {
+      engine.sendTransaction.mockClear();
       expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
+      let racing = null;
+      vaultHooks.afterUnlockVault = async () => {
+        vaultHooks.afterUnlockVault = null;
+        // Synchronously enters localSend() while still locked (entrySession === null),
+        // then awaits lockIfIdle() / WALLET_LIFECYCLE_LOCK while unlock finishes claiming ownership.
+        racing = localSend(msg);
+      };
       expect((await localSend(unlockWallet())).ok).toBe(true);
-      reopened = true;
-    };
-
-    const res = await localSend({ type: "DUSK_UI_RESEND_TX", hash });
-    expect(reopened).toBe(true);
-    expect(res.error?.message).toMatch(/wallet locked/i);
-    expect(rebroadcastTx).not.toHaveBeenCalled();
+      const res = await racing;
+      expect(res.error?.message).toMatch(/wallet locked/i);
+      expect(engine.sendTransaction).not.toHaveBeenCalled();
+    }
   });
 });

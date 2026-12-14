@@ -11,7 +11,7 @@ import { networks } from "@dusk-network/networks";
 const VALID_PUBLIC_ACCOUNT =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const OFF_CURVE_PUBLIC_ACCOUNT =
-  "M8vMuVUZZrHCW3LBFKEctWFJerYmT2HghQNuGHKrgV6BQqgkYK1A4FZLX3Nm9Rri63RZwL4gQCMhLyJRJQE5MQouqqu77Dr1rQnHqk1W7zAf4WKZqr6MgdxzkxFwFjo8ZM";
+  "m6P85Y7p6eRvcJjautg8WRs54wQ6zhLDVQ5S1XdQqxF6zD72HMp9W76BYwfPXVwM4fuaUsQqUmDPaB9SEd2JdvzcLkqbUXUWqVcbYchYUpD4wXbi1TbGE6TvvyZYsufbrJL";
 const VALID_SHIELDED_ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 
@@ -128,8 +128,8 @@ vi.mock("@dusk/w3sper", () => {
 
     static typeOf(value) {
       const s = String(value ?? "");
-      if (s.startsWith("addr")) return "address";
-      if (s.startsWith("acct")) return "account";
+      if (s.startsWith("addr") || s === VALID_SHIELDED_ADDRESS) return "address";
+      if (s.startsWith("acct") || s === VALID_PUBLIC_ACCOUNT || s === OFF_CURVE_PUBLIC_ACCOUNT) return "account";
       return "undefined";
     }
   }
@@ -1401,11 +1401,34 @@ describe("walletEngine", () => {
       engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_SHIELDED_ADDRESS, amount: "1" })
     ).rejects.toThrow(/Public transfer requires/);
     await expect(
+      engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
+    ).rejects.toThrow(/Shielded transfer requires/);
+  });
+
+  it("rejects flag-valid off-curve Moonlight recipients and padded raw recipients before openSendGate", async () => {
+    await unlockAccounts(1);
+    const executeSpy = vi.fn();
+    globalThis.__W3SPER_EXECUTE_IMPL__ = executeSpy;
+
+    await expect(
       engine.sendTransaction({ kind: "transfer", privacy: "public", to: OFF_CURVE_PUBLIC_ACCOUNT, amount: "1" })
     ).rejects.toThrow(/Public transfer requires/);
     await expect(
-      engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
-    ).rejects.toThrow(/Shielded transfer requires/);
+      engine.sendTransaction({
+        kind: "contract_call",
+        privacy: "public",
+        to: OFF_CURVE_PUBLIC_ACCOUNT,
+        contractId: "11".repeat(32),
+        fnName: "transfer",
+        fnArgs: "0x",
+        amount: "0",
+        deposit: "0",
+      })
+    ).rejects.toThrow(/Public contract_call requires/);
+    await expect(
+      engine.sendTransaction({ kind: "transfer", privacy: "public", to: ` ${VALID_PUBLIC_ACCOUNT} `, amount: "1", sendId: "padded-send" })
+    ).rejects.toThrow(/Invalid recipient/);
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 
   it("serializes transactions against their initially selected profile", async () => {

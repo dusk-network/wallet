@@ -315,32 +315,62 @@ describe("local sends", () => {
     }
   });
 
-  it("refuses a queued Send it now if the wallet locks and reopens the same wallet behind the lifecycle lock", async () => {
+  it("refuses queued Send it now and Send if the wallet locks and reopens behind the lifecycle lock or during idle check", async () => {
     const { putTxMeta } = await import("../shared/txStore.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
+    const { storage } = await import("../shared/storage.js");
     const hash = "c5".repeat(32);
     await putTxMeta(hash, { status: "unsent", kind: "stake", privacy: "public", walletId: "account of wallet A", account: ACCOUNT, nonce: "5", signedTx: "ab12", profileIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network" });
-    engine.rebroadcastTx.mockClear();
-    const gate = Promise.withResolvers();
-    const holding = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-      await gate.promise;
-      engine.generation += 1;
-      engine.unlocked = false;
-      engine.generation += 1;
-      engine.unlocked = true;
+    const sendMsg = { type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } };
+    for (const msg of [{ type: "DUSK_UI_RESEND_TX", hash }, sendMsg]) {
+      engine.rebroadcastTx.mockClear();
+      engine.sendTransaction.mockClear();
+      const gate = Promise.withResolvers();
+      const holding = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+        await gate.promise;
+        engine.generation += 1;
+        engine.unlocked = false;
+        engine.generation += 1;
+        engine.unlocked = true;
+      });
+      try {
+        const answer = localSend(msg);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(engine.rebroadcastTx).not.toHaveBeenCalled();
+        expect(engine.sendTransaction).not.toHaveBeenCalled();
+        gate.resolve();
+        await holding;
+        await expect(answer).resolves.toMatchObject({ error: { message: "Wallet locked" } });
+        expect(engine.rebroadcastTx).not.toHaveBeenCalled();
+        expect(engine.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve();
+        engine.unlocked = true;
+      }
+    }
+
+    // Lock+reopen during pre-command lockIfIdle() -> storage.get() pins synchronous entryStatus capture before awaits.
+    const origGet = storage.get.bind(storage);
+    let flipped = false;
+    const getSpy = vi.spyOn(storage, "get").mockImplementation(async (...args) => {
+      if (!flipped) {
+        flipped = true;
+        engine.generation += 2;
+      }
+      return origGet(...args);
     });
     try {
-      const answer = localSend({ type: "DUSK_UI_RESEND_TX", hash });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(engine.rebroadcastTx).not.toHaveBeenCalled();
-      gate.resolve();
-      await holding;
-      await expect(answer).resolves.toMatchObject({ error: { message: "Wallet locked" } });
+      engine.rebroadcastTx.mockClear();
+      await expect(localSend({ type: "DUSK_UI_RESEND_TX", hash })).resolves.toMatchObject({ error: { message: "Wallet locked" } });
       expect(engine.rebroadcastTx).not.toHaveBeenCalled();
     } finally {
-      gate.resolve();
-      engine.unlocked = true;
+      getSpy.mockRestore();
     }
+
+    // Happy path forwards the current unlockGeneration into rebroadcastTx.
+    engine.rebroadcastTx.mockResolvedValueOnce({ hash, nonce: "5" });
+    await expect(localSend({ type: "DUSK_UI_RESEND_TX", hash })).resolves.toEqual({ ok: true, result: { hash } });
+    expect(engine.rebroadcastTx).toHaveBeenLastCalledWith(expect.objectContaining({ hash, unlockGeneration: engine.generation }));
   });
 
   it("are looked up again by their ID when the page asks, as the app comes back, and the page hears how they went", async () => {

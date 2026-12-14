@@ -52,6 +52,12 @@ function walletOf(status) {
   return String(status.accounts?.[0] ?? "");
 }
 
+function sameUnlockSession(entry, status) {
+  if (Number.isInteger(entry?.unlockGeneration) && status?.unlockGeneration !== entry.unlockGeneration) return false;
+  if (Number.isInteger(entry?.hostGeneration) && status?.hostGeneration !== entry.hostGeneration) return false;
+  return true;
+}
+
 async function sendPayment(message, host) {
   const { engineCall, waitingHost, assertOwner } = host;
   const sendId = String(message.params?.kind ?? "").toLowerCase() === TX_KIND.TRANSFER ? validId(message.sendId) : "";
@@ -61,18 +67,21 @@ async function sendPayment(message, host) {
   let granted;
   // Take the password ticket before queuing. Recheck its terms under the
   // lifecycle lock on each new signature, even after the ticket expires.
-  const taking = await host.getEngineStatus();
-  if (taking?.isUnlocked && (!expected || expected === walletOf(taking))) {
+  const entry = host.entryStatus ?? await host.getEngineStatusStrict();
+  if (entry?.isUnlocked && (!expected || expected === walletOf(entry))) {
     granted = await sendPasswordOnce(await sendParams(reviewed, host), undefined, {
-      ticket, walletId: walletOf(taking), nodeUrl: (await getSettings()).nodeUrl,
+      ticket, walletId: walletOf(entry), nodeUrl: (await getSettings()).nodeUrl,
     });
   }
 
   let made;
   const attempt = ({ waited = false, resend = false, found = null } = {}) => host.lifecycle(async () => {
     assertOwner();
-    const status = await host.getEngineStatus();
+    const status = await host.getEngineStatusStrict();
     const walletId = walletOf(status);
+    if (!entry?.isUnlocked || !sameUnlockSession(entry, status)) {
+      throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+    }
     if (expected && expected !== walletId) {
       throw rpcError(ERROR_CODES.UNAUTHORIZED, "The wallet changed while you reviewed it.");
     }
@@ -130,17 +139,13 @@ async function sendPayment(message, host) {
 // Replay the exact bytes only for a transaction the node never saw. Keep
 // following an ambiguous handover until either it or another uses its nonce.
 async function resendPayment(hash, host) {
-  const entry = host.entryStatus ?? await Promise.resolve().then(() => host.getEngineStatus()).catch(() => null);
+  const entry = host.entryStatus ?? await host.getEngineStatusStrict();
   if (!entry?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-  const entryGen = entry.unlockGeneration;
   const { record, result, txEpoch } = await host.lifecycle(async () => {
     host.assertOwner();
     const status = await host.getEngineStatusStrict();
     const walletId = walletOf(status);
-    if (
-      (Number.isInteger(entryGen) && status?.unlockGeneration !== entryGen) ||
-      (Number.isInteger(entry.hostGeneration) && status?.hostGeneration !== entry.hostGeneration)
-    ) {
+    if (!sameUnlockSession(entry, status)) {
       throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
     }
     const meta = await getTxMeta(hash);

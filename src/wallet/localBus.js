@@ -726,19 +726,6 @@ function localHost(message, entryLifecycleGen) {
  */
 export async function localSend(message) {
   try {
-    // Capture page lifecycle generation and web session synchronously before ANY await (including lockIfIdle)
-    // so a pagehide, lock, or lock+reopen firing during idle checks or lock waits aborts cleanly.
-    const entryLifecycleGen = IS_WEB_BUILD ? webSession.lifecycleGen() : null;
-    const entrySession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
-    const entryStatus = engineStatus();
-    const assertEntryOwner = () => {
-      if (!IS_WEB_BUILD) return;
-      if (!entrySession) {
-        webSession.reconcile();
-        throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-      }
-      assertWebOwner(entrySession);
-    };
     // Web tab lifecycle hooks (reconcile on visibility/pageshow; in-memory teardown on pagehide).
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_WEB_RECONCILE") {
       webSession.reconcile();
@@ -758,6 +745,19 @@ export async function localSend(message) {
       lastActivity = Date.now();
       return { ok: true };
     }
+    // Capture page lifecycle generation, web session, and engine status synchronously before
+    // ANY await (including lockIfIdle) so a pagehide, lock, or lock+reopen aborts cleanly.
+    const entryLifecycleGen = IS_WEB_BUILD ? webSession.lifecycleGen() : null;
+    const entrySession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+    const entryStatus = engineStatus();
+    const assertEntryOwner = () => {
+      if (!IS_WEB_BUILD) return;
+      if (!entrySession) {
+        webSession.reconcile();
+        throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+      }
+      assertWebOwner(entrySession);
+    };
     // Gone long enough without one: locked before anything is answered.
     await lockIfIdle().catch(() => {});
     if (message?.type === "DUSK_UI_SET_AUTO_LOCK") {
