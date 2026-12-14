@@ -1,5 +1,6 @@
+import { keyedStore } from "./keyedStore.js";
 import { MAX_ACCOUNT_COUNT } from "./constants.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { STORAGE_KEYS } from "./storage.js";
 
 function normalizeWalletId(walletId) {
   const id = String(walletId ?? "").trim();
@@ -20,15 +21,7 @@ function normalizeName(name) {
   return s.length > 32 ? s.slice(0, 32) : s;
 }
 
-async function getAll() {
-  const res = await storage.get({ [STORAGE_KEYS.ACCOUNT_NAMES]: {} });
-  const all = res?.[STORAGE_KEYS.ACCOUNT_NAMES];
-  return all && typeof all === "object" ? all : {};
-}
-
-async function setAll(next) {
-  await storage.set({ [STORAGE_KEYS.ACCOUNT_NAMES]: next });
-}
+const names = keyedStore(STORAGE_KEYS.ACCOUNT_NAMES);
 
 /**
  * Get the stored name mapping for a wallet.
@@ -38,7 +31,7 @@ async function setAll(next) {
  */
 export async function getAccountNames(walletId) {
   const id = normalizeWalletId(walletId);
-  const all = await getAll();
+  const all = await names.read();
   const m = all?.[id];
   return m && typeof m === "object" ? m : {};
 }
@@ -57,51 +50,22 @@ export async function getAccountNames(walletId) {
 export async function setAccountName(walletId, profileIndex, name) {
   const id = normalizeWalletId(walletId);
   const idx = normalizeProfileIndex(profileIndex);
-
-  if (idx >= MAX_ACCOUNT_COUNT) {
-    throw new Error(`Only ${MAX_ACCOUNT_COUNT} accounts are supported right now`);
-  }
-
+  if (idx >= MAX_ACCOUNT_COUNT) throw new Error(`Only ${MAX_ACCOUNT_COUNT} accounts are supported right now`);
   const nextName = normalizeName(name);
+  return names.edit(async (all, save) => {
+    const prevMap = all?.[id];
+    const map = prevMap && typeof prevMap === "object" ? { ...prevMap } : {};
 
-  const all = await getAll();
-  const prevMap = all?.[id];
-  const map = prevMap && typeof prevMap === "object" ? { ...prevMap } : {};
-
-  if (!nextName) {
-    delete map[String(idx)];
-  } else {
-    map[String(idx)] = nextName;
-  }
-
-  const nextAll = { ...all };
-  if (Object.keys(map).length) nextAll[id] = map;
-  else delete nextAll[id];
-
-  await setAll(nextAll);
-  return map;
+    if (nextName) map[idx] = nextName;
+    else delete map[idx];
+    if (Object.keys(map).length) await save({ ...all, [id]: map });
+    else {
+      delete all[id];
+      await save(all);
+    }
+    return map;
+  });
 }
 
-
-/**
- * Forget a removed wallet's profile labels.
- * @param {string} walletId
- */
-export async function forgetAccountNames(walletId) {
-  const id = String(walletId ?? "").trim();
-  if (!id) return;
-  const { [id]: _gone, ...rest } = await getAll();
-  await setAll(rest);
-}
-
-/**
- * What a reset leaves of the profile labels: a wallet restored in place of the
- * ones here keeps its own, and no other's; else none stay.
- * @param {string | null} [walletId]
- */
-export async function keepOnlyAccountNamesOf(walletId) {
-  const id = String(walletId ?? "").trim();
-  const own = id ? (await getAll())[id] : null;
-  if (own) await setAll({ [id]: own });
-  else await storage.remove(STORAGE_KEYS.ACCOUNT_NAMES);
-}
+export const forgetAccountNames = names.forget;
+export const keepOnlyAccountNamesOf = names.keepOnly;

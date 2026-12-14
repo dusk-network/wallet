@@ -26,7 +26,7 @@ import { parseSozuPoolState } from "./sozuAdapter.js";
 import { blockedRecipient } from "./recipientBlocklist.js";
 import { askNodeChainId, chainIdForNode, chainRefusal, networkKeyOf, networkOf, noteChainId } from "./nodeNetwork.js";
 import { isRefusal, nodeRefusalText, propagationError } from "./nodeRefusal.js";
-import { SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
+import { markSent, SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
 
 import {
   clearNotes,
@@ -162,59 +162,11 @@ function createAddressSyncer(network) {
   return new AddressSyncer(network, ADDRESS_SYNCER_OPTIONS);
 }
 
-// Read the current Transfer Contract note-tree size (bookmark) from the node.
-//
-// IMPORTANT:
-// The return type of `contract.call.*()` in w3sper is *not* consistent across
-// methods/targets (some return numbers/bigints directly, others return byte
-// buffers). The web wallet uses direct numeric returns for calls like
-// `finalization_period()`, so `num_notes()` may return a `bigint` or `number`
-// rather than an object with `arrayBuffer()`.
-//
-// This helper accepts several shapes to be robust across versions:
-// - bigint / number
-// - Bookmark-like objects with `asUint()`
-// - Uint8Array / ArrayBuffer
-// - Response-like objects with `arrayBuffer()`
+// w3sper 1.7 returns a Response containing a little-endian u64.
 async function readTransferContractBookmark(network) {
   try {
-    const res = await network.contracts.transferContract.call.num_notes();
-
-    if (typeof res === "bigint") return res;
-
-    if (typeof res === "number" && Number.isFinite(res)) {
-      // NOTE: If w3sper ever returns very large u64 values as `number`, this
-      // would lose precision. In practice `num_notes()` should be a `bigint`.
-      return BigInt(res);
-    }
-
-    // Some versions may return a Bookmark instance.
-    if (res && typeof res.asUint === "function") {
-      const v = res.asUint();
-      if (typeof v === "bigint") return v;
-      if (typeof v === "number" && Number.isFinite(v)) return BigInt(v);
-    }
-
-    // Raw bytes.
-    if (res instanceof Uint8Array) {
-      if (res.byteLength < 8) return null;
-      return new DataView(res.buffer, res.byteOffset, res.byteLength).getBigUint64(0, true);
-    }
-    if (res instanceof ArrayBuffer) {
-      const u8 = new Uint8Array(res);
-      if (u8.byteLength < 8) return null;
-      return new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getBigUint64(0, true);
-    }
-
-    // Response-like.
-    if (res && typeof res.arrayBuffer === "function") {
-      const buf = await res.arrayBuffer();
-      const u8 = new Uint8Array(buf);
-      if (u8.byteLength < 8) return null;
-      return new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getBigUint64(0, true);
-    }
-
-    return null;
+    const response = await network.contracts.transferContract.call.num_notes();
+    return new DataView(await response.arrayBuffer()).getBigUint64(0, true);
   } catch {
     return null;
   }
@@ -260,35 +212,14 @@ function toBigIntLike(v) {
   return null;
 }
 
-function toProgress01(v) {
-  // Convert common shapes (number/string/bigint) into a 0..1 float.
-  // Returns null when unknown.
-  try {
-    if (typeof v === "number" && Number.isFinite(v)) {
-      if (v > 1 && v <= 100) return v / 100;
-      if (v > 100 && v <= 10000) return v / 10000;
-      return v;
-    }
-    if (typeof v === "bigint") {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return null;
-      if (n > 1 && n <= 100) return n / 100;
-      if (n > 100 && n <= 10000) return n / 10000;
-      return n;
-    }
-    if (typeof v === "string") {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return null;
-      if (n > 1 && n <= 100) return n / 100;
-      if (n > 100 && n <= 10000) return n / 10000;
-      return n;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+function toProgress01(value) {
+  if (!["number", "bigint", "string"].includes(typeof value)) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  if (n > 1 && n <= 100) return n / 100;
+  if (n > 100 && n <= 10_000) return n / 10_000;
+  return n;
 }
-
 
 function ratioBigInt(num, den) {
   try {
@@ -354,37 +285,6 @@ let engineConfig = {
 
 const NETWORK_RETRY_BASE_MS = 5_000;
 const NETWORK_RETRY_MAX_MS = 60_000;
-
-let engineDebugHook = null;
-
-function engineNow() {
-  if (typeof performance !== "undefined" && typeof performance.now === "function") {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function engineSince(start) {
-  const now = engineNow();
-  return Math.max(0, now - start);
-}
-
-export function setEngineDebugHook(fn) {
-  engineDebugHook = typeof fn === "function" ? fn : null;
-}
-
-function debugEngine(event, payload = {}) {
-  if (!engineDebugHook) return;
-  try {
-    engineDebugHook({
-      event: String(event || ""),
-      ts: Date.now(),
-      ...payload,
-    });
-  } catch {
-    // ignore
-  }
-}
 
 export function configure(patch = {}) {
   let changedNode = false;
@@ -796,17 +696,12 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
   const previous = moonlightNonces.get(key);
   if (previous != null && previous >= nonce) nonce = previous + 1n;
   if (typeof tx?.nonce === "function") tx = tx.nonce(nonce - 1n);
-  if (typeof onBeforePropagate === "function") {
-    withBeforePropagate(tx, onBeforePropagate, {
-      account: profile.account.toString(),
-      profileIndex: Number(profileIndex) || 0,
-      nonce: nonce.toString(),
-    });
-  }
-
   let result;
   try {
-    result = await network.execute(gated(tx, sendId, key));
+    result = await submit({
+      network, tx, sendId, nonceKey: key, profileIndex,
+      account: profile.account.toString(), nonce, persist: onBeforePropagate,
+    });
   } catch (error) {
     // Handed over with no clear answer, it may be in the node's mempool: the
     // next transaction comes after it, never with its nonce. One nothing else
@@ -818,7 +713,6 @@ async function executeMoonlightTransaction(network, tx, profileIndex, sendId = "
           hash: String(error.data.hash),
           nodeUrl: String(engineConfig.nodeUrl ?? ""),
         });
-        keepHandedOver(error, { nonce, account: profile.account.toString(), profileIndex: Number(profileIndex) || 0 });
       } else if (!sendId || !unclearSends.has(sendId)) {
         pinNonceUpTo(key, nonce);
       }
@@ -861,7 +755,7 @@ export function setShieldedWriteFence(fn) {
 /**
  * Register an optional factory invoked when a Phoenix send begins; its returned
  * synchronous predicate gates persisting confirmed pending nullifiers after
- * `network.execute(tx)` succeeds (alongside the durable IndexedDB reset epoch).
+ * propagation succeeds (alongside the durable IndexedDB reset epoch).
  * Used on web so confirmed reservations survive non-destructive local key
  * revocation (`pagehide` / cross-tab takeover) while still aborting on reset,
  * wallet removal, or cleared storage.
@@ -1190,60 +1084,22 @@ export async function walletIdOf(mnemonic) {
  */
 export async function unlockWithMnemonic(mnemonic, opts = {}) {
   const generation = ++unlockGeneration;
-  const unlockStart = engineNow();
-  debugEngine("unlock_start");
-  try {
-    await withTimeout(
-      ensureProtocolDriverLoaded(),
-      120_000,
-      "Timed out loading protocol driver"
-    );
-    debugEngine("unlock_protocol_loaded", {
-      totalMs: engineSince(unlockStart),
-    });
-  } catch (err) {
-    debugEngine("unlock_protocol_error", {
-      totalMs: engineSince(unlockStart),
-      error: err?.message ?? String(err),
-    });
-    throw err;
-  }
-
-  const normalizeStart = engineNow();
+  await withTimeout(ensureProtocolDriverLoaded(), 120_000, "Timed out loading protocol driver");
   mnemonic = mnemonic.trim().replace(/\s+/g, " ");
-  debugEngine("unlock_mnemonic_normalized", {
-    ms: engineSince(normalizeStart),
-    totalMs: engineSince(unlockStart),
-  });
 
-  const seedStart = engineNow();
   let seed;
   let committed = false;
   let p0;
 
   try {
     seed = mnemonicToSeedSync(mnemonic);
-    debugEngine("unlock_seed_ready", {
-      ms: engineSince(seedStart),
-      totalMs: engineSince(unlockStart),
-    });
 
     // ProfileGenerator needs a seeder fn; return a copy each time.
-    const profileGenStart = engineNow();
     const seeder = async () => seed.slice();
     const pg = new ProfileGenerator(seeder);
-    debugEngine("unlock_profile_generator_ready", {
-      ms: engineSince(profileGenStart),
-      totalMs: engineSince(unlockStart),
-    });
 
     // Generate default profile (index 0)
-    const profileStart = engineNow();
     p0 = await pg.default;
-    debugEngine("unlock_profile_default_ready", {
-      ms: engineSince(profileStart),
-      totalMs: engineSince(unlockStart),
-    });
 
     // Restore derived accounts (public + shielded) based on persisted settings.
     const targetCountRaw = Number(engineConfig.accountCount ?? 1);
@@ -1278,38 +1134,20 @@ export async function unlockWithMnemonic(mnemonic, opts = {}) {
   } finally {
     if (!committed && seed) seed.fill(0);
   }
-  debugEngine("unlock_state_set", {
-    totalMs: engineSince(unlockStart),
-  });
 
   // Prepare shielded meta for this wallet+network so UI can show sync state.
   // NOTE: this does not connect to the network.
   // Shielded meta initialization should never block unlock. It can be slow or
   // hang in some environments (IndexedDB). Run it in the background with a
   // hard timeout and surface errors via status.
-  const shieldedStart = engineNow();
   const metadataEpoch = state.shielded.epoch;
-  debugEngine("shielded_meta_init_start", {
-    totalMs: engineSince(unlockStart),
-  });
   withTimeout(
     ensureShieldedMetaForCurrent(),
     10_000,
     "Shielded metadata initialization timed out"
   )
-    .then(() => {
-      debugEngine("shielded_meta_init_ok", {
-        ms: engineSince(shieldedStart),
-        totalMs: engineSince(unlockStart),
-      });
-    })
     .catch((err) => {
       if (metadataEpoch !== state.shielded.epoch) return;
-      debugEngine("shielded_meta_init_error", {
-        ms: engineSince(shieldedStart),
-        totalMs: engineSince(unlockStart),
-        error: err?.message ?? String(err),
-      });
       setShieldedStatus({
         state: "error",
         lastError: err?.message ?? String(err),
@@ -1539,26 +1377,10 @@ async function ensureProtocolDriverLoaded() {
   if (state.protocolLoaded) return;
 
   // Load wasm bytes packaged with the extension, or from web/tauri assets.
-  const loadStart = engineNow();
   const wasmUrl = assetUrl("wallet_core-1.7.1.wasm");
-  debugEngine("protocol_driver_load_start", { wasmUrl });
-  const fetchStart = engineNow();
   const buffer = await fetch(wasmUrl).then((r) => r.arrayBuffer());
-  debugEngine("protocol_driver_fetch_done", {
-    ms: engineSince(fetchStart),
-    totalMs: engineSince(loadStart),
-    bytes: buffer?.byteLength ?? 0,
-  });
-  const useStart = engineNow();
   useAsProtocolDriver(new Uint8Array(buffer));
-  debugEngine("protocol_driver_use_done", {
-    ms: engineSince(useStart),
-    totalMs: engineSince(loadStart),
-  });
   state.protocolLoaded = true;
-  debugEngine("protocol_driver_loaded", {
-    totalMs: engineSince(loadStart),
-  });
 }
 
 // Exposed for extension engine preloading.
@@ -1607,7 +1429,7 @@ export async function ensureNetwork() {
   await ensureProtocolDriverLoaded();
 
   // Lazily create the Network instance.
-  state.network = state.network ?? ownCoreOnly(sayRefusalsPlainly(pinNodeInfo(new Network(url))));
+  state.network = state.network ?? ownCoreOnly(pinNodeInfo(new Network(url)));
   registerNetworkDataDrivers(state.network);
 
   // Patch network methods that need to hit different services (prover/archiver)
@@ -1750,87 +1572,6 @@ function pinNodeInfo(network) {
   return network;
 }
 
-// A transaction the node turned down: its reply, JSON or whatever it chose to
-// write, goes no further than here (nodeRefusal.js). No reply at all isn't a
-// refusal: it may still have reached the node, and stays the error it is.
-function sayRefusalsPlainly(network) {
-  const txs = network?.transactions;
-  for (const step of ["preverify", "propagate"]) {
-    const call = txs?.[step];
-    if (typeof call !== "function") continue;
-    const asked = (...args) =>
-      call.apply(txs, args).catch((error) => {
-        if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
-        // Before propagation nothing has gone out. After it, only the node's own refusal of the
-        // transaction, in Rusk's words, says nothing went out (sayWhetherItWent); any other
-        // answer, a gateway's JSON among them, may have let it through.
-        if (step !== "propagate") throw new Error(nodeRefusalText(error?.message ?? error));
-        const said = new Error(propagationError(error?.message ?? error));
-        throw isRefusal(error?.message ?? error) ? markSent(said, { sent: false }) : said;
-      });
-    txs[step] = (...args) => {
-      if (step === "preverify") {
-        // Pre-verify ownership/lock fence: never leak signed tx bytes from a revoked/hidden tab.
-        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
-          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
-        }
-        return asked(...args);
-      }
-      if (step !== "propagate" || !args[0] || typeof args[0] !== "object") return asked(...args);
-      const bytes = args[0];
-      const handTo = () => {
-        // Final pre-propagation ownership/lock fence (covers all txs, with or without sendId).
-        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
-          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
-        }
-        // A send called off is refused here, before it reaches the node; one
-        // not called off can't be from here on.
-        if (!handOver(bytes)) return Promise.reject(markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true }));
-        // From here it may reach the node, whatever comes back.
-        handedOver.add(bytes);
-        return asked(...args);
-      };
-      const beforeProp = beforePropagateOfBytes.get(bytes);
-      const runHandTo = () => {
-        if (!beforeProp) return handTo();
-        beforePropagateOfBytes.delete(bytes);
-        if (!state.unlocked || (prePropagateFence && !prePropagateFence())) {
-          return Promise.reject(markSent(new Error("Wallet locked"), { sent: false }));
-        }
-        return Promise.resolve()
-          .then(() =>
-            beforeProp.fn({
-              hash: beforeProp.hash,
-              hex: beforeProp.hex,
-              nonce: beforeProp.nonce,
-              account: beforeProp.account ?? "",
-              profileIndex: beforeProp.profileIndex,
-            })
-          )
-          .then(
-            () => handTo(),
-            () => Promise.reject(markSent(new Error(NOT_KEPT_TEXT), { sent: false }))
-          );
-      };
-      // A payment from Send is kept with its transaction's ID and nonce
-      // first: never handed over without them.
-      if (!toldOfBytes.has(bytes)) return runHandTo();
-      // Being handed over from then till the node answers (sendUnderWay).
-      const sendId = gateOfBytes.get(bytes);
-      if (sendId) handingOver.add(sendId);
-      return tellHandOver(sendId, hashOfBytes.get(bytes) ?? "", nonceOfBytes.get(bytes))
-        .then(runHandTo)
-        .finally(() => {
-          if (sendId) handingOver.delete(sendId);
-        });
-    };
-  }
-  return sayWhetherItWent(network);
-}
-
-// The transactions handed to the node to propagate, by their bytes.
-const handedOver = new WeakSet();
-
 // The payments from Send being handed over now, by their send's ID: told of
 // to waitingSends.js, the node's answer not heard yet.
 const handingOver = new Set();
@@ -1894,27 +1635,6 @@ async function tellHandOver(sendId, hash, nonce) {
 // next try came is refused when it comes.
 const sendGates = new Map();
 const SEND_GATES_KEPT = 64;
-// A gated transaction's builder, and the bytes it built, by its send's ID;
-// the transaction's ID and nonce by its bytes; and the builders and bytes of
-// payments from Send, told of before they're handed over (tellHandOver). A
-// public payment's builder carries its profile's key in the nonces kept.
-const gateOfBuilder = new WeakMap();
-const gateOfBytes = new WeakMap();
-const hashOfBytes = new WeakMap();
-const nonceOfBytes = new WeakMap();
-const nonceKeyOfBuilder = new WeakMap();
-const toldOfBuilders = new WeakSet();
-const toldOfBytes = new WeakSet();
-const beforePropagateOfBuilder = new WeakMap();
-const beforePropagateOfBytes = new WeakMap();
-
-function withBeforePropagate(tx, fn, meta = {}) {
-  if (typeof fn === "function" && tx && typeof tx === "object") {
-    beforePropagateOfBuilder.set(tx, { fn, ...meta });
-  }
-  return tx;
-}
-
 // A public payment from Send handed over without a clear answer, by its
 // send's ID: the transaction made for it, as it is, to send again once should
 // the node turn out never to have had it (resendSend), and the profile's key
@@ -1928,18 +1648,6 @@ function setSendGate(sendId, now) {
   while (sendGates.size > SEND_GATES_KEPT) sendGates.delete(sendGates.keys().next().value);
 }
 
-// The transaction `tx` builds is the send `sendId`'s, called off up to its
-// hand-over and told of before it; a public one's with its profile's key in
-// the nonces kept (`nonceKey`).
-function gated(tx, sendId, nonceKey = "") {
-  if (sendId && tx && typeof tx === "object") {
-    gateOfBuilder.set(tx, sendId);
-    toldOfBuilders.add(tx);
-    if (nonceKey) nonceKeyOfBuilder.set(tx, nonceKey);
-  }
-  return tx;
-}
-
 // A send `sendId` begins, or is tried again: refused when it was called off,
 // and never handed over twice.
 function openSendGate(sendId) {
@@ -1948,15 +1656,6 @@ function openSendGate(sendId) {
   if (now === "cancelled") throw markSent(new Error(SEND_CANCELLED_TEXT), { sent: false, cancelled: true });
   if (now === "handed-over") throw markSent(new Error("This payment was handed to the network already."), { sent: "unknown" });
   setSendGate(sendId, "open");
-}
-
-// The transaction of `bytes` is handed to the node: false when its send was called off.
-function handOver(bytes) {
-  const sendId = gateOfBytes.get(bytes);
-  if (!sendId) return true;
-  if (sendGates.get(sendId) === "cancelled") return false;
-  setSendGate(sendId, "handed-over");
-  return true;
 }
 
 /**
@@ -1973,74 +1672,78 @@ export function cancelSend({ sendId } = {}) {
   return { cancelled: true };
 }
 
-// A send that fails says whether it went out, in its error's `data.sent`: false
-// when it failed before it was handed to the node, nothing signed reaching it;
-// "unknown", with its ID (`data.hash`), when it failed as or after it was, so
-// the transaction can be looked up by its ID once the node answers again.
-function sayWhetherItWent(network) {
-  const execute = network?.execute;
-  if (typeof execute !== "function") return network;
-  network.execute = async function (tx) {
-    // What the builder builds, as w3sper's execute builds it: the transaction handed over.
-    let built = typeof tx?.build === "function" ? null : tx;
-    const build = built ? null : tx.build;
-    const ownBuild = Boolean(build) && Object.prototype.hasOwnProperty.call(tx, "build");
-    // The payment from Send it is, if one: its bytes are handed over through its gate.
-    const sendId = tx && typeof tx === "object" ? gateOfBuilder.get(tx) : undefined;
-    const told = Boolean(sendId) && toldOfBuilders.has(tx);
-    const nonceKey = sendId ? nonceKeyOfBuilder.get(tx) : undefined;
-    const beforeProp = tx && typeof tx === "object" ? beforePropagateOfBuilder.get(tx) : undefined;
-    if (build) {
-      tx.build = async function (...args) {
-        built = await build.apply(this, args);
-        if (built?.buffer && typeof built.buffer === "object") {
-          if (sendId) {
-            gateOfBytes.set(built.buffer, sendId);
-            hashOfBytes.set(built.buffer, String(built.hash ?? ""));
-            if (built.nonce !== undefined && built.nonce !== null) nonceOfBytes.set(built.buffer, String(built.nonce));
-            if (told) toldOfBytes.add(built.buffer);
-          }
-          if (beforeProp) {
-            beforePropagateOfBytes.set(built.buffer, {
-              ...beforeProp,
-              hash: String(built.hash ?? ""),
-              hex: bytesToHex(built.buffer),
-              nonce: beforeProp.nonce || (built.nonce !== undefined && built.nonce !== null ? String(built.nonce) : ""),
-            });
-          }
-        }
-        return built;
-      };
-    }
-    try {
-      return await execute.call(this, tx);
-    } catch (error) {
-      // Handed over, and not turned down in so many words: it may have gone.
-      const went = built?.buffer && handedOver.has(built.buffer) && error?.data?.sent !== false;
-      if (went && nonceKey && built.nonce !== undefined && built.nonce !== null) keepUnclear(sendId, built, nonceKey);
-      const said = markSent(error, went ? { sent: "unknown", hash: String(built.hash ?? "") || undefined } : { sent: false });
-      // The transaction as it was handed over, for whoever keeps it to send again (keepHandedOver).
-      if (went) {
-        try {
-          Object.defineProperty(said, "handedOverTx", { value: built, enumerable: false, configurable: true });
-        } catch {
-          // A frozen error: nothing to send again from.
-        }
-      }
-      throw said;
-    } finally {
-      if (ownBuild) tx.build = build;
-      else if (build) delete tx.build;
+// Match w3sper Network.execute explicitly so the signed transaction, its
+// gate and its receipt stay together. Retries reuse bytes, never a builder.
+async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "", nonce, persist, check }) {
+  const generation = unlockGeneration;
+  const assertCurrent = () => {
+    check?.();
+    if (!state.unlocked || generation !== unlockGeneration || (prePropagateFence && !prePropagateFence())) {
+      throw new Error("Wallet locked");
     }
   };
-  return network;
+
+  let built;
+  let propagated = false;
+  let notifying = false;
+  try {
+    built = typeof tx.build === "function" ? await tx.build(network) : tx;
+    const { buffer } = built;
+    const hash = String(built.hash ?? "");
+    assertCurrent();
+    try {
+      await network.transactions.preverify(buffer);
+    } catch (error) {
+      if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
+      throw new Error(nodeRefusalText(error?.message ?? error));
+    }
+
+    if (sendId) {
+      notifying = true;
+      handingOver.add(sendId);
+      await tellHandOver(sendId, hash, String(built.nonce ?? ""));
+    }
+    if (typeof persist === "function") {
+      assertCurrent();
+      try {
+        await persist({ hash, hex: bytesToHex(buffer), nonce: String(nonce ?? built.nonce ?? ""), account, profileIndex });
+      } catch {
+        throw new Error(NOT_KEPT_TEXT);
+      }
+    }
+
+    // No await between the final ownership/cancellation checks and propagation.
+    assertCurrent();
+    if (sendId) {
+      if (sendGates.get(sendId) === "cancelled") throw markSent(new Error(SEND_CANCELLED_TEXT), { cancelled: true });
+      setSendGate(sendId, "handed-over");
+    }
+    propagated = true;
+    await network.transactions.propagate(buffer);
+    return built;
+  } catch (error) {
+    if (!propagated) throw markSent(error, { sent: false });
+    // Only an explicit node refusal proves it didn't go. A transport or
+    // gateway error must retain the signed bytes and reserve the nonce.
+    if (error?.name !== "TypeError" && error?.name !== "AbortError") {
+      const message = error?.message ?? error;
+      error = new Error(propagationError(message));
+      if (isRefusal(message)) throw markSent(error, { sent: false });
+    }
+    const stillOpen = generation === unlockGeneration && state.unlocked;
+    if (sendId && nonceKey && built.nonce != null) keepUnclear(sendId, built, nonceKey);
+    const said = markSent(error, { sent: "unknown", hash: String(built.hash ?? "") || undefined });
+    if (stillOpen && nonceKey && !sendId) keepHandedOver(said, built, { nonce, account, profileIndex });
+    throw said;
+  } finally {
+    if (notifying) handingOver.delete(sendId);
+  }
 }
 
 // A public transaction handed over without a clear answer that nothing else
 // follows, kept as it was signed (handedOverTx), with its nonce and account
 // told in its error's data, for its record.
-function keepHandedOver(error, { nonce, account, profileIndex }) {
-  const built = error?.handedOverTx;
+function keepHandedOver(error, built, { nonce, account, profileIndex }) {
   const hash = String(built?.hash ?? error?.data?.hash ?? "");
   if (!hash || !built?.buffer) return;
   handedOverTxs.delete(hash);
@@ -2112,15 +1815,9 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   const network = await ensureNetwork();
   stillHere();
   try {
-    await network.transactions.preverify(bytes);
+    await submit({ network, tx: { buffer: bytes, hash: id }, check: stillHere });
   } catch (error) {
-    throw markSent(error, { sent: false });
-  }
-  stillHere();
-  try {
-    await network.transactions.propagate(bytes);
-  } catch (error) {
-    if (error?.data?.sent === false) throw markSent(error, { sent: false });
+    if (error?.data?.sent === false) throw error;
     // Handed over with no clear answer, it may be in the node's mempool: its
     // nonce taken, and looked up on the node before the next transaction of
     // the profile is made, as a send's is (settleUncertainNonce).
@@ -2173,16 +1870,7 @@ export async function resendSend({ sendId } = {}) {
     throw markSent(new Error("This payment waits for the network it was made for."), { sent: false, unreachable: true });
   }
   const network = await ensureNetwork();
-  try {
-    await network.transactions.preverify(kept.buffer);
-  } catch (error) {
-    throw markSent(error, { sent: false });
-  }
-  try {
-    await network.transactions.propagate(kept.buffer);
-  } catch (error) {
-    throw markSent(error, error?.data?.sent === false ? { sent: false } : { sent: "unknown", hash: kept.hash });
-  }
+  await submit({ network, tx: kept, sendId: id });
   unclearSends.delete(id);
   pinNonceUpTo(kept.nonceKey, kept.nonce);
   syncMoonlightNonce(kept.nonceKey);
@@ -2213,17 +1901,6 @@ export function forgetHandedOver({ sendId } = {}) {
   }
   syncMoonlightNonce(kept.nonceKey);
   return { forgotten: true };
-}
-
-// An error with what's known of whether its send went out added to its data.
-function markSent(error, said) {
-  const err = error instanceof Error ? error : new Error(String(error?.message ?? error));
-  try {
-    err.data = { ...(err.data && typeof err.data === "object" ? err.data : {}), ...said };
-  } catch {
-    // A frozen error says what it says.
-  }
-  return err;
 }
 
 /**
@@ -2272,15 +1949,6 @@ function patchNetworkEndpoints(network) {
     // Avoid re-patching if nothing changed.
     if (network.__duskPatchedEndpoints && network.__duskProveKey === proveKey) {
       return;
-    }
-
-    // Keep a reference to the original prove implementation for debugging.
-    if (!network.__duskOrigProve && typeof network.prove === "function") {
-      try {
-        network.__duskOrigProve = network.prove.bind(network);
-      } catch {
-        network.__duskOrigProve = network.prove;
-      }
     }
 
     const PROVE_TIMEOUT_MS = 180_000;
@@ -2597,6 +2265,12 @@ export async function getStakeOwnerStatus({ profileIndex } = {}) {
   };
 }
 
+function functionName(params) {
+  const fnName = String(params?.fnName ?? "").trim();
+  if (!fnName) throw new Error("fnName is required");
+  return fnName;
+}
+
 /**
  * Encode a call of a token's, as that token reads it (tokenDriverKey).
  *
@@ -2604,8 +2278,7 @@ export async function getStakeOwnerStatus({ profileIndex } = {}) {
  * @returns {Promise<Uint8Array>}
  */
 export async function encodeDrc20Input(params = {}) {
-  const fnName = String(params?.fnName ?? "").trim();
-  if (!fnName) throw new Error("fnName is required");
+  const fnName = functionName(params);
   if (!state.unlocked) throw new Error("Wallet locked");
   const driverKey = await tokenDriverKey(params, await ensureNetwork()).catch(() => {
     throw new Error("Couldn't read this token, so nothing was sent. Try again.");
@@ -2622,8 +2295,7 @@ export async function encodeDrc20Input(params = {}) {
  * @returns {Promise<import("./drc20Calls.js").Drc20Call | { unread: true } | null>}
  */
 export async function decodeDrc20Input(params = {}) {
-  const fnName = String(params?.fnName ?? "").trim();
-  if (!fnName) throw new Error("fnName is required");
+  const fnName = functionName(params);
   const bytes = toBytes(params?.fnArgs);
   const keys = [DRIVER_KEYS.DRC20_STANDARD, DRIVER_KEYS.DRC20, DRIVER_KEYS.SOZU_STAKED_DUSK];
   const drivers = Object.fromEntries(await Promise.all(keys.map(async (key) => [key, await getDriver(key)])));
@@ -2637,8 +2309,7 @@ export async function decodeDrc20Input(params = {}) {
  * @returns {Promise<Uint8Array>}
  */
 export async function encodeDrc721Input(params = {}) {
-  const fnName = String(params?.fnName ?? "").trim();
-  if (!fnName) throw new Error("fnName is required");
+  const fnName = functionName(params);
   const driver = await getDriver(DRIVER_KEYS.DRC721);
   const json = params?.args === undefined || params?.args === null ? "null" : jsonWithBigInts(params.args);
   return driver.encodeInputFn(fnName, json);
@@ -2651,8 +2322,7 @@ export async function encodeDrc721Input(params = {}) {
  * @returns {Promise<any>}
  */
 export async function decodeDrc721Input(params = {}) {
-  const fnName = String(params?.fnName ?? "").trim();
-  if (!fnName) throw new Error("fnName is required");
+  const fnName = functionName(params);
   const bytes = toBytes(params?.fnArgs);
   const driver = await getDriver(DRIVER_KEYS.DRC721);
   return driver.decodeInputFn(fnName, bytes);
@@ -2663,13 +2333,7 @@ export async function decodeDrc721Input(params = {}) {
  * @returns {Promise<{ name: string, symbol: string, decimals: number }>}
  */
 export async function getDrc20Metadata(params = {}) {
-  if (!state.unlocked) throw new Error("Wallet locked");
-  const contractIdBytes = toContractIdBytes(params?.contractId);
-
-  const network = await ensureNetwork();
-  const driver = await getDriver(normalizeTokenDriver(params?.driver));
-  const c = new Contract({ contractId: contractIdBytes, driver, network });
-
+  const c = await tokenContract(params, normalizeTokenDriver(params?.driver));
   const [name, symbol, decimals] = await Promise.all([
     c.call.name(),
     c.call.symbol(),
@@ -2760,13 +2424,7 @@ export async function getDrc20Balance(params = {}) {
  * @returns {Promise<{ name: string, symbol: string, baseUri: string }>}
  */
 export async function getDrc721Metadata(params = {}) {
-  if (!state.unlocked) throw new Error("Wallet locked");
-  const contractIdBytes = toContractIdBytes(params?.contractId);
-
-  const network = await ensureNetwork();
-  const driver = await getDriver(DRIVER_KEYS.DRC721);
-  const c = new Contract({ contractId: contractIdBytes, driver, network });
-
+  const c = await tokenContract(params, DRIVER_KEYS.DRC721);
   const [name, symbol, baseUri] = await Promise.all([
     c.call.name(),
     c.call.symbol(),
@@ -2780,38 +2438,24 @@ export async function getDrc721Metadata(params = {}) {
   });
 }
 
-/**
- * @param {{ contractId: any, tokenId: any }} params
- * @returns {Promise<any>} Account enum JSON from the data-driver
- */
-export async function getDrc721OwnerOf(params = {}) {
+async function tokenContract(params, key) {
   if (!state.unlocked) throw new Error("Wallet locked");
-  const contractIdBytes = toContractIdBytes(params?.contractId);
-  const token_id = String(params?.tokenId ?? "").trim();
-  if (!token_id) throw new Error("tokenId is required");
-
+  const contractId = toContractIdBytes(params?.contractId);
   const network = await ensureNetwork();
-  const driver = await getDriver(DRIVER_KEYS.DRC721);
-  const c = new Contract({ contractId: contractIdBytes, driver, network });
-
-  return await c.call.owner_of({ token_id });
+  return new Contract({ contractId, network, driver: await getDriver(key) });
 }
 
-/**
- * @param {{ contractId: any, tokenId: any }} params
- * @returns {Promise<string>}
- */
-export async function getDrc721TokenUri(params = {}) {
-  if (!state.unlocked) throw new Error("Wallet locked");
-  const contractIdBytes = toContractIdBytes(params?.contractId);
+async function readNft(params, method) {
   const token_id = String(params?.tokenId ?? "").trim();
   if (!token_id) throw new Error("tokenId is required");
+  const c = await tokenContract(params, DRIVER_KEYS.DRC721);
+  return c.call[method]({ token_id });
+}
 
-  const network = await ensureNetwork();
-  const driver = await getDriver(DRIVER_KEYS.DRC721);
-  const c = new Contract({ contractId: contractIdBytes, driver, network });
+export const getDrc721OwnerOf = (params) => readNft(params, "owner_of");
 
-  const out = await c.call.token_uri({ token_id });
+export async function getDrc721TokenUri(params) {
+  const out = await readNft(params, "token_uri");
   return String(out ?? "");
 }
 
@@ -3436,42 +3080,19 @@ export async function startShieldedSync({ force = false } = {}) {
 
         const isStale = () => epoch !== state.shielded.epoch;
 
-        // Prefer the reader API if available (ReadableStream).
-        if (notesStream && typeof notesStream.getReader === "function") {
-          const reader = notesStream.getReader();
-          const cancel = () => { void reader.cancel().catch(() => {}); };
-          signal.addEventListener("abort", cancel, { once: true });
-          try {
-            while (true) {
-              if (isStale()) return;
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (isStale()) return;
-              await processChunk(value);
-
-              if (shouldStop) {
-                try {
-                  await reader.cancel();
-                } catch {}
-                break;
-              }
-            }
-          } finally {
-            signal.removeEventListener("abort", cancel);
-            try { await reader.cancel(); } catch {}
-            try {
-              reader.releaseLock?.();
-            } catch {}
-          }
-        } else if (notesStream && typeof notesStream?.[Symbol.asyncIterator] === "function") {
-          for await (const value of notesStream) {
-            if (isStale()) break;
+        const reader = notesStream.getReader();
+        const cancel = () => { void reader.cancel().catch(() => {}); };
+        signal.addEventListener("abort", cancel, { once: true });
+        try {
+          while (!shouldStop && !isStale()) {
+            const { done, value } = await reader.read();
+            if (done || isStale()) break;
             await processChunk(value);
-
-            if (shouldStop) break;
           }
-        } else {
-          throw new Error("AddressSyncer.notes() did not return a stream");
+        } finally {
+          signal.removeEventListener("abort", cancel);
+          try { await reader.cancel(); } catch {}
+          reader.releaseLock();
         }
 
         if (isStale()) return;
@@ -3770,142 +3391,77 @@ async function stakeOwnerOptions(params, stakeProfile) {
   return options;
 }
 
-async function executeStakeTransaction(idx, params, makeTx) {
-  if (!isShieldedPayment(params)) {
-    const tx = await makeTx();
-    await assertApprovalContext(params, idx);
-    const result = await executeMoonlightTransaction(state.network, tx, idx);
-    return { hash: result.hash, nonce: result.nonce };
+// Only transfers and contract calls take an explicit recipient. Privacy
+// chooses the type, never the other way around.
+function paymentBuilder(kind, params, profile) {
+  const call = kind === TX_KIND.CONTRACT_CALL;
+  const privacy = String(params.privacy ?? (call ? "public" : "")).trim().toLowerCase();
+  if (!call && !privacy) throw new Error('Transfer privacy is required: expected "public" or "shielded"');
+  if (privacy !== "shielded" && privacy !== "public") throw new Error('Invalid privacy: expected "public" or "shielded"');
+  const shielded = privacy === "shielded";
+  const to = call ? String(params.to || (shielded ? profile.address : profile.account)) : params.to;
+  const type = ProfileGenerator.typeOf(to);
+  if (!call && type !== "address" && type !== "account") throw new Error("Invalid recipient: expected a Dusk account or shielded address");
+  if (shielded && type !== "address") throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
+  if (!shielded && type !== "account") throw new Error(`Public ${kind} requires a public recipient (base58 account)`);
+
+  if (!call) {
+    const amount = BigInt(params.amount);
+    const sendId = typeof params.sendId === "string" ? params.sendId : "";
+    openSendGate(sendId);
+    return { shielded, sendId, make(book) {
+      const tx = book.transfer(amount).to(to);
+      return typeof params.memo === "string" && params.memo ? tx.memo(params.memo) : tx;
+    } };
   }
 
-  return await withPhoenixSpendMutex(idx, async () => {
-    await ensureShieldedSpendReady(idx);
-    const tx = await makeTx();
-    await assertApprovalContext(params, idx);
-    const session = walletSession();
-    const result = await state.network.execute(tx);
-    await persistPendingNullifiersForTx(result, idx, session);
-    return { hash: result.hash, nullifiers: result.nullifiers };
-  });
+  if (params.memo) throw new Error("Contract calls cannot include a memo payload");
+  const contractId = Array.from(toContractIdBytes(params.contractId));
+  const fnName = functionName(params);
+  if (fnName.length > 64) throw new Error("fnName too long (max 64 chars)");
+  const fnArgs = toBytes(params.fnArgs);
+  if (fnArgs.length > 64 * 1024) throw new Error("fnArgs too large (max 64KB)");
+  const payload = Object.freeze({ fnName, fnArgs, contractId });
+  const amount = toU64(params.amount, { name: "amount" });
+  const deposit = toU64(params.deposit, { name: "deposit" });
+  return { shielded, make(book) {
+    const tx = book.transfer(amount).to(to).payload(payload);
+    return deposit > 0n ? tx.deposit(deposit) : tx;
+  } };
 }
 
-/**
- * Transfer funds.
- *
- * @param {{privacy:"public"|"shielded", to:string, amount:string|bigint, memo?:string, gas?:{limit?:string|bigint, price?:string|bigint}}} params
- */
-export async function transfer(params) {
-  if (!state.unlocked) throw new Error("Wallet locked");
-  const { to, memo } = params;
+const operations = {
+  [TX_KIND.SHIELD]: ["Shield", "your shielded address"],
+  [TX_KIND.UNSHIELD]: ["Unshield", "your public account"],
+  [TX_KIND.STAKE]: ["Stake"],
+  [TX_KIND.UNSTAKE]: ["Unstake"],
+  [TX_KIND.WITHDRAW_REWARD]: ["Withdraw reward"],
+};
 
-  const amount = typeof params.amount === "bigint" ? params.amount : BigInt(params.amount);
-  const profileIndex = params?.profileIndex;
-  const privacyRaw = params?.privacy === undefined || params?.privacy === null ? "" : String(params.privacy).trim().toLowerCase();
-  if (!privacyRaw) {
-    throw new Error("Transfer privacy is required: expected \"public\" or \"shielded\"");
+async function accountBuilder(kind, params, profile) {
+  if (!Object.hasOwn(operations, kind)) throw new Error(`Unsupported transaction kind: ${params.kind}`);
+  const [label, target] = operations[kind];
+  if (params.to) throw new Error(`${label} does not accept a 'to' field` + (target ? ` (it always targets ${target})` : ""));
+  if (params.memo) throw new Error(`${label} cannot include a memo payload`);
+  const full = kind === TX_KIND.UNSTAKE && [undefined, null, "", 0, "0", 0n].includes(params.amount);
+  let amount = full ? undefined : toU64(params.amount, { name: "amount" });
+  if (!full && amount <= 0n && kind !== TX_KIND.WITHDRAW_REWARD) throw new Error("amount must be > 0");
+  if (kind === TX_KIND.SHIELD) return { shielded: false, make: book => book.shield(amount) };
+  if (kind === TX_KIND.UNSHIELD) return { shielded: true, make: book => book.unshield(amount) };
+
+  let info;
+  if (kind === TX_KIND.STAKE || (kind === TX_KIND.WITHDRAW_REWARD && !amount)) {
+    try { info = await state.bookkeeper.stakeInfo(profile.account); } catch {}
   }
-  if (privacyRaw !== "public" && privacyRaw !== "shielded") {
-    throw new Error("Invalid privacy: expected \"public\" or \"shielded\"");
+  if (kind === TX_KIND.WITHDRAW_REWARD && !amount) {
+    amount = typeof info?.reward === "bigint" ? info.reward : 0n;
+    if (amount <= 0n) throw new Error("No rewards available to withdraw");
   }
-
-  const toType = ProfileGenerator.typeOf(to);
-  if (toType !== "account" && toType !== "address") {
-    throw new Error("Invalid recipient: expected a Dusk account or shielded address");
-  }
-  if (privacyRaw === "public" && toType !== "account") {
-    throw new Error("Public transfer requires a public recipient (base58 account)");
-  }
-  if (privacyRaw === "shielded" && toType !== "address") {
-    throw new Error("Shielded transfer requires a shielded recipient (base58 address)");
-  }
-  const isShieldedTransfer = privacyRaw === "shielded";
-  // A payment from Send, which can be called off until it's handed over, and
-  // is told of before it is.
-  const sendId = typeof params?.sendId === "string" ? params.sendId : "";
-  openSendGate(sendId);
-
-  const network = await ensureNetwork();
-  const idx = resolveProfileIndex(profileIndex);
-  const profile = await ensureProfileIndex(idx);
-
-  if (isShieldedTransfer) {
-    return await withPhoenixSpendMutex(idx, async () => {
-      // Shielded transfers spend from the local note cache. Keep the cache
-      // check, tx build/execute, and reservation write serialized per profile
-      // so concurrent sends cannot build against the same spendable note set.
-      await ensureShieldedMetaForIndex(idx);
-
-      try {
-        const netKey = getNetworkKey();
-        const walletId = getWalletId();
-
-        if (walletId) {
-          const n = await countNotes(netKey, walletId, idx);
-          if (!n) {
-            // Fire-and-forget: start scanning for owned notes, but don't block.
-            startShieldedSync({ force: false }).catch(() => {});
-            throw new Error(
-              "Shielded wallet is still syncing. Please wait for shielded sync to complete before sending."
-            );
-          }
-        }
-      } catch (e) {
-        // If we explicitly raised the "still syncing" message, surface it.
-        const msg = e?.message ? String(e.message) : String(e);
-        if (msg.includes("Shielded wallet is still syncing")) {
-          throw e;
-        }
-        // Otherwise ignore and attempt to build the tx with current cache.
-      }
-
-      let tx = state.bookkeeper.as(profile).transfer(amount).to(to);
-
-      if (typeof memo === "string" && memo.length > 0) {
-        tx = tx.memo(memo);
-      }
-
-      const gas = normalizeGas(params.gas);
-      if (gas) tx = tx.gas(gas);
-
-      // Default to obfuscated transfers for privacy.
-      if (typeof tx?.obfuscated === "function") {
-        try {
-          tx.obfuscated();
-        } catch {
-          // ignore
-        }
-      }
-
-      await assertApprovalContext(params, idx);
-
-      const session = walletSession();
-      const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
-      const result = await network.execute(withBeforePropagate(gated(tx, sendId), onBeforePropagate, { profileIndex: idx }));
-      await persistPendingNullifiersForTx(result, idx, session);
-      return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
-    });
-  }
-
-  let tx = state.bookkeeper.as(profile).transfer(amount).to(to);
-
-  if (typeof memo === "string" && memo.length > 0) {
-    tx = tx.memo(memo);
-  }
-
-  const gas = normalizeGas(params.gas);
-  if (gas) tx = tx.gas(gas);
-
-  await assertApprovalContext(params, idx);
-  const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
-  const result = await executeMoonlightTransaction(network, tx, idx, sendId, onBeforePropagate);
-
-  // network.execute returns the tx object returned by tx.build, frozen
-  return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
+  const action = kind === TX_KIND.STAKE ? (info?.amount ? "topup" : "stake")
+    : kind === TX_KIND.UNSTAKE ? "unstake" : "withdraw";
+  const options = await stakeOwnerOptions(params, profile);
+  return { shielded: options.payment === "address", make: book => book[action](amount, options) };
 }
-
-// ----------------------------------------------------------------------------
-// dusk_sendTransaction
-// ----------------------------------------------------------------------------
 
 function toU64(value, { name } = { name: "value" }) {
   if (value === undefined || value === null || value === "") return 0n;
@@ -3945,286 +3501,44 @@ async function sendTransactionUnlocked(params) {
   const kind = String(params.kind || "").toLowerCase();
   if (!kind) throw new Error("Invalid params: kind is required");
 
-  // Common
   const network = await ensureNetwork();
-  const idx = resolveProfileIndex(params?.profileIndex);
-  const profile = await ensureProfileIndex(idx);
-
   if (kind === TX_KIND.TRANSFER) {
-    // A recipient the network's file blocks gets nothing, whichever screen
-    // or site asked: the forms say why first (recipientBlocklist.js).
     const blocked = blockedRecipient(String(params.to ?? ""), nodeChainId());
     if (blocked) throw new Error(blocked);
-    // Reuse existing transfer logic for now.
-    return await transfer(params);
   }
+  const gas = normalizeGas(params.gas);
+  const idx = resolveProfileIndex(params.profileIndex);
+  const profile = await ensureProfileIndex(idx);
+  const payment = kind === TX_KIND.TRANSFER || kind === TX_KIND.CONTRACT_CALL;
+  const { shielded, make, sendId } = payment
+    ? paymentBuilder(kind, params, profile)
+    : await accountBuilder(kind, params, profile);
 
-  if (kind === TX_KIND.SHIELD) {
-    if ("to" in params && params.to) {
-      throw new Error("Shield does not accept a 'to' field (it always targets your shielded address)");
-    }
-    if ("memo" in params && params.memo) {
-      throw new Error("Shield cannot include a memo payload");
-    }
-
-    const amount = toU64(params.amount, { name: "amount" });
-    if (amount <= 0n) throw new Error("amount must be > 0");
-
-    let tx = state.bookkeeper.as(profile).shield(amount);
-    const gas = normalizeGas(params.gas);
-    if (gas) tx = tx.gas(gas);
-
+  const build = () => {
+    const tx = make(state.bookkeeper.as(profile));
+    return gas ? tx.gas(gas) : tx;
+  };
+  if (!shielded) {
+    const tx = build();
     await assertApprovalContext(params, idx);
-    const result = await executeMoonlightTransaction(network, tx, idx);
-    return { hash: result.hash, nonce: result.nonce };
+    const { hash, nonce } = await executeMoonlightTransaction(network, tx, idx, sendId, params._onBeforePropagate);
+    return { hash, nonce };
   }
 
-  if (kind === TX_KIND.UNSHIELD) {
-    if ("to" in params && params.to) {
-      throw new Error("Unshield does not accept a 'to' field (it always targets your public account)");
-    }
-    if ("memo" in params && params.memo) {
-      throw new Error("Unshield cannot include a memo payload");
-    }
-
-    const amount = toU64(params.amount, { name: "amount" });
-    if (amount <= 0n) throw new Error("amount must be > 0");
-
-    return await withPhoenixSpendMutex(idx, async () => {
-      // Spending shielded notes requires the local note cache. Keep the cache
-      // check, tx build/execute, and reservation write serialized per profile.
-      await ensureShieldedSpendReady(idx);
-
-      let tx = state.bookkeeper.as(profile).unshield(amount);
-      const gas = normalizeGas(params.gas);
-      if (gas) tx = tx.gas(gas);
-
-      await assertApprovalContext(params, idx);
-
-      const session = walletSession();
-      const result = await network.execute(tx);
-      await persistPendingNullifiersForTx(result, idx, session);
-      return { hash: result.hash, nullifiers: result.nullifiers };
-    });
-  }
-
-  if (kind === TX_KIND.STAKE) {
-    if ("to" in params && params.to) {
-      throw new Error("Stake does not accept a 'to' field");
-    }
-    if ("memo" in params && params.memo) {
-      throw new Error("Stake cannot include a memo payload");
-    }
-
-    const amount = toU64(params.amount, { name: "amount" });
-    if (amount <= 0n) throw new Error("amount must be > 0");
-
-    // If a stake already exists, interpret `stake` as a topup (wallet UX).
-    let hasStake = false;
-    try {
-      const info = await state.bookkeeper.stakeInfo(profile.account);
-      hasStake = Boolean(info?.amount);
-    } catch {
-      hasStake = false;
-    }
-
-    const ownerOptions = await stakeOwnerOptions(params, profile);
-    const txFactory = () => hasStake
-      ? state.bookkeeper.as(profile).topup(amount, ownerOptions)
-      : state.bookkeeper.as(profile).stake(amount, ownerOptions);
-    const gas = normalizeGas(params.gas);
-    return await executeStakeTransaction(idx, params, async () => {
-      let tx = txFactory();
-      if (gas) tx = tx.gas(gas);
-      return tx;
-    });
-  }
-
-  if (kind === TX_KIND.UNSTAKE) {
-    if ("to" in params && params.to) {
-      throw new Error("Unstake does not accept a 'to' field");
-    }
-    if ("memo" in params && params.memo) {
-      throw new Error("Unstake cannot include a memo payload");
-    }
-
-    // If amount is omitted/0, unstake everything (w3sper treats non-bigint as "full").
-    const raw = params.amount;
-    const wantsFull = raw === undefined || raw === null || raw === "" || raw === 0 || raw === "0" || raw === 0n;
-    const amount = wantsFull ? undefined : toU64(raw, { name: "amount" });
-    if (amount !== undefined && amount <= 0n) throw new Error("amount must be > 0");
-
-    const ownerOptions = await stakeOwnerOptions(params, profile);
-    const gas = normalizeGas(params.gas);
-    return await executeStakeTransaction(idx, params, async () => {
-      let tx = wantsFull
-        ? state.bookkeeper.as(profile).unstake(undefined, ownerOptions)
-        : state.bookkeeper.as(profile).unstake(amount, ownerOptions);
-      if (gas) tx = tx.gas(gas);
-      return tx;
-    });
-  }
-
-  if (kind === TX_KIND.WITHDRAW_REWARD) {
-    if ("to" in params && params.to) {
-      throw new Error("Withdraw reward does not accept a 'to' field");
-    }
-    if ("memo" in params && params.memo) {
-      throw new Error("Withdraw reward cannot include a memo payload");
-    }
-
-    let reward = 0n;
-    try {
-      const info = await state.bookkeeper.stakeInfo(profile.account);
-      reward = typeof info?.reward === "bigint" ? info.reward : 0n;
-    } catch {
-      reward = 0n;
-    }
-
-    let amount = toU64(params.amount, { name: "amount" });
-    // UX: allow empty/0 to mean "withdraw all".
-    if (amount <= 0n) amount = reward;
-    if (amount <= 0n) throw new Error("No rewards available to withdraw");
-
-    const ownerOptions = await stakeOwnerOptions(params, profile);
-    const gas = normalizeGas(params.gas);
-    return await executeStakeTransaction(idx, params, async () => {
-      let tx = state.bookkeeper.as(profile).withdraw(amount, ownerOptions);
-      if (gas) tx = tx.gas(gas);
-      return tx;
-    });
-  }
-
-  if (kind === TX_KIND.CONTRACT_CALL) {
-    if ("memo" in params && params.memo) {
-      throw new Error("Contract calls cannot include a memo payload");
-    }
-
-    const privacy = String(params.privacy ?? "public").trim().toLowerCase();
-    const isShielded = privacy === "shielded";
-    if (privacy !== "public" && privacy !== "shielded") {
-      throw new Error("Invalid privacy: expected \"public\" or \"shielded\"");
-    }
-
-    const contractIdBytes = toContractIdBytes(params.contractId);
-    const fnName = String(params.fnName ?? "").trim();
-    if (!fnName) throw new Error("fnName is required");
-    if (fnName.length > 64) throw new Error("fnName too long (max 64 chars)");
-
-    const fnArgsBytes = toBytes(params.fnArgs);
-    if (fnArgsBytes.length > 64 * 1024) {
-      throw new Error("fnArgs too large (max 64KB)");
-    }
-
-    // Contract calls target a contract id (not an account/address). Internally we
-    // still route the call via a transfer tx, so we choose a deterministic
-    // self-recipient based on the requested privacy.
-    const to = params.to
-      ? String(params.to)
-      : isShielded
-      ? profile.address.toString()
-      : profile.account.toString();
-
-    const toType = ProfileGenerator.typeOf(to);
-    if (isShielded && toType !== "address") {
-      throw new Error("Shielded contract_call requires a shielded recipient (base58 address)");
-    }
-    if (!isShielded && toType !== "account") {
-      throw new Error("Public contract_call requires a public recipient (base58 account)");
-    }
-
-    // Shielded contract calls spend from the local note cache (Phoenix tx).
-    // If the cache is empty, fail fast and trigger a background sync.
-    if (isShielded) {
-      await ensureShieldedMetaForIndex(idx);
-      try {
-        const netKey = getNetworkKey();
-        const walletId = getWalletId();
-
-        if (walletId) {
-          const n = await countNotes(netKey, walletId, idx);
-          if (!n) {
-            startShieldedSync({ force: false }).catch(() => {});
-            throw new Error(
-              "Shielded wallet is still syncing. Please wait for shielded sync to complete before calling contracts privately."
-            );
-          }
-        }
-      } catch (e) {
-        const msg = e?.message ? String(e.message) : String(e);
-        if (msg.includes("Shielded wallet is still syncing")) throw e;
-      }
-    }
-
-    const amount = toU64(params.amount, { name: "amount" });
-    const deposit = toU64(params.deposit, { name: "deposit" });
-
-    // NOTE: W3sper / protocol-driver uses 'payload' either as memo OR contract call data.
-    const payload = Object.freeze({
-      fnName,
-      fnArgs: fnArgsBytes,
-      contractId: Array.from(contractIdBytes),
-    });
-
-    if (isShielded) {
-      return await withPhoenixSpendMutex(idx, async () => {
-        let tx = state.bookkeeper.as(profile).transfer(amount).to(to).payload(payload);
-
-        if (deposit > 0n) {
-          tx = tx.deposit(deposit);
-        }
-
-        const gas = normalizeGas(params.gas);
-        if (gas) tx = tx.gas(gas);
-
-        // Default to obfuscated phoenix contract calls for privacy.
-        if (typeof tx?.obfuscated === "function") {
-          try {
-            tx.obfuscated();
-          } catch {
-            // ignore
-          }
-        }
-
-        await assertApprovalContext(params, idx);
-
-        const session = walletSession();
-        const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
-        const result = await network.execute(withBeforePropagate(tx, onBeforePropagate, { profileIndex: idx }));
-        await persistPendingNullifiersForTx(result, idx, session);
-        return { hash: result.hash, nonce: result.nonce, nullifiers: result.nullifiers };
-      });
-    }
-    let tx = state.bookkeeper.as(profile).transfer(amount).to(to).payload(payload);
-
-    if (deposit > 0n) {
-      tx = tx.deposit(deposit);
-    }
-
-    const gas = normalizeGas(params.gas);
-    if (gas) tx = tx.gas(gas);
-
+  // Keep the spend mutex through the durable reservation. The epoch and
+  // wallet fences must describe the session from before propagation.
+  return withPhoenixSpendMutex(idx, async () => {
+    await ensureShieldedSpendReady(idx);
+    const tx = build();
+    if (payment) tx.obfuscated();
     await assertApprovalContext(params, idx);
-    const onBeforePropagate = typeof params?._onBeforePropagate === "function" ? params._onBeforePropagate : null;
-    const result = await executeMoonlightTransaction(network, tx, idx, "", onBeforePropagate);
-    return { hash: result.hash, nonce: result.nonce };
-  }
-
-  throw new Error(`Unsupported transaction kind: ${params.kind}`);
+    const session = walletSession();
+    const result = await submit({ network, tx, sendId, profileIndex: idx, persist: params._onBeforePropagate });
+    await persistPendingNullifiersForTx(result, idx, session);
+    return { hash: result.hash, nullifiers: result.nullifiers };
+  });
 }
 
-/**
- * Send a transaction from the currently selected account.
- *
- * Supported kinds:
- * - { kind: 'transfer', privacy, to, amount, memo?, gas? }
- * - { kind: 'shield', amount, gas? }
- * - { kind: 'unshield', amount, gas? }
- * - { kind: 'stake', amount, gas? }
- * - { kind: 'unstake', amount?, gas? } // omit/0 amount => full unstake
- * - { kind: 'withdraw_reward', amount?, gas? } // omit/0 amount => withdraw all
- * - { kind: 'contract_call', contractId, fnName, fnArgs, to?, amount?, deposit?, gas? }
- */
 export function sendTransaction(params) {
   const profileIndex = resolveProfileIndex(params?.profileIndex);
   const walletId = getWalletId();
@@ -4237,8 +3551,8 @@ export function sendTransaction(params) {
       params && typeof params === "object" ? { ...params, profileIndex } : params
     ).finally(forgetSharedReads);
   }).catch((error) => {
-    // Only the hand-over sends (sayWhetherItWent), and what follows it reads
-    // nothing of the node: a network out of reach otherwise sent nothing.
+    // submit marks every outcome once propagation starts. Only earlier
+    // connection failures are safe to retry as new transactions.
     if (error?.data?.sent === undefined && unreachable(error)) throw markSent(error, { sent: false });
     throw error;
   });
@@ -4495,69 +3809,21 @@ export async function signTypedData(params) {
  * @param {{timeoutMs?: number}} [opts]
  * @returns {Promise<any>} The executed event payload.
  */
-export async function waitTxExecuted(hash, opts = {}) {
-  if (!hash || typeof hash !== "string") {
-    throw new Error("hash is required");
-  }
+export const waitTxExecuted = (hash, opts) => waitTx("executed", hash, opts);
+export const waitTxRemoved = (hash, opts) => waitTx("removed", hash, opts);
 
+async function waitTx(kind, hash, opts = {}) {
+  if (!hash || typeof hash !== "string") throw new Error("hash is required");
   const timeoutMs = Number(opts.timeoutMs ?? 120_000);
   const network = await ensureNetwork();
 
-  // w3sper provides a tx watcher interface.
   const txs = network?.transactions;
-  const withId = txs?.withId?.bind(txs);
-  if (!withId) {
-    throw new Error("Transaction watcher not available on this Network instance");
-  }
-
-  const handle = withId(hash);
-  const once = handle?.once;
-  const executed = once?.executed?.bind(once);
-  if (!executed) {
-    throw new Error("Transaction executed watcher not available");
-  }
-
-  const event = await withTimeout(
-    Promise.resolve(executed()),
-    timeoutMs,
-    `Timed out waiting for transaction execution (${hash.slice(0, 12)}…)`
-  );
-  // Its result changes balances: the next read asks the node.
-  forgetSharedReads();
+  if (!txs?.withId) throw new Error("Transaction watcher not available on this Network instance");
+  const once = txs.withId(hash)?.once;
+  if (!once?.[kind]) throw new Error(`Transaction ${kind} watcher not available`);
+  const what = kind === "executed" ? "execution" : "removal";
+  const event = await withTimeout(Promise.resolve(once[kind]()), timeoutMs,
+    `Timed out waiting for transaction ${what} (${hash.slice(0, 12)}…)`);
+  if (kind === "executed") forgetSharedReads();
   return event;
-}
-
-/**
- * Wait until a transaction is removed from the node mempool, if the runtime
- * exposes a removed watcher.
- *
- * @param {string} hash
- * @param {{timeoutMs?: number}} [opts]
- * @returns {Promise<any>} The removed event payload.
- */
-export async function waitTxRemoved(hash, opts = {}) {
-  if (!hash || typeof hash !== "string") {
-    throw new Error("hash is required");
-  }
-
-  const timeoutMs = Number(opts.timeoutMs ?? 120_000);
-  const network = await ensureNetwork();
-  const txs = network?.transactions;
-  const withId = txs?.withId?.bind(txs);
-  if (!withId) {
-    throw new Error("Transaction watcher not available on this Network instance");
-  }
-
-  const handle = withId(hash);
-  const once = handle?.once;
-  const removed = once?.removed?.bind(once);
-  if (!removed) {
-    throw new Error("Transaction removed watcher not available");
-  }
-
-  return await withTimeout(
-    Promise.resolve(removed()),
-    timeoutMs,
-    `Timed out waiting for transaction removal (${hash.slice(0, 12)}…)`
-  );
 }

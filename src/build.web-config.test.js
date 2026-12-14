@@ -1,5 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
+import { transformWithEsbuild } from "vite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -193,7 +195,15 @@ describe("standalone build:web config", () => {
       try {
         mkdirSync(outDir, { recursive: true });
         writeFileSync(path.join(outDir, "index.html"), "<!doctype html><html><body>ok</body></html>");
-        plugin.writeBundle({ dir: outDir });
+        await plugin.writeBundle({ dir: outDir });
+        for (const name of ["ui.css", "notification.css"]) {
+          const source = await readFile(path.join("public", name), "utf8");
+          const css = await readFile(path.join(outDir, name), "utf8");
+          const parsed = await transformWithEsbuild(css, name, { loader: "css", minify: true });
+          expect(parsed.warnings).toEqual([]);
+          expect(css).toEqual((await transformWithEsbuild(source, name, { loader: "css", minify: true })).code);
+          expect(gzipSync(css).length).toBeLessThan(gzipSync(source).length);
+        }
         for (const entry of WEB_PUBLIC_ROUTES) {
           const copy = path.join(outDir, entry.path, "index.html");
           expect(await readFile(copy, "utf8")).toContain("<body>ok</body>");

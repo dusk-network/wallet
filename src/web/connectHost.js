@@ -4,43 +4,10 @@
 // extension's side effects (system notices, sites' event channels) have no web twin.
 
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
-import { normalizeNullifiers } from "../shared/bytes.js";
+import { callEngine } from "../engine/methods.js";
 import { dropUnclearTxMeta, patchTxMeta, putTxMeta } from "../shared/txStore.js";
-import {
-  getCachedGasPrice,
-  getDrc20Metadata,
-  getDrc721Metadata,
-  getDrc721OwnerOf,
-  getDrc721TokenUri,
-  handedOverTx,
-  sendTransaction,
-  signAuth,
-  signMessage,
-  signTypedData,
-} from "../shared/walletEngine.js";
+import { handedOverTx } from "../shared/walletEngine.js";
 import { readPaymentLink } from "@dusk-network/app-core/payment-links";
-
-// The engine methods a site's request reaches through dappRpc.js, and nothing else.
-const ENGINE_METHODS = /*#__PURE__*/ Object.freeze({
-  dusk_getCachedGasPrice: (params) => getCachedGasPrice(params),
-  dusk_getDrc20Metadata: (params) => getDrc20Metadata(params),
-  dusk_getDrc721Metadata: (params) => getDrc721Metadata(params),
-  dusk_getDrc721OwnerOf: (params) => getDrc721OwnerOf(params),
-  dusk_getDrc721TokenUri: async (params) => String(await getDrc721TokenUri(params)),
-  dusk_signMessage: (params) => signMessage(params),
-  dusk_signAuth: (params) => signAuth(params),
-  dusk_signTypedData: (params) => signTypedData(params),
-  // As the extension's engine answers it (engine/runtime.js): the hash, a public
-  // send's nonce, and a shielded one's nullifiers for its record.
-  dusk_sendTransaction: async ({ txEpoch: _txEpoch, ...params }) => {
-    const result = await sendTransaction(params);
-    const resp = { hash: result.hash };
-    const nullifiers = normalizeNullifiers(result?.nullifiers);
-    if (nullifiers.length) resp.nullifiers = nullifiers;
-    if (result.nonce !== undefined && result.nonce !== null) resp.nonce = result.nonce?.toString?.() ?? String(result.nonce);
-    return resp;
-  },
-});
 
 /**
  * @param {{
@@ -53,11 +20,7 @@ const ENGINE_METHODS = /*#__PURE__*/ Object.freeze({
 export function createWebConnectHost({ backend, requestUserApproval, cancelApprovals = () => {}, walletVersion = "" }) {
   const status = async () => backend.status();
   return {
-    engineCall: async (method, params) => {
-      const run = Object.hasOwn(ENGINE_METHODS, method) ? ENGINE_METHODS[method] : null;
-      if (!run) throw rpcError(ERROR_CODES.METHOD_NOT_FOUND, `Unknown engine method: ${method}`);
-      return run(params ?? {});
-    },
+    engineCall: (method, params) => callEngine("connect", method, params),
     ensureEngineConfigured: () => backend.ensureEngineConfigured(),
     getEngineStatus: status,
     getEngineStatusStrict: status,

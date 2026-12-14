@@ -87,7 +87,7 @@ vi.mock("../shared/walletEngine.js", () => ({
   getWalletKey: () => (engine.unlocked ? engine.key : ""),
   walletIdOf: async (mnemonic) => `account:${mnemonic}`,
   sendTransaction: (...args) => engine.sendTransaction(...args),
-  sendUnderWay: () => false,
+  sendUnderWay: () => ({ underWay: false }),
   seedMoonlightNonces: (...args) => engine.seedMoonlightNonces(...args),
   abortShieldedSync: (...args) => engine.abortShieldedSync(...args),
   setPrePropagateFence: (fn) => {
@@ -1483,7 +1483,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("fences DUSK_UI_REMOVE_WALLET (happy path + clear during openForChange), pending v1 migration mutations, and post-revocation rollback", async () => {
     const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
-    const { encryptMnemonic, serializeEncryptInfo } = await import("../shared/crypto.js");
+    const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
+    const { serializeEncryptInfo } = await import("../shared/crypto.js");
     const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -1605,7 +1606,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("rejects v1+v2 unlock when a coexisting v2 wallet is replaced mid-decrypt retaining its ID, and fences Reset across checkResetPassword and clearVault()", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const { encryptMnemonic, serializeEncryptInfo } = await import("../shared/crypto.js");
+    const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
+    const { serializeEncryptInfo } = await import("../shared/crypto.js");
     const { withStorageLock } = await import("../shared/storageLock.js");
     const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -1727,7 +1729,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("refuses v1/v2 deterministic-ID phrase collision, pins post-unlock migration record checks, and rejects empty-Reset vault race", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const { encryptMnemonic, serializeEncryptInfo, utf8ToBytes } = await import("../shared/crypto.js");
+    const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
+    const { serializeEncryptInfo, utf8ToBytes } = await import("../shared/crypto.js");
     const { sha256Hex } = await import("../shared/bytes.js");
     const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";

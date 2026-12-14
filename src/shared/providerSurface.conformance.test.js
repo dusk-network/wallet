@@ -61,16 +61,8 @@ function extractSectionBacktickedBullets(markdown, sectionTitle) {
   return out;
 }
 
-function extractRpcSwitchCases(jsSource) {
-  const out = [];
-  const re = /\bcase\s+"([^"]+)"\s*:/g;
-  const s = String(jsSource);
-  for (;;) {
-    const m = re.exec(s);
-    if (!m) break;
-    out.push(m[1]);
-  }
-  return out;
+function extractRpcMethods(jsSource) {
+  return extractQuotedObjectKeys(jsSource, "methods");
 }
 
 function extractStringConstantAssignments(jsSource) {
@@ -124,7 +116,7 @@ describe("Provider Surface Conformance", () => {
   it("src/shared/dappRpc.js (behind background/rpc.js) implements all canonical dApp RPC methods", async () => {
     const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
-    const impl = new Set(extractRpcSwitchCases(js));
+    const impl = new Set(extractRpcMethods(js));
     for (const m of DAPP_RPC_METHODS) {
       expect(impl.has(m)).toBe(true);
     }
@@ -133,40 +125,37 @@ describe("Provider Surface Conformance", () => {
   it("does not advertise raw BLS digest signing on the public provider surface", async () => {
     // dusk_signBlsDigest is a raw-digest signing oracle: it must never be
     // reachable from a dApp, whether via the canonical method list or as a
-    // live switch case in the RPC handler. See "Close the raw-digest
+    // live entry in the RPC handler. See "Close the raw-digest
     // signing oracle" hardening work.
     const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
-    const impl = new Set(extractRpcSwitchCases(js));
+    const impl = new Set(extractRpcMethods(js));
 
     expect(DAPP_RPC_METHODS).not.toContain("dusk_signBlsDigest");
     expect(impl.has("dusk_signBlsDigest")).toBe(false);
   });
 
   it("handleRpc gates on the canonical method list before dispatching", async () => {
-    // Behavioural tests cannot distinguish the allowlist from the switch's
-    // `default:` case, since today both answer METHOD_NOT_FOUND — the allowlist
-    // earns its keep on cases added *later*, which `default:` would not catch
-    // because they would match a case. Assert it structurally instead.
+    // A future handler must also pass the independent public surface check.
     const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
 
     const guardAt = js.indexOf("DAPP_RPC_METHODS.includes(method)");
-    const switchAt = js.indexOf("switch (method)");
+    const dispatchAt = js.indexOf("const entry = methods[method]");
 
     expect(guardAt).toBeGreaterThan(-1);
-    expect(switchAt).toBeGreaterThan(-1);
-    expect(guardAt).toBeLessThan(switchAt);
+    expect(dispatchAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(dispatchAt);
   });
 
-  it("every dusk_ switch case in rpc.js is either canonical or explicitly tombstoned", async () => {
+  it("every dusk_ entry in rpc.js is either canonical or explicitly tombstoned", async () => {
     // The RPC handler rejects any method that is on neither list before it reaches
-    // the switch, so a case that is on neither is dead code — and, before the
+    // the table, so an entry that is on neither is dead code — and, before the
     // allowlist existed, was silently public. Keep the two views in agreement.
     const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
     const reachable = new Set([...DAPP_RPC_METHODS, ...DAPP_TOMBSTONED_METHODS]);
-    const orphans = extractRpcSwitchCases(js)
+    const orphans = extractRpcMethods(js)
       .filter((c) => c.startsWith("dusk_"))
       .filter((c) => !reachable.has(c));
 
@@ -176,12 +165,12 @@ describe("Provider Surface Conformance", () => {
   it("tombstoned methods are refused, not advertised, and still have a handler", async () => {
     const rpcPath = path.resolve(process.cwd(), "src", "shared", "dappRpc.js");
     const js = await readFile(rpcPath, "utf8");
-    const impl = new Set(extractRpcSwitchCases(js));
+    const impl = new Set(extractRpcMethods(js));
 
     for (const method of DAPP_TOMBSTONED_METHODS) {
       // Absent from the supported surface, so it never reaches docs or capabilities.
       expect(DAPP_RPC_METHODS).not.toContain(method);
-      // Present as a case, so the caller gets the specific reason for the refusal
+      // Present as an entry, so the caller gets the specific reason for the refusal
       // rather than a misleading "Unknown method".
       expect(impl.has(method)).toBe(true);
     }

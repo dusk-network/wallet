@@ -1,21 +1,8 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Amélie's: the Wi-Fi off at Confirm, the extension said "Not sent" a second later and never waited, where the web
 // wallet waits with Cancel and sends it once the network answers. Chen's: such a send vanished when its page went.
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 const WALLET = "wallet-account";
 const NODE = "https://testnet.nodes.dusk.network";
@@ -489,6 +476,30 @@ describe("a payment sent again from Home's Send it now", () => {
     await expect(waiting.cancelWaitingSend("s2", host)).resolves.toBe(true);
     expect((await sent).data).toMatchObject({ cancelled: true });
     expect(await kept()).toEqual([expect.objectContaining({ sendId: "old", waiting: false, ended: "closed" })]);
+
+    // Cancelled right at hand-over, before propagate, when the engine confirms { cancelled: true }:
+    // restores the original "Not sent" record and returns the canonical cancel error.
+    const gate = Promise.withResolvers();
+    const cancelErr = Object.assign(new Error("The payment was cancelled before it was sent."), { data: { sent: false, cancelled: true } });
+    const atHandover = waiting
+      .sendWhenReachable({
+        sendId: "s3",
+        record: record(),
+        attempt: vi.fn(async () => {
+          await waiting.noteHandingOver("s3", { hash: "e3", nonce: "9" }, host);
+          await gate.promise;
+          throw cancelErr;
+        }),
+        host,
+        replaces: "old",
+      })
+      .catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(waiting.cancelWaitingSend("s3", host)).resolves.toBe(true);
+    gate.resolve();
+    const res = await atHandover;
+    expect(res.data).toMatchObject({ sent: false, cancelled: true });
+    expect(await kept()).toEqual([expect.objectContaining({ sendId: "old", waiting: false, ended: "closed" })]);
   });
 
   // Astra's: Send it now sent from the profile, wallet or network chosen since, and the first one's record went.
@@ -551,6 +562,19 @@ describe("a payment the engine hands over after the wallet's background started 
     expect(await kept()).toEqual([]);
   });
 
+  it("waits for the engine after a port drop even when the node has no record yet", async () => {
+    localStorage.setItem("dusk_waiting_sends_v1", JSON.stringify({ s1: { ...record(), sendId: "s1", at: 1, hash: "d3", nonce: "9" } }));
+    host.underWay = vi.fn().mockRejectedValueOnce(new Error("Port closed")).mockResolvedValue(false);
+    network.says = "absent";
+    await waiting.followHandedOver(host);
+    expect(await kept()).toMatchObject([{ hash: "d3", waiting: true, unclear: true }]);
+    expect(host.release).not.toHaveBeenCalled();
+    network.says = "in";
+    await waiting.followHandedOver(host);
+    expect(host.follow).toHaveBeenCalledWith(expect.objectContaining({ hash: "d3" }));
+    expect(await kept()).toEqual([]);
+  });
+
   it("is said not sent once the engine is done with it and the node never had it", async () => {
     localStorage.setItem("dusk_waiting_sends_v1", JSON.stringify({ s1: { ...record(), sendId: "s1", at: 1, hash: "d2", nonce: "9" } }));
     vi.resetModules();
@@ -591,6 +615,64 @@ describe("a public payment handed to the node without a clear answer", () => {
     expect(attempt).toHaveBeenLastCalledWith({ found: { hash: "c1", nonce: "131" } });
     // Said Sent, by its ID, till its block's in (forgetWent).
     expect(await kept()).toEqual([expect.objectContaining({ sendId: "s1", hash: "c1", waiting: false, went: expect.any(Number) })]);
+  });
+
+  it("keeps the first attempt unclear if the port closes after the handover was recorded", async () => {
+    const attempt = vi.fn(async ({ found }) => {
+      if (found) return found;
+      await waiting.noteHandingOver("s1", { hash: "c1", nonce: "131" }, host);
+      throw new Error("The message port closed before a response was received.");
+    });
+    const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host }).catch(e => e);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await kept()).toMatchObject([{ hash: "c1", nonce: "131", waiting: true, unclear: true }]);
+    network.answers = true;
+    network.says = "in";
+    await askAgain();
+    expect(await sent).toEqual({ hash: "c1", nonce: "131" });
+    expect(attempt).toHaveBeenLastCalledWith({ found: { hash: "c1", nonce: "131" } });
+  });
+
+  it("does not overwrite a handed-over payment when another command reuses its ID", async () => {
+    const attempt = vi.fn().mockImplementationOnce(handsOverAndLoses("c1")).mockImplementation(({ found }) => found);
+    const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host });
+    await vi.advanceTimersByTimeAsync(0);
+    const duplicate = vi.fn();
+    await expect(waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt: duplicate, host }))
+      .rejects.toMatchObject({ data: { sent: "unknown", hash: "c1" } });
+    expect(duplicate).not.toHaveBeenCalled();
+    network.answers = true;
+    network.says = "in";
+    await askAgain();
+    expect(await sent).toEqual({ hash: "c1", nonce: "131" });
+  });
+
+  it("keeps a resend unclear when the engine propagated it but its reply port closed", async () => {
+    const api = await import("../platform/extensionApi.js");
+    const { createEngineBridge } = await import("../background/engineBridge.js");
+    const bridge = createEngineBridge({ ensureHost: async () => 1 });
+    const port = vi.spyOn(api, "runtimeSendMessage")
+      .mockRejectedValueOnce(new Error("The message port closed before a response was received."))
+      // The engine dropped the signed bytes on success. A repeat would find nothing.
+      .mockResolvedValue({ error: { data: { sent: false, gone: true } } });
+    try {
+      const attempt = vi.fn().mockImplementationOnce(handsOverAndLoses("c2"))
+        .mockImplementation(({ found }) => found ?? bridge.engineCall("dusk_resendSend", { sendId: "s1" }));
+      const sent = waiting.sendWhenReachable({ sendId: "s1", record: record(), attempt, host }).catch(e => e);
+      await vi.advanceTimersByTimeAsync(0);
+      network.answers = true;
+      network.says = "absent";
+      await askAgain();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(port).toHaveBeenCalledOnce();
+      expect(await kept()).toMatchObject([{ hash: "c2", waiting: true, unclear: true }]);
+      expect(host.release).not.toHaveBeenCalled();
+      network.says = "in";
+      await askAgain();
+      expect(await sent).toEqual({ hash: "c2", nonce: "131" });
+    } finally {
+      port.mockRestore();
+    }
   });
 
   it("nowhere, and its nonce unused, goes out once more as the very transaction made for it", async () => {

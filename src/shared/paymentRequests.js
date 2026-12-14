@@ -4,10 +4,10 @@
 // them is app-core's to say (matchRequests), as in the web wallet. At most
 // MAX_REQUESTS, the oldest settled going first, then the oldest. A wallet
 // reset drops them (walletReset.js).
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 
-const KEY = STORAGE_KEYS.PAYMENT_REQUESTS;
+const store = keyedStore(STORAGE_KEYS.PAYMENT_REQUESTS);
 
 /** A small list. */
 export const MAX_REQUESTS = 50;
@@ -28,10 +28,7 @@ const isRequest = (kept) =>
   typeof kept.at === "number" &&
   (kept.lux === null || (typeof kept.lux === "string" && /^\d+$/.test(kept.lux)));
 
-async function readAll() {
-  const all = (await storage.get(KEY))?.[KEY];
-  return all && typeof all === "object" && !Array.isArray(all) ? all : {};
-}
+const readAll = store.read;
 
 /**
  * The wallet's requests, newest first.
@@ -57,11 +54,10 @@ function trimmed(list) {
 function change(walletId, edit) {
   const id = String(walletId ?? "");
   if (!id) return Promise.resolve([]);
-  return withStorageLock(KEY, async () => {
-    const all = await readAll();
+  return store.edit(async (all, save) => {
     const list = Array.isArray(all[id]) ? all[id].filter(isRequest) : [];
     const next = edit(list);
-    if (next !== list) await storage.set({ [KEY]: { ...all, [id]: trimmed(next) } });
+    if (next !== list) await save({ ...all, [id]: trimmed(next) });
     return next;
   });
 }
@@ -114,28 +110,5 @@ export function keepRequestsPaid(walletId, matches) {
   return change(walletId, (list) => (list.some(paid) ? list.map((kept) => (paid(kept) ? { ...kept, paid: paid(kept) } : kept)) : list));
 }
 
-/**
- * Drops every wallet's requests but those of `walletId`, a wallet restored in
- * place of the old one; with none, all.
- * @param {string | null | undefined} walletId
- */
-export async function keepOnlyRequestsOf(walletId) {
-  const id = String(walletId ?? "").trim();
-  const own = id ? (await readAll())[id] : null;
-  if (Array.isArray(own)) await storage.set({ [KEY]: { [id]: own } });
-  else await storage.remove(KEY);
-}
-
-/**
- * Drops one wallet's requests, as it's removed.
- * @param {string} walletId
- */
-export async function forgetWalletRequests(walletId) {
-  const id = String(walletId ?? "");
-  await withStorageLock(KEY, async () => {
-    const all = await readAll();
-    if (!(id in all)) return;
-    delete all[id];
-    await storage.set({ [KEY]: all });
-  });
-}
+export const keepOnlyRequestsOf = walletId => store.keepOnly(walletId, Array.isArray);
+export const forgetWalletRequests = store.forget;

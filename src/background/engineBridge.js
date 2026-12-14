@@ -51,6 +51,7 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
           isTransientMessageError(error) &&
           attempt < 4 &&
           String(method) !== "dusk_sendTransaction" &&
+          String(method) !== "dusk_resendSend" &&
           String(method) !== "engine_unlock";
         if (!canRetry) throw error;
         await delay(50 * (attempt + 1));

@@ -106,31 +106,12 @@ export function newKeySalt() {
  * @param {{salt:Uint8Array, iterations:number}} derivedWith
  * @returns {Promise<{data:Uint8Array, iv:Uint8Array, salt:Uint8Array, iterations:number}>}
  */
-export async function encryptBufferWithKey(buffer, key, { salt, iterations }) {
+async function encryptBufferWithKey(buffer, key, { salt, iterations }) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = new Uint8Array(
     await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, buffer)
   );
   return { data, iv, salt, iterations };
-}
-
-/**
- * @param {BufferSource} buffer
- * @param {string} pwd
- * @returns {Promise<{data:Uint8Array, iv:Uint8Array, salt:Uint8Array, iterations:number}>}
- */
-export async function encryptBuffer(buffer, pwd) {
-  const derivedWith = newKeySalt();
-  return encryptBufferWithKey(buffer, await deriveVaultKey(pwd, derivedWith.salt, derivedWith.iterations), derivedWith);
-}
-
-/**
- * @param {{data:Uint8Array, iv:Uint8Array, salt:Uint8Array, iterations?:number}} encryptInfo
- * @param {string} pwd
- */
-export async function decryptBuffer(encryptInfo, pwd) {
-  const key = await deriveVaultKey(pwd, encryptInfo.salt, encryptInfo?.iterations);
-  return crypto.subtle.decrypt({ name: "AES-GCM", iv: encryptInfo.iv }, key, encryptInfo.data);
 }
 
 // The phrase's bytes, wiped once `fn` is done with them.
@@ -147,14 +128,6 @@ async function withPhraseBytes(bytes, fn) {
 }
 
 /**
- * @param {string} mnemonic
- * @param {string} pwd
- */
-export async function encryptMnemonic(mnemonic, pwd) {
-  return withPhraseBytes(utf8ToBytes(mnemonic), (bytes) => encryptBuffer(bytes, pwd));
-}
-
-/**
  * `mnemonic` sealed with a key derived for `salt` and `iterations`
  * (deriveVaultKey), under a fresh IV.
  * @param {string} mnemonic
@@ -163,14 +136,6 @@ export async function encryptMnemonic(mnemonic, pwd) {
  */
 export async function encryptMnemonicWithKey(mnemonic, key, derivedWith) {
   return withPhraseBytes(utf8ToBytes(mnemonic), (bytes) => encryptBufferWithKey(bytes, key, derivedWith));
-}
-
-/**
- * @param {{data:Uint8Array, iv:Uint8Array, salt:Uint8Array}} encryptInfo
- * @param {string} pwd
- */
-export async function decryptMnemonic(encryptInfo, pwd) {
-  return withPhraseBytes(new Uint8Array(await decryptBuffer(encryptInfo, pwd)), bytesToUtf8);
 }
 
 /**

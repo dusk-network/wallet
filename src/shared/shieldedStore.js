@@ -4,6 +4,7 @@
 //
 // We intentionally use IndexedDB because chrome.storage is size-limited.
 
+import { database, result, epochWrite } from "./idb.js";
 import { bytesToHex, hexToBytes } from "./bytes.js";
 
 const DB_NAME = "dusk_shielded_v1";
@@ -23,120 +24,35 @@ export class StaleShieldedEpochError extends Error {
   }
 }
 
-async function readEpochKey(key, errorMessage) {
+const openDb = database(DB_NAME, DB_VERSION, {
+  [STORE_META]: ["ownerKey", { byNetwork: "networkKey" }],
+  [STORE_NOTES]: ["id", { byOwner: "ownerKey" }],
+  [STORE_SPENT]: ["id", { byOwner: "ownerKey" }],
+  [STORE_PENDING]: ["id", { byOwner: "ownerKey", byOwnerTx: ["ownerKey", "txHash"] }],
+});
+
+async function readMeta(key) {
   const db = await openDb();
-  return await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_META], "readonly");
-    const req = tx.objectStore(STORE_META).get(key);
-    req.onsuccess = () => resolve(Number(req.result?.epoch ?? 0) || 0);
-    req.onerror = () => reject(req.error || new Error(errorMessage));
-  });
+  return result(db.transaction(STORE_META).objectStore(STORE_META).get(key));
 }
 
-export const getShieldedEpoch = () => readEpochKey(RESET_EPOCH_KEY, "Failed to read shielded epoch");
+async function readEpochKey(key) {
+  return Number((await readMeta(key))?.epoch) || 0;
+}
+
+export const getShieldedEpoch = () => readEpochKey(RESET_EPOCH_KEY);
 
 export function getWalletShieldedEpoch(walletId) {
   const id = String(walletId ?? "").trim();
-  return id ? readEpochKey(walletEpochKey(id), "Failed to read wallet shielded epoch") : Promise.resolve(0);
+  return id ? readEpochKey(walletEpochKey(id)) : Promise.resolve(0);
 }
 
-const needsEpochMeta = (expectedEpoch, walletId, expectedWalletEpoch) =>
-  Number.isInteger(expectedEpoch) || (Boolean(String(walletId ?? "").trim()) && Number.isInteger(expectedWalletEpoch));
-
-// Run a readwrite IDB transaction with atomic reset + per-wallet epoch checks queued first.
-function runEpochWriteTx(db, baseStores, { signal, expectedEpoch, walletId = "", expectedWalletEpoch, errorMessage }, work) {
-  const txStores =
-    needsEpochMeta(expectedEpoch, walletId, expectedWalletEpoch) && !baseStores.includes(STORE_META)
-      ? [...baseStores, STORE_META]
-      : baseStores;
-  let staleEpoch = false;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(txStores, "readwrite");
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = tx.onabort = () => reject(staleEpoch ? new StaleShieldedEpochError() : tx.error || new Error(errorMessage));
-    abortWithSignal(tx, signal);
-    const abortIfStale = (actual, expected) => {
-      if (actual !== expected) {
-        staleEpoch = true;
-        try {
-          tx.abort();
-        } catch {}
-      }
-    };
-    if (Number.isInteger(expectedEpoch)) {
-      const req = tx.objectStore(STORE_META).get(RESET_EPOCH_KEY);
-      req.onsuccess = () => abortIfStale(Number(req.result?.epoch ?? 0) || 0, expectedEpoch);
-    }
-    const wid = String(walletId ?? "").trim();
-    if (wid && Number.isInteger(expectedWalletEpoch)) {
-      const wreq = tx.objectStore(STORE_META).get(walletEpochKey(wid));
-      wreq.onsuccess = () => abortIfStale(Number(wreq.result?.epoch ?? 0) || 0, expectedWalletEpoch);
-    }
-    work(tx, () => staleEpoch);
-  });
-}
-
-/** @type {Promise<IDBDatabase> | null} */
-let dbPromise = null;
-
-function abortWithSignal(tx, signal) {
-  if (!signal) return;
-  const abort = () => { try { tx.abort(); } catch {} }; // Already committed/aborted is harmless.
-  const cleanup = () => signal.removeEventListener("abort", abort);
-  tx.addEventListener("complete", cleanup, { once: true });
-  tx.addEventListener("abort", cleanup, { once: true });
-  signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) abort();
-}
-
-function openDb() {
-  if (dbPromise) return dbPromise;
-
-  dbPromise = new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB is not available in this environment"));
-      return;
-    }
-
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-
-    req.onupgradeneeded = () => {
-      const db = req.result;
-
-      // meta: one row per (networkKey, walletId, profileIndex)
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        const meta = db.createObjectStore(STORE_META, { keyPath: "ownerKey" });
-        meta.createIndex("byNetwork", "networkKey", { unique: false });
-      }
-
-      // notes: one row per note, keyed by `${ownerKey}::${noteKeyHex}` where ownerKey includes walletId
-      if (!db.objectStoreNames.contains(STORE_NOTES)) {
-        const notes = db.createObjectStore(STORE_NOTES, { keyPath: "id" });
-        notes.createIndex("byOwner", "ownerKey", { unique: false });
-      }
-
-      // spent: one row per spent note (kept so we can "unspend" on reorg)
-      if (!db.objectStoreNames.contains(STORE_SPENT)) {
-        const spent = db.createObjectStore(STORE_SPENT, { keyPath: "id" });
-        spent.createIndex("byOwner", "ownerKey", { unique: false });
-      }
-
-      // pending: nullifiers reserved by locally submitted phoenix txs
-      // (prevents double-spend before the chain marks them as spent)
-      if (!db.objectStoreNames.contains(STORE_PENDING)) {
-        const pending = db.createObjectStore(STORE_PENDING, { keyPath: "id" });
-        pending.createIndex("byOwner", "ownerKey", { unique: false });
-        // Query pending nullifiers by tx hash for a given owner.
-        // IndexedDB supports compound index keys.
-        pending.createIndex("byOwnerTx", ["ownerKey", "txHash"], { unique: false });
-      }
-    };
-
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("Failed to open IndexedDB"));
-  });
-
-  return dbPromise;
+function runEpochWriteTx(db, stores, { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage }, write) {
+  const checks = [];
+  if (Number.isInteger(expectedEpoch)) checks.push([RESET_EPOCH_KEY, expectedEpoch]);
+  const id = String(walletId ?? "").trim();
+  if (id && Number.isInteger(expectedWalletEpoch)) checks.push([walletEpochKey(id), expectedWalletEpoch]);
+  return epochWrite(db, stores, { meta: STORE_META, checks, stale: StaleShieldedEpochError, signal, errorMessage }, write);
 }
 
 function ownerKey(networkKey, walletId, profileIndex) {
@@ -171,16 +87,7 @@ function parseBigIntString(s, fallback = 0n) {
 // ---------------------------------------------------------------------------
 
 export async function getShieldedMeta(networkKey, walletId, profileIndex = 0) {
-  const db = await openDb();
-  const key = ownerKey(networkKey, walletId, profileIndex);
-
-  return await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_META], "readonly");
-    const store = tx.objectStore(STORE_META);
-    const req = store.get(key);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error || new Error("Failed to read meta"));
-  });
+  return (await readMeta(ownerKey(networkKey, walletId, profileIndex))) ?? null;
 }
 
 export async function putShieldedMeta(networkKey, walletId, profileIndex, metaPatch, signal, expectedEpoch, expectedWalletEpoch) {
@@ -363,190 +270,73 @@ export async function putNotesMap(networkKey, walletId, profileIndex, notesMap, 
   return entries.length;
 }
 
-export async function getNotesMap(networkKey, walletId, profileIndex = 0) {
-  const db = await openDb();
-  const ok = ownerKey(networkKey, walletId, profileIndex);
-
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_NOTES], "readonly");
-    const store = tx.objectStore(STORE_NOTES);
-    const index = store.index("byOwner");
-    const req = index.getAll(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read notes"));
-  });
-
-  const out = new Map();
-  for (const r of rows) {
-    try {
-      const k = hexToBytes(r.noteKey);
-      const v = r.noteValue instanceof ArrayBuffer ? new Uint8Array(r.noteValue) : new Uint8Array(r.noteValue || []);
-      out.set(k, v);
-    } catch {
-      // ignore bad rows
-    }
-  }
-
-  return out;
+export function getNotesMap(networkKey, walletId, profileIndex = 0) {
+  return notesMap(STORE_NOTES, ownerKey(networkKey, walletId, profileIndex));
 }
 
-// ---------------------------------------------------------------------------
-// helpers (spent/pending tracking)
-// ---------------------------------------------------------------------------
-
-function makeId(ownerKeyStr, nullifierHex) {
-  return noteId(ownerKeyStr, nullifierHex);
+function rowsOf(tx, store, key, index = "byOwner") {
+  return result(tx.objectStore(store).index(index).getAll(IDBKeyRange.only(key)));
 }
 
-async function getPendingRows(db, ok) {
-  return await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PENDING], "readonly");
-    const store = tx.objectStore(STORE_PENDING);
-    const index = store.index("byOwner");
-    const req = index.getAll(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read pending"));
-  });
-}
-
-async function getPendingRowsForTx(db, ok, txHash) {
+function getPendingRowsForTx(db, ok, txHash) {
   const hash = String(txHash || "");
-  if (!hash) return [];
-
-  return await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PENDING], "readonly");
-    const store = tx.objectStore(STORE_PENDING);
-    const index = store.index("byOwnerTx");
-    const req = index.getAll(IDBKeyRange.only([ok, hash]));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read pending tx rows"));
-  });
+  return hash ? rowsOf(db.transaction(STORE_PENDING), STORE_PENDING, [ok, hash], "byOwnerTx") : [];
 }
 
-/**
- * Returns a Map of spendable notes (unspent notes minus locally pending nullifiers).
- */
-export async function getSpendableNotesMap(networkKey, walletId, profileIndex = 0) {
+// A spend reads notes and reservations in one snapshot. A failed reservation
+// read must never make reserved notes available for selection.
+async function notesMap(store, owner, spendable = false) {
   const db = await openDb();
-  const ok = ownerKey(networkKey, walletId, profileIndex);
-
-  const [rows, pendingRows] = await Promise.all([
-    new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_NOTES], "readonly");
-      const store = tx.objectStore(STORE_NOTES);
-      const index = store.index("byOwner");
-      const req = index.getAll(IDBKeyRange.only(ok));
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => reject(req.error || new Error("Failed to read notes"));
-    }),
-    getPendingRows(db, ok).catch(() => []),
+  const tx = db.transaction(spendable ? [store, STORE_PENDING] : [store]);
+  const [rows, reservations] = await Promise.all([
+    rowsOf(tx, store, owner),
+    spendable ? rowsOf(tx, STORE_PENDING, owner) : [],
   ]);
-
-  const pending = new Set();
-  for (const r of pendingRows) {
-    const h = String(r?.nullifier ?? r?.noteKey ?? "");
-    if (h) pending.add(h);
-  }
-
+  const pending = new Set(reservations.map(row => String(row.nullifier ?? row.noteKey ?? "")));
   const out = new Map();
-  for (const r of rows) {
-    try {
-      const keyHex = String(r.noteKey || "");
-      if (keyHex && pending.has(keyHex)) continue;
-      const k = hexToBytes(keyHex);
-      const v = r.noteValue instanceof ArrayBuffer ? new Uint8Array(r.noteValue) : new Uint8Array(r.noteValue || []);
-      out.set(k, v);
-    } catch {
-      // ignore bad rows
-    }
+  for (const row of rows) {
+    const key = store === STORE_SPENT ? row.nullifier ?? row.noteKey : row.noteKey;
+    if (pending.has(key) || (store === STORE_SPENT && !row.noteValue)) continue;
+    try { out.set(hexToBytes(key), new Uint8Array(row.noteValue || [])); } catch {}
   }
-
   return out;
 }
 
-/**
- * List all currently cached unspent nullifiers for this owner.
- * @returns {Promise<Uint8Array[]>}
- */
-export async function getUnspentNullifiers(networkKey, walletId, profileIndex = 0) {
+export function getSpendableNotesMap(networkKey, walletId, profileIndex = 0) {
+  return notesMap(STORE_NOTES, ownerKey(networkKey, walletId, profileIndex), true);
+}
+
+export function getSpentNotesMap(networkKey, walletId, profileIndex = 0) {
+  return notesMap(STORE_SPENT, ownerKey(networkKey, walletId, profileIndex));
+}
+
+async function nullifiersOf(store, owner) {
   const db = await openDb();
-  const ok = ownerKey(networkKey, walletId, profileIndex);
-
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_NOTES], "readonly");
-    const store = tx.objectStore(STORE_NOTES);
-    const index = store.index("byOwner");
-    const req = index.getAll(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read notes"));
-  });
-
+  const rows = await rowsOf(db.transaction(store), store, owner);
   const out = [];
-  for (const r of rows) {
-    try {
-      out.push(hexToBytes(r.noteKey));
-    } catch {
-      // ignore
-    }
+  for (const row of rows) {
+    try { out.push(hexToBytes(store === STORE_SPENT ? row.nullifier : row.noteKey)); } catch {}
   }
   return out;
 }
 
-/**
- * The owner's spent notes, as getNotesMap gives the unspent ones: nullifier
- * to the note tree leaf, for the shielded history.
- * @returns {Promise<Map<Uint8Array, Uint8Array>>}
- */
-export async function getSpentNotesMap(networkKey, walletId, profileIndex = 0) {
-  const db = await openDb();
-  const ok = ownerKey(networkKey, walletId, profileIndex);
-
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_SPENT], "readonly");
-    const req = tx.objectStore(STORE_SPENT).index("byOwner").getAll(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read spent"));
-  });
-
-  const out = new Map();
-  for (const r of rows) {
-    try {
-      if (!r.noteValue) continue;
-      const v = r.noteValue instanceof ArrayBuffer ? new Uint8Array(r.noteValue) : new Uint8Array(r.noteValue);
-      out.set(hexToBytes(r.nullifier ?? r.noteKey), v);
-    } catch {
-      // ignore bad rows
-    }
-  }
-  return out;
+export function getUnspentNullifiers(networkKey, walletId, profileIndex = 0) {
+  return nullifiersOf(STORE_NOTES, ownerKey(networkKey, walletId, profileIndex));
 }
 
-/**
- * List all cached spent nullifiers for this owner.
- * @returns {Promise<Uint8Array[]>}
- */
-export async function getSpentNullifiers(networkKey, walletId, profileIndex = 0) {
-  const db = await openDb();
-  const ok = ownerKey(networkKey, walletId, profileIndex);
+export function getSpentNullifiers(networkKey, walletId, profileIndex = 0) {
+  return nullifiersOf(STORE_SPENT, ownerKey(networkKey, walletId, profileIndex));
+}
 
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_SPENT], "readonly");
-    const store = tx.objectStore(STORE_SPENT);
-    const index = store.index("byOwner");
-    const req = index.getAll(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error || new Error("Failed to read spent"));
-  });
-
-  const out = [];
-  for (const r of rows) {
+function nullifierHexes(nullifiers) {
+  const hexes = [];
+  for (const n of nullifiers || []) {
     try {
-      out.push(hexToBytes(r.nullifier));
-    } catch {
-      // ignore
-    }
+      const hex = bytesToHex(n instanceof Uint8Array ? n : new Uint8Array(n));
+      if (hex) hexes.push(hex);
+    } catch {}
   }
-  return out;
+  return hexes;
 }
 
 /**
@@ -568,7 +358,7 @@ export async function putPendingNullifiers(networkKey, walletId, profileIndex, n
       const hex = bytesToHex(u8);
       if (!hex) continue;
       rows.push({
-        id: makeId(ok, hex),
+        id: noteId(ok, hex),
         ownerKey: ok,
         networkKey: String(networkKey),
         walletId: String(walletId || ""),
@@ -677,29 +467,20 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
 
-  const hexes = [];
-  for (const n of nullifiers || []) {
-    try {
-      const u8 = n instanceof Uint8Array ? n : new Uint8Array(n);
-      const hex = bytesToHex(u8);
-      if (hex) hexes.push(hex);
-    } catch {
-      // ignore
-    }
-  }
+  const hexes = nullifierHexes(nullifiers);
   if (!hexes.length) return 0;
 
   await runEpochWriteTx(
     db,
     [STORE_NOTES, STORE_SPENT, STORE_PENDING],
     { signal, expectedEpoch, walletId, expectedWalletEpoch, errorMessage: "Failed to mark spent" },
-    (tx, isStale) => {
+    (tx) => {
       const notes = tx.objectStore(STORE_NOTES);
       const spent = tx.objectStore(STORE_SPENT);
       const pending = tx.objectStore(STORE_PENDING);
 
       for (const hex of hexes) {
-        const id = makeId(ok, hex);
+        const id = noteId(ok, hex);
         const req = notes.get(id);
         req.onsuccess = () => {
           const row = req.result;
@@ -719,12 +500,6 @@ export async function markNullifiersSpent(networkKey, walletId, profileIndex, nu
           }
           pending.delete(id);
         };
-        req.onerror = () => {
-          if (isStale()) return;
-          try {
-            pending.delete(id);
-          } catch {}
-        };
       }
     }
   );
@@ -740,16 +515,7 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
   signal?.throwIfAborted();
   const ok = ownerKey(networkKey, walletId, profileIndex);
 
-  const hexes = [];
-  for (const n of nullifiers || []) {
-    try {
-      const u8 = n instanceof Uint8Array ? n : new Uint8Array(n);
-      const hex = bytesToHex(u8);
-      if (hex) hexes.push(hex);
-    } catch {
-      // ignore
-    }
-  }
+  const hexes = nullifierHexes(nullifiers);
   if (!hexes.length) return 0;
 
   await runEpochWriteTx(
@@ -761,7 +527,7 @@ export async function unspendNullifiers(networkKey, walletId, profileIndex, null
       const notes = tx.objectStore(STORE_NOTES);
 
       for (const hex of hexes) {
-        const id = makeId(ok, hex);
+        const id = noteId(ok, hex);
         const req = spent.get(id);
         req.onsuccess = () => {
           const row = req.result;
@@ -842,14 +608,5 @@ export async function countNotes(networkKey, walletId, profileIndex = 0) {
   const db = await openDb();
   const ok = ownerKey(networkKey, walletId, profileIndex);
 
-  const n = await new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_NOTES], "readonly");
-    const store = tx.objectStore(STORE_NOTES);
-    const index = store.index("byOwner");
-    const req = index.count(IDBKeyRange.only(ok));
-    req.onsuccess = () => resolve(Number(req.result || 0));
-    req.onerror = () => reject(req.error || new Error("Failed to count notes"));
-  });
-
-  return n;
+  return result(db.transaction(STORE_NOTES).objectStore(STORE_NOTES).index("byOwner").count(IDBKeyRange.only(ok)));
 }

@@ -74,3 +74,23 @@ export function sentOf(error) {
   const text = String(error?.message ?? "");
   return sendRefused(text) || connectionLost(text) ? false : "unknown";
 }
+
+// A rejected extension message may be plain data, and an SDK error may be
+// frozen. Preserve the outcome in both cases so callers never need to infer
+// non-delivery from an exception's wording.
+export function markSent(failure, fields) {
+  const data = { ...(failure?.data && typeof failure.data === "object" ? failure.data : {}), ...fields };
+  if (failure instanceof Error) {
+    try {
+      failure.data = data;
+      return failure;
+    } catch {
+      // Carry it on a writable copy.
+    }
+  }
+  const error = new Error(String(failure?.message ?? failure));
+  if (failure?.name) error.name = failure.name;
+  if (failure?.code != null) error.code = failure.code;
+  error.data = data;
+  return error;
+}

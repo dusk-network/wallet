@@ -16,6 +16,37 @@ function nextOwner() {
 }
 
 describe("shieldedStore (IndexedDB)", () => {
+  it("retries opening the store after a transient failure without reloading", async () => {
+    vi.resetModules();
+    const cache = await import("./shieldedStore.js");
+    const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => { throw new Error("temporarily unavailable"); });
+    try {
+      const owner = ["retry-net", "retry-wallet", 0];
+      await expect(cache.getShieldedMeta(...owner)).rejects.toThrow("temporarily unavailable");
+      await expect(cache.getShieldedMeta(...owner)).resolves.toBeNull();
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("does not offer reserved notes when reading reservations fails", async () => {
+    const { networkKey, walletId, profileIndex } = nextOwner();
+    const owner = [networkKey, walletId, profileIndex];
+    const key = new Uint8Array([5]);
+    await store.putNotesMap(...owner, new Map([[key, key]]));
+    await store.putPendingNullifiers(...owner, [key], "tx");
+    const getAll = IDBIndex.prototype.getAll;
+    const spy = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(function (...args) {
+      if (this.objectStore.name === "pending") throw new Error("reservation read failed");
+      return getAll.apply(this, args);
+    });
+    try {
+      await expect(store.getSpendableNotesMap(...owner)).rejects.toThrow("reservation read failed");
+    } finally { spy.mockRestore(); }
+    expect((await store.getSpendableNotesMap(...owner)).size).toBe(0);
+  });
+
   it.each(["transaction", "signal"])("rolls back notes and anchor on %s cancellation", async (mode) => {
     const { networkKey, walletId, profileIndex } = nextOwner();
     const meta = await store.ensureShieldedMeta(networkKey, walletId, profileIndex);

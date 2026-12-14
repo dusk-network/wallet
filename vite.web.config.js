@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, transformWithEsbuild } from "vite";
 
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
@@ -275,12 +275,17 @@ function webHtmlAndAssetsPlugin(base) {
             `  </head>`
         );
     },
-    writeBundle(outputOptions) {
+    async writeBundle(outputOptions) {
       const outDir = outputOptions.dir || path.resolve(ROOT, "dist-web");
       for (const rel of WEB_PUBLIC_ASSETS) {
         const src = path.join(publicRoot, rel);
         const dest = path.join(outDir, rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
+        if (rel.endsWith(".css")) {
+          const { code } = await transformWithEsbuild(fs.readFileSync(src, "utf8"), rel, { loader: "css", minify: true });
+          fs.writeFileSync(dest, code);
+          continue;
+        }
         fs.cpSync(src, dest, { recursive: true, filter: (p) => !p.endsWith(".map") });
       }
       // Emit static per-route index.html copies for allowlisted bookmarkable paths so

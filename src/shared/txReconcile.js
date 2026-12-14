@@ -15,10 +15,10 @@ export function isShieldedTxMeta(meta) {
 
 /**
  * @param {string} hash
- * @param {{ preserveRemoved?: boolean, epoch?: number }} [opts] - `epoch`: the
+ * @param {{ preserveRemoved?: boolean, executionOnly?: boolean, epoch?: number }} [opts] - `epoch`: the
  *   store's reset count when the work began; after a reset since, nothing is kept
  */
-export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch, fence, lock } = {}) {
+export async function reconcileTxPresence(hash, { preserveRemoved = false, executionOnly = false, epoch, fence, lock } = {}) {
   const meta = await getTxMeta(hash);
   // Nothing kept to reconcile: forgotten once the chain's history had it (as
   // Activity settles a send, in any window), or cleared by a reset. Where it
@@ -48,6 +48,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch
   // will, and its record goes.
   const afterAll = (stored) => (stored?.wentAfterAll && !meta.wentAfterAll ? { wentAfterAll: true } : {});
 
+  if (!nodeUrl && executionOnly) return { status: meta.status, origin, nodeUrl };
   if (!nodeUrl && terminalStatus) {
     await patchTxMeta(hash, { lastCheckedAt: now });
     return {
@@ -73,50 +74,23 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, epoch
     state: "unavailable",
     error: "reconciliation_unavailable",
   };
-  if (presence.state === "executed_success") {
+  if (presence.state === "executed_success" || presence.state === "executed_failed") {
     const finalized = finalizedTxMetadata(presence.tx);
-    const failed = terminalStatus === "failed";
+    const failed = terminalStatus === "failed" || presence.state === "executed_failed";
+    const status = failed ? "failed" : "executed";
+    const error = failed ? presence.error || meta.error || "" : "";
     const stored = await patchTxMeta(hash, {
-      ...finalized,
-      status: failed ? "failed" : "executed",
-      error: failed ? meta?.error : undefined,
+      ...finalized, status, error: error || undefined,
       executedAt: now,
       lastCheckedAt: now,
-      reservationStatus: isShieldedTxMeta(meta) ? "spent" : meta?.reservationStatus,
-      reservationUpdatedAt: isShieldedTxMeta(meta) ? now : meta?.reservationUpdatedAt,
+      reservationStatus: isShieldedTxMeta(meta) ? "spent" : meta.reservationStatus,
+      reservationUpdatedAt: isShieldedTxMeta(meta) ? now : meta.reservationUpdatedAt,
     });
-    return {
-      status: failed ? "failed" : "executed",
-      ok: !failed,
-      origin,
-      nodeUrl,
-      error: failed ? meta?.error || "" : "",
-      ...finalized,
-      ...afterAll(stored),
-    };
+    return { status, ok: !failed, origin, nodeUrl, error, ...finalized, ...afterAll(stored) };
   }
 
-  if (presence.state === "executed_failed") {
-    const finalized = finalizedTxMetadata(presence.tx);
-    const stored = await patchTxMeta(hash, {
-      ...finalized,
-      status: "failed",
-      error: presence.error || undefined,
-      executedAt: now,
-      lastCheckedAt: now,
-      reservationStatus: isShieldedTxMeta(meta) ? "spent" : meta?.reservationStatus,
-      reservationUpdatedAt: isShieldedTxMeta(meta) ? now : meta?.reservationUpdatedAt,
-    });
-    return {
-      status: "failed",
-      ok: false,
-      origin,
-      nodeUrl,
-      error: presence.error || "",
-      ...finalized,
-      ...afterAll(stored),
-    };
-  }
+  // The watcher may still be live. Only an observed outcome can supersede it.
+  if (executionOnly) return { status: meta.status, origin, nodeUrl };
 
   if (terminalStatus) {
     await patchTxMeta(hash, { lastCheckedAt: now });
@@ -248,5 +222,52 @@ export async function recheckTx(hash, { fence, lock } = {}) {
       ...(reconciled.feePaid ? { feePaid: reconciled.feePaid } : {}),
       ...(reconciled.blockHeight ? { blockHeight: reconciled.blockHeight } : {}),
     },
+  };
+}
+
+// Both hosts use the epoch captured before submission. A timeout is never
+// evidence of rejection. A removal needs a second lookup before recovery.
+export async function recordTxEvent(message, options) {
+  const hash = String(message.hash ?? "");
+  if (message.type !== "DUSK_TX_EXECUTED") {
+    let preserveRemoved = true;
+    if (message.type === "DUSK_TX_UNKNOWN") {
+      const meta = await getTxMeta(hash);
+      preserveRemoved = meta?.status === "removed" || meta?.recoveryReason === "removed_unconfirmed";
+      await patchStored(hash, {
+        status: meta?.status === "removed" ? "removed" : "unknown",
+        lastCheckedAt: Date.now(),
+        reservationStatus: meta?.status !== "removed" && isShieldedTxMeta(meta) ? "pending" : meta?.reservationStatus,
+        recoveryReason: preserveRemoved ? meta?.recoveryReason : String(message.reason || "watcher_timeout"),
+      }, options);
+    }
+    const executionOnly = preserveRemoved && message.type === "DUSK_TX_UNKNOWN" && message.reason === "watcher_unavailable";
+    const { status, error, ok } = await reconcileTxPresence(hash, { ...options, preserveRemoved, executionOnly });
+    return { hash, status, ok, error };
+  }
+
+  const blockHeight = /^[1-9]\d*$/.test(String(message.blockHeight ?? "")) ? String(message.blockHeight) : undefined;
+  const observed = message.ok === false ? "failed" : "executed";
+  const error = String(message.error || "");
+  let result = { origin: "Wallet", nodeUrl: "" };
+  try {
+    const meta = await getTxMeta(hash);
+    const now = Date.now();
+    await patchStored(hash, {
+      status: observed,
+      executedAt: now,
+      lastCheckedAt: now,
+      ...(blockHeight ? { blockHeight } : {}),
+      error: observed === "failed" ? error || undefined : undefined,
+      ...(isShieldedTxMeta(meta) ? { reservationStatus: "spent", reservationUpdatedAt: now } : {}),
+    }, options);
+    result = await reconcileTxPresence(hash, options);
+  } catch {
+    // The host can still notify the user when storage or the node is unavailable.
+  }
+  const ok = observed === "executed" && result.status !== "failed";
+  return {
+    hash, ...result, blockHeight: result.blockHeight || blockHeight,
+    status: ok ? "executed" : "failed", ok, error: ok ? "" : result.error || error,
   };
 }

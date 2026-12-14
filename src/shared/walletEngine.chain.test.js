@@ -1,3 +1,4 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 
 import { AccountSyncer, AddressSyncer, Bookkeeper, useAsProtocolDriver } from "@dusk/w3sper";
@@ -18,20 +19,6 @@ const TESTNET = "https://testnet.nodes.dusk.network";
 const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const GAS = { limit: "2500000", price: "1" };
 const CONTRACT = `0x${"ab".repeat(32)}`;
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 // The core's calls that sign: public ones run; shielded ones need real notes,
 // so they stop there and a test reads what they were given.
@@ -364,6 +351,36 @@ describe("a public payment from Send handed over without a clear answer", () => 
     expect(engine.forgetHandedOver({ sendId: "send-lost-2" })).toEqual({ forgotten: true });
     await engine.sendTransaction(payment("send-after"));
     expect(nonces.slice(-2)).toEqual(["send-lost-2 3", "send-after 3"]);
+  });
+
+  it("locking mid-broadcast still lets forgetHandedOver release the ambiguous nonce instead of leaving a gap", async () => {
+    await addNode(TESTNET);
+    await engine.unlockWithMnemonic(MNEMONIC);
+    const baseFetch = node.fetch;
+    let dropPropagate;
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/on/transactions/propagate")) {
+        return new Promise((_resolve, reject) => {
+          dropPropagate = () => reject(new TypeError("Failed to fetch"));
+        });
+      }
+      return baseFetch(input, init);
+    });
+    try {
+      const pending = engine.sendTransaction(payment("send-midlock")).catch((e) => e);
+      await vi.waitFor(() => expect(typeof dropPropagate).toBe("function"));
+      engine.lock();
+      dropPropagate();
+      const err = await pending;
+      expect(err?.data?.sent).toBe("unknown");
+      vi.stubGlobal("fetch", baseFetch);
+      await engine.unlockWithMnemonic(MNEMONIC);
+      expect(engine.forgetHandedOver({ sendId: "send-midlock" })).toEqual({ forgotten: true });
+      await engine.sendTransaction(payment("send-fresh"));
+      expect(nonces.slice(-1)).toEqual(["send-fresh 1"]);
+    } finally {
+      vi.stubGlobal("fetch", baseFetch);
+    }
   });
 
   // Astra's: signed for Testnet, it went to Mainnet's node once Mainnet was chosen as it waited, and was refused there.
@@ -1693,7 +1710,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     }
   });
 
-  it("runs _onBeforePropagate through real network.execute + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
+  it("runs _onBeforePropagate through real submission + dappRpc before /propagate (fails closed on store/fence failure, drops on refusal, upgrades on success, survives mid-propagate stall)", async () => {
     await addNode(HOSTILE, 2);
     await engine.unlockWithMnemonic(MNEMONIC);
     const txStore = await import("./txStore.js");

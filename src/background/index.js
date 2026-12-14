@@ -1,29 +1,27 @@
 // Background service worker entry.
 
 import { version as WORKER_VERSION } from "../../package.json";
-import { checkResetPassword, clearVault, countVaultWallets, createVault, loadVault, unlockVault } from "../shared/vault.js";
+import { checkResetPassword, clearVault, loadVault, unlockVault } from "../shared/vault.js";
 import {
   approveOrigin,
   clearAllPermissions,
-  clearPermissions,
+  revokeOrigin,
   getPermissionForOrigin,
   endConnections,
-  getPermissions,
   nextConnectionEnd,
-  revokeOrigin,
-  setConnectionLasts,
 } from "../shared/permissions.js";
-import { getSettings, normalizeAutoLock, normalizeSiteLasts, setSettings } from "../shared/settings.js";
-import { forgetSiteRecord, getSiteRecords, noteSiteLasts, noteSiteUse, siteLastsMs } from "../shared/siteRecords.js";
+import { getSettings, normalizeAutoLock, setSettings } from "../shared/settings.js";
+import { noteSiteUse } from "../shared/siteRecords.js";
 import { storage, STORAGE_KEYS } from "../shared/storage.js";
 import { keepLastSend, lastSendOf, noteLastSendState } from "../shared/lastSends.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
-import { applyTxDefaults, defaultGasPriceOf } from "../shared/txDefaults.js";
 import { networkNameFromNodeUrl } from "../shared/network.js";
-import { askNodeChainId, chainRefusal, listedSettings } from "../shared/nodeNetwork.js";
-import { endpointProblem, isAllowedDappOrigin } from "../shared/securityPolicy.js";
-import { accountNonce, accountNonceNow, classifyTxPresence, handedOverState, sentMeanwhileOf } from "../shared/txLifecycle.js";
-import { isShieldedTxMeta, recheckTx, reconcileTxPresence } from "../shared/txReconcile.js";
+import { askNodeChainId, chainRefusal } from "../shared/nodeNetwork.js";
+import { isAllowedDappOrigin } from "../shared/securityPolicy.js";
+import { recordTxEvent, recheckTx, reconcileTxPresence } from "../shared/txReconcile.js";
+import { SITE_COMMANDS, handleSiteCommand } from "../wallet/siteCommands.js";
+import { walletOverview } from "../wallet/overview.js";
+import { handleSendCommand, recoveredPayment, waitingEngine } from "../wallet/sendCommands.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 
 import {
@@ -36,7 +34,7 @@ import {
   onEngineClosed,
 } from "./engineHost.js";
 import { handleRpc } from "./rpc.js";
-import { sendPasswordLimit, sendPasswordOnce, sendPasswordTerms } from "../shared/sendPassword.js";
+import { sendPasswordTerms } from "../shared/sendPassword.js";
 import { offersRequestLink, openRequestLink } from "./requestLinks.js";
 import { approvalShown, askKeptAgain, bindPendingWallet, cancelPendingApprovals, checkResume, closeSaidApproval, decideKept, getPending, keptApproval, requestKey, resolvePendingDecision } from "./pending.js";
 import { approvalRecipientName, keepEngineNameCheck, siteNames } from "./siteNames.js";
@@ -59,34 +57,20 @@ import {
 } from "./txNotify.js";
 import { noticesState, saidNoticesOff } from "../shared/phoneNotices.js";
 import { getAccountNames } from "../shared/accountNames.js";
-import { clearContacts, contactsStore, keepOnlyContactsOf, moveLegacyContacts } from "../shared/contactsStore.js";
+import { contactsStore, moveLegacyContacts } from "../shared/contactsStore.js";
 import {
-  forgetTxs,
   getTxEpoch,
-  getTxMeta,
-  patchTxMeta as patchStored,
   putTxMeta,
   listTxs,
 } from "../shared/txStore.js";
-import { sendingProfile, signedTxFields, submittedTxMeta, typedRecipientName, unclearTxMeta, walletSendFields } from "../shared/txRecord.js";
-import { beginReset, clearWalletData, endReset, finishPendingReset, finishReset } from "../shared/walletReset.js";
-import { cancelWaitingSend, checkedOnNode, dropUnsent, followHandedOver, forgetWent, noteHandingOver, reviewedParams, sendHeld, sendsReadBegins, sendWhenReachable, stopWaitingSends, waitingRecordOf, waitingSendsOf } from "../shared/waitingSends.js";
-import { withKeptBalances } from "../shared/keptBalances.js";
-import { stakedOf } from "../shared/staked.js";
-import { TX_KIND } from "../shared/constants.js";
-import { SEND_PASSWORD_COMMANDS, assertScreenWallet, engineContactsVault, handleUiCommand, sendParams } from "../wallet/uiCommands.js";
-import { handleWalletCommand, keepWalletShown, openWalletName, walletsShown } from "../wallet/walletCommands.js";
+import { beginReset, finishReset } from "../shared/walletReset.js";
+import { followHandedOver, noteHandingOver, stopWaitingSends, waitingSendsOf } from "../shared/waitingSends.js";
+import { SEND_PASSWORD_COMMANDS, assertScreenWallet, engineContactsVault, handleUiCommand, networkChoice, saveNetwork } from "../wallet/uiCommands.js";
+import { handleWalletCommand, installWallet, keepWalletShown, openWalletName } from "../wallet/walletCommands.js";
 import { getWalletDirectory } from "../shared/wallets.js";
 import {
-  getNetworkStatus,
   checkAllEndpoints,
-  checkNode,
   chainIdForChoice,
-  statusChainRefusal,
-  resetNetworkStatus,
-  isStatusStale,
-  checkEveryMs,
-  statusWords,
 } from "../shared/networkStatus.js";
 import {
   alarmsClear,
@@ -224,28 +208,13 @@ async function lastSend() {
 // to call one off or forget one that never went, the pages told whether one
 // waits (waitingSends.js).
 const waitingHost = {
-  answers: async () => (await checkNode((await getSettings()).nodeUrl))?.nodeStatus === "online",
-  cancelInEngine: (sendId) => engineCall("dusk_cancelSend", { sendId }),
-  check: (record) => handedOverState(record.nodeUrl, record),
-  release: (sendId) => engineCall("dusk_forgetHandedOver", { sendId }),
-  // Still being handed over by the engine, which goes on as the background starts again.
-  underWay: async (sendId) => (await engineCall("dusk_sendUnderWay", { sendId }).catch(() => null))?.underWay === true,
-  // Whether the account sent something else while one waited: its nonce on
-  // the node now, and the last the wallet's own sends took.
-  nonceNow: (record) => accountNonceNow(record.nodeUrl, record.account),
-  // What the account sent while one waited, as the node says it, for its hold to name.
-  meanwhile: (record, range) => sentMeanwhileOf(record.nodeUrl, { account: record.account, ...range, at: record.at }),
-  chainNonce: (record) => accountNonce(record.nodeUrl, record.account),
-  ownNonce: async (record) => (await engineCall("dusk_lastOwnNonce", { profileIndex: Number(record.profileIndex) || 0 }))?.nonce ?? null,
-  // Handed to the node: kept as a sent one, from when it was made, and looked
-  // up by its ID at once; `unclear`, as a send with no clear answer.
-  follow: async ({ record, hash, unclear = false }) => {
-    const params = { kind: TX_KIND.TRANSFER, privacy: record.privacy, to: record.to, amount: record.lux, memo: record.memo };
-    const sent = { walletId: record.walletId, origin: "Wallet", nodeUrl: record.nodeUrl, profileIndex: Number(record.profileIndex) || 0 };
-    const extras = { toName: typedRecipientName(record.toName) };
-    const meta = unclear ? unclearTxMeta(params, sent, extras) : { ...submittedTxMeta(params, sent, extras), submittedAt: Number(record.at) || Date.now() };
-    await putTxMeta(hash, meta, { epoch: await getTxEpoch() });
+  ...waitingEngine(engineCall),
+  follow: async ({ record, hash, unclear = false, txEpoch }) => {
+    const epoch = txEpoch ?? await getTxEpoch();
+    const persisted = await putTxMeta(hash, recoveredPayment(record, unclear), { epoch });
+    if (!persisted) return false;
     if (!unclear) lookUpFound(hash);
+    return true;
   },
   tell: (message) => {
     runtimeSendMessage(message).catch(() => {});
@@ -305,6 +274,15 @@ async function unlockEngine(wallets, walletKey) {
     }
     throw error;
   }
+}
+
+async function refreshActivity() {
+  await updateActivity();
+  setupAutoLockAlarm().catch(console.error);
+}
+
+async function unlockedAccounts(result) {
+  return Array.isArray(result?.accounts) ? result.accounts : (await getEngineStatusStrict()).accounts;
 }
 
 async function ensureActivityTimestampIfUnlocked() {
@@ -390,7 +368,7 @@ const WATCHED_FOR_MS = 190_000;
 const RECHECK_EVERY_MS = 60_000;
 const recheckedAt = new Map();
 
-async function recheckUnwatchedSends(txs, nodeUrl) {
+async function recheckUnwatchedSends(txs) {
   const now = Date.now();
   const due = txs.filter(
     (tx) =>
@@ -402,11 +380,8 @@ async function recheckUnwatchedSends(txs, nodeUrl) {
   const epoch = await getTxEpoch();
   for (const tx of due) {
     recheckedAt.set(tx.hash, now);
-    if (now - Number(tx.submittedAt ?? 0) < WATCHED_FOR_MS) {
-      const { state } = await classifyTxPresence(nodeUrl, tx.hash);
-      if (!String(state).startsWith("executed")) continue;
-    }
-    const { status, error } = await reconcileTxPresence(tx.hash, { epoch });
+    const executionOnly = now - Number(tx.submittedAt ?? 0) < WATCHED_FOR_MS;
+    const { status, error } = await reconcileTxPresence(tx.hash, { epoch, executionOnly });
     if (status === tx.status) continue;
     recheckedAt.delete(tx.hash);
     emitUiTxStatus({ hash: tx.hash, status, ok: status === "executed" ? true : status === "failed" ? false : undefined, error }).catch(() => {});
@@ -587,18 +562,6 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (message?.type === "DUSK_ENGINE_PROGRESS") {
-    try {
-      if (globalThis.__DUSK_ENGINE_DEBUG__ === true) {
-        console.log("[engine]", message.payload);
-      }
-    } catch {
-      // ignore
-    }
-    sendResponse({ ok: true });
-    return false;
-  }
-
   if (message?.type === "DUSK_ENGINE_PING") {
     return false;
   }
@@ -719,103 +682,17 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       }
 
       // Offscreen notifies us when a tx lifecycle event is observed (best-effort).
-      if (message?.type === "DUSK_TX_EXECUTED") {
-        const hash = String(message.hash ?? "");
+      if (["DUSK_TX_EXECUTED", "DUSK_TX_REMOVED", "DUSK_TX_UNKNOWN"].includes(message?.type)) {
+        const executed = message.type === "DUSK_TX_EXECUTED";
         const epoch = eventEpoch(message);
-        const observedOk = message.ok !== false;
-        const observedError = message.error ? String(message.error) : "";
-        const observedStatus = observedOk ? "executed" : "failed";
-        const blockHeight = /^[1-9]\d*$/.test(String(message.blockHeight ?? "")) ? String(message.blockHeight) : undefined;
-        let reconciled = {
-          status: observedStatus,
-          origin: "Wallet",
-          nodeUrl: "",
-          error: observedError,
-        };
-        sendResponse({ ok: true });
-
-        try {
-          const meta = await getTxMeta(hash);
-          const now = Date.now();
-          await patchStored(
-            hash,
-            {
-              status: observedStatus,
-              executedAt: now,
-              lastCheckedAt: now,
-              ...(blockHeight ? { blockHeight } : {}),
-              error: observedOk ? undefined : observedError || undefined,
-              reservationStatus: isShieldedTxMeta(meta) ? "spent" : meta?.reservationStatus,
-              reservationUpdatedAt: isShieldedTxMeta(meta) ? now : meta?.reservationUpdatedAt,
-            },
-            { epoch }
-          );
-          reconciled = await reconcileTxPresence(hash, { epoch });
-        } catch {
-          // Execution notifications remain best-effort when storage is unavailable.
+        if (executed) sendResponse({ ok: true });
+        const event = await recordTxEvent(message, { epoch });
+        if (executed) {
+          const { hash, origin, ok, error, nodeUrl } = event;
+          notifyTxExecuted({ hash, origin, ok, error, nodeUrl }).catch(() => {});
         }
-
-        const finalStatus = ["executed", "failed"].includes(reconciled.status)
-          ? reconciled.status
-          : observedStatus;
-        const ok = finalStatus === "executed";
-        const error = ok ? "" : reconciled.error || observedError;
-        notifyTxExecuted({
-          hash,
-          origin: reconciled.origin,
-          ok,
-          error,
-          nodeUrl: reconciled.nodeUrl,
-        }).catch(() => {});
-        // Its block as the node has it now, gone in again elsewhere; else the watcher's.
-        emitUiTxStatus({ hash, ...reconciled, blockHeight: reconciled.blockHeight || blockHeight, status: finalStatus, ok, error }).catch(() => {});
-        return;
-      }
-
-      if (message?.type === "DUSK_TX_REMOVED") {
-        const hash = String(message.hash ?? "");
-        const reconciled = await reconcileTxPresence(hash, { preserveRemoved: true, epoch: eventEpoch(message) });
-        emitUiTxStatus({
-          hash,
-          status: reconciled.status || "removed",
-          ok: reconciled.status === "executed" ? true : undefined,
-          error: reconciled.error,
-        }).catch(() => {});
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (message?.type === "DUSK_TX_UNKNOWN") {
-        const hash = String(message.hash ?? "");
-        const epoch = eventEpoch(message);
-        const reason = message.reason ? String(message.reason) : "watcher_timeout";
-        const meta = await getTxMeta(hash);
-        const now = Date.now();
-
-        const preserveRemoved =
-          meta?.status === "removed" || meta?.recoveryReason === "removed_unconfirmed";
-        await patchStored(
-          hash,
-          {
-            status: meta?.status === "removed" ? "removed" : "unknown",
-            lastCheckedAt: now,
-            reservationStatus:
-              meta?.status === "removed" || !isShieldedTxMeta(meta)
-                ? meta?.reservationStatus
-                : "pending",
-            recoveryReason: preserveRemoved ? meta?.recoveryReason : reason,
-          },
-          { epoch }
-        );
-
-        const reconciled = await reconcileTxPresence(hash, { preserveRemoved, epoch });
-        emitUiTxStatus({
-          hash,
-          status: reconciled.status || "unknown",
-          ok: reconciled.status === "executed" ? true : reconciled.status === "failed" ? false : undefined,
-          error: reconciled.error,
-        }).catch(() => {});
-        sendResponse({ ok: true });
+        emitUiTxStatus(event).catch(() => {});
+        if (!executed) sendResponse({ ok: true });
         return;
       }
 
@@ -942,8 +819,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         const accounts = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
           const current = await getEngineStatusStrict();
           if (current?.isUnlocked) {
-            await updateActivity();
-            setupAutoLockAlarm().catch(console.error);
+            await refreshActivity();
             return current.accounts ?? [];
           }
 
@@ -957,13 +833,10 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
           // this wallet's record now. Unlocking doesn't wait on a failure:
           // the next read of the contacts moves them.
           await moveLegacyContacts(engineContactsVault(engineCall)).catch(() => {});
-          await updateActivity();
-          setupAutoLockAlarm().catch(console.error);
+          await refreshActivity();
           broadcastProfilesChangedAll().catch(() => {});
           emitUiLockState(true, "unlock").catch(() => {});
-          return Array.isArray(result?.accounts)
-            ? result.accounts
-            : (await getEngineStatusStrict()).accounts;
+          return unlockedAccounts(result);
         });
 
         sendResponse({ ok: true, accounts });
@@ -998,65 +871,21 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // UI changes which account is exposed to a connected origin.
-      if (message?.type === "DUSK_UI_SET_ORIGIN_ACCOUNT") {
-        const origin = String(message.origin ?? "").trim();
-        const accountIndex = Number(message.accountIndex);
-        if (!origin) {
-          throw rpcError(ERROR_CODES.INVALID_PARAMS, "origin is required");
-        }
-        if (!Number.isFinite(accountIndex) || accountIndex < 0) {
-          throw rpcError(ERROR_CODES.INVALID_PARAMS, "accountIndex must be a non-negative number");
-        }
-
-        const settings = await getSettings();
-        const maxIndex = Math.max(0, Number(settings?.accountCount ?? 1) - 1);
-        const clamped = Math.min(Math.floor(accountIndex), maxIndex);
-
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const status = await getEngineStatusStrict();
-          if (!status.isUnlocked) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-          }
-          // For the wallet Settings showed it under, or for none.
-          assertScreenWallet(message, status);
-          const account = Array.isArray(status.accounts) ? status.accounts[clamped] : "";
-          if (!account) {
-            throw rpcError(ERROR_CODES.INVALID_PARAMS, "Account is not available");
-          }
-          cancelPendingApprovals(origin, "Connected profile changed");
-          await approveOrigin(origin, {
-            profileId: `account:${clamped}:${account}`,
-            accountIndex: clamped,
-            grants: { publicAccount: true, shieldedReceiveAddress: false },
-          }, String(status.accounts[0] ?? ""));
-        });
-        sendResponse({ ok: true });
-        return;
-      }
-
-      // Forgets the record of a site that isn't connected any more.
-      if (message?.type === "DUSK_UI_FORGET_SITE_RECORD") {
-        await forgetSiteRecord(String(message.siteWallet ?? ""), String(message.origin ?? ""));
-        sendResponse({ ok: true });
-        return;
-      }
-
-      // How long a connected site stays connected, from now.
-      if (message?.type === "DUSK_UI_SET_SITE_LASTS") {
-        const origin = String(message.origin ?? "").trim();
-        const owner = String(message.siteWallet ?? "") || (await siteWalletId());
-        const lastsMs = normalizeSiteLasts(message.lastsMs);
-        if (!(await setConnectionLasts(origin, owner, lastsMs))) throw new Error("That site isn't connected any more.");
-        await noteSiteLasts(owner, origin, lastsMs);
-        sendResponse({ ok: true });
-        return;
-      }
-
-      // How long a new site stays connected.
-      if (message?.type === "DUSK_UI_SET_NEW_SITE_LASTS") {
-        await setSettings({ newSiteLastsMs: normalizeSiteLasts(message.lastsMs) });
-        sendResponse({ ok: true });
+      if (SITE_COMMANDS.has(message?.type)) {
+        const lifecycle = fn => withStorageLock(WALLET_LIFECYCLE_LOCK, fn);
+        sendResponse(await handleSiteCommand(message, {
+          lifecycle, ownerWrite: lifecycle, getEngineStatus, getEngineStatusStrict, siteWalletId,
+          approve(origin, grant, walletId) {
+            cancelPendingApprovals(origin, "Connected profile changed");
+            return approveOrigin(origin, grant, walletId);
+          },
+          disconnect: message?.type === "DUSK_UI_DISCONNECT_ORIGIN" ? (origin, open) => {
+            const owner = String(message.siteWallet ?? "") || open;
+            cancelPendingApprovals(origin, "Site disconnected", { wallets: [owner], open });
+            return revokeOrigin(origin, owner);
+          } : undefined,
+          beforeClear: scope => cancelPendingApprovals(null, "Sites disconnected", scope),
+        }));
         return;
       }
 
@@ -1079,215 +908,40 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // UI disconnects the active tab origin.
-      if (message?.type === "DUSK_UI_DISCONNECT_ORIGIN") {
-        const origin = String(message.origin ?? "").trim();
-        if (!origin) {
-          throw rpcError(ERROR_CODES.INVALID_PARAMS, "origin is required");
-        }
-
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          // From the wallet the page showed, or from none; from the wallet the
-          // site is connected to (`siteWallet`), another or the one open. The
-          // site's requests waiting for that wallet end; another wallet's stay.
-          const status = await getEngineStatus();
-          assertScreenWallet(message, status);
-          const open = await siteWalletId(status);
-          const owner = String(message.siteWallet ?? "") || open;
-          cancelPendingApprovals(origin, "Site disconnected", { wallets: [owner], open });
-          await revokeOrigin(origin, owner);
-        });
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (message?.type === "DUSK_UI_CLEAR_PERMISSIONS") {
-        // The wallet's own sites: another wallet's stay connected to it.
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const status = await getEngineStatus();
-          assertScreenWallet(message, status);
-          // The sites listed: each wallet's (`siteWallets`), or the open one's;
-          // the requests waiting for those wallets end, another wallet's stay.
-          const listed = Array.isArray(message.siteWallets) ? message.siteWallets.map(String).filter(Boolean) : [];
-          const open = await siteWalletId(status);
-          const owners = listed.length ? listed : [open];
-          cancelPendingApprovals(null, "Sites disconnected", { wallets: owners, open });
-          for (const owner of owners) await clearPermissions(owner);
-        });
-        sendResponse({ ok: true });
-        return;
-      }
-
-      // UI creates/imports and unlocks a wallet as one serialized lifecycle operation.
-      if (message?.type === "DUSK_UI_CREATE_WALLET") {
+      if (message?.type === "DUSK_UI_CREATE_WALLET" || message?.type === "DUSK_UI_RESTORE_WALLET") {
         const accounts = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const { mnemonic, password } = message;
-          if (!mnemonic || !password) {
-            throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
-          }
-          if (await loadVault()) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Reset the existing wallet before replacing it");
-          }
-          if ((await getEngineStatusStrict())?.isUnlocked) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock or reset the current wallet first");
-          }
-          // A reset that couldn't clear the old wallet's data finishes first.
-          const { pending, keepContactsOf } = await finishPendingReset();
-          if (keepContactsOf) {
-            // A restore cut short before its vault: its wallet's contacts
-            // stay if this is that wallet, and go if it's another.
-            await ensureEngineConfigured();
-            await keepOnlyContactsOf(await engineCall("engine_walletId", { mnemonic: String(mnemonic) }, { timeoutMs: 120_000 }));
-          } else {
-            // A new wallet starts with no contacts: any kept here are another's.
-            await clearContacts();
-          }
-
-          const wallet = await createVault(mnemonic, password);
-          if (pending) await endReset();
-          if (pending) invalidateEngineConfig();
-          await ensureEngineConfigured();
-          const result = await unlockEngine([{ ...wallet, mnemonic: String(mnemonic) }], wallet.id);
-          // A phrase made here has no history: its shielded sync starts now.
-          if (message.fresh === true) await engineCall("dusk_setShieldedCheckpointNow", { profileIndex: 0 }).catch(() => {});
-          await keepWalletShown(result);
-          await updateActivity();
-          setupAutoLockAlarm().catch(console.error);
+          const result = await installWallet(message, {
+            engineCall, ensureEngineConfigured, getEngineStatusStrict, invalidateEngineConfig,
+            lockWallet, clearVault,
+            walletIdOf: async mnemonic => {
+              await ensureEngineConfigured();
+              return engineCall("engine_walletId", { mnemonic }, { timeoutMs: 120_000 });
+            },
+            unlock: (wallets, wallet) => unlockEngine(wallets, wallet.id),
+          });
+          await refreshActivity();
           broadcastProfilesChangedAll().catch(() => {});
-          emitUiLockState(true, "create").catch(() => {});
-          return Array.isArray(result?.accounts)
-            ? result.accounts
-            : (await getEngineStatusStrict()).accounts;
+          emitUiLockState(true, message.type === "DUSK_UI_RESTORE_WALLET" ? "restore" : "create").catch(() => {});
+          return unlockedAccounts(result);
         });
-
         sendResponse({ ok: true, accounts });
         return;
       }
 
-      // A forgotten password: the wallet restored from its recovery phrase in
-      // place of the one here. Nothing goes until the phrase has made its
-      // wallet; then the vault, sites, history and notes are replaced as
-      // Reset does, and of the contacts only that wallet's stay.
-      if (message?.type === "DUSK_UI_RESTORE_WALLET") {
-        const accounts = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const { mnemonic, password } = message;
-          if (!mnemonic || !password) {
-            throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
-          }
-          if ((await getEngineStatusStrict())?.isUnlocked) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Lock the wallet first");
-          }
-          await ensureEngineConfigured();
-          const walletId = await engineCall("engine_walletId", { mnemonic: String(mnemonic) }, { timeoutMs: 120_000 });
-          // Mainnet, Testnet or Devnet stays: a restore isn't a move to another network.
-          const network = listedSettings(String((await getSettings())?.nodeUrl ?? ""));
-
-          await lockWallet("restore");
-          // Noted with the wallet it makes until that wallet's vault is: cut
-          // short in between, the next wallet made here keeps those contacts
-          // only if it's the same one.
-          await beginReset({ keepContactsOf: walletId });
-          await clearAllPermissions();
-          await clearWalletData({ keepContactsOf: walletId });
-          await clearVault();
-          const restored = await createVault(mnemonic, password);
-          await endReset();
-          if (network) await setSettings(network);
-          // On that network, else the default one, as after a reset.
-          invalidateEngineConfig();
-          await ensureEngineConfigured();
-          const result = await unlockEngine([{ ...restored, mnemonic: String(mnemonic) }], restored.id);
-          await keepWalletShown(result);
-          await updateActivity();
-          setupAutoLockAlarm().catch(console.error);
-          broadcastProfilesChangedAll().catch(() => {});
-          emitUiLockState(true, "restore").catch(() => {});
-          return Array.isArray(result?.accounts)
-            ? result.accounts
-            : (await getEngineStatusStrict()).accounts;
-        });
-
-        sendResponse({ ok: true, accounts });
-        return;
-      }
-
-      // UI checks status
-      if (message?.type === "DUSK_UI_STATUS") {
-        const vault = await loadVault();
-        const status = await getEngineStatus();
-        sendResponse({
-          hasVault: Boolean(vault),
-          isUnlocked: status.isUnlocked,
-          accounts: status.accounts,
-        });
-        return;
-      }
-
-      // UI switches network by setting a new node URL
       if (message?.type === "DUSK_UI_SET_NODE_URL") {
-        const nodeUrl = String(message?.nodeUrl ?? "").trim();
-        const proverUrl =
-          message?.proverUrl !== undefined && message?.proverUrl !== null
-            ? String(message.proverUrl).trim()
-            : "";
-        const archiverUrl =
-          message?.archiverUrl !== undefined && message?.archiverUrl !== null
-            ? String(message.archiverUrl).trim()
-            : "";
-
-        // Each an https address, or plain http on this computer only, as a
-        // site's switch takes them; not whether it answers: the status checks
-        // that in the background.
-        const problem = endpointProblem(nodeUrl, "node") || (proverUrl && endpointProblem(proverUrl, "prover")) || (archiverUrl && endpointProblem(archiverUrl, "archiver"));
-        if (problem) throw rpcError(ERROR_CODES.INVALID_PARAMS, problem);
-
-        // The chain ID the node signs for, fixed with it (null while it can't
-        // be read: the next status check asks again). A node added before that
-        // says another now stays as it was, unless it's saved knowingly.
-        const chainId = await chainIdForChoice(nodeUrl, { accept: Number.isInteger(message?.acceptChain) ? message.acceptChain : null });
-
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+        const { nodeUrl, accept, ...endpoints } = networkChoice(message);
+        const chainId = await chainIdForChoice(nodeUrl, { accept });
+        const saved = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
           cancelPendingApprovals(null, "Network changed");
-          // Reset network status when endpoints change (will be checked in background)
-          await resetNetworkStatus();
-
-          // Store endpoints (prover/archiver may be inferred inside setSettings
-          // when omitted).
-          const nextSettings = await setSettings({
-            nodeUrl,
-            chainId,
-            ...(proverUrl ? { proverUrl } : {}),
-            ...(archiverUrl ? { archiverUrl } : {}),
-          });
-
-          // Force the engine to pick up the new config immediately.
-          // We no longer roll back on failure - the UI will show offline status.
-          try {
-            invalidateEngineConfig();
-            await ensureEngineConfigured();
-          } catch {
-            // Engine config failed, but we still save the settings.
-            // The UI will show offline status via polling.
-          }
-
-          // Notify dApps that the chain has changed.
+          const next = await saveNetwork({ ...endpoints, nodeUrl, chainId });
+          invalidateEngineConfig();
+          // Keep the choice even if the engine is offline.
+          await ensureEngineConfigured().catch(() => {});
           broadcastChainChangedAll().catch(() => {});
-
-          // Kick off a background status check (don't await).
-          checkAllEndpoints({
-            nodeUrl: nextSettings.nodeUrl,
-            proverUrl: nextSettings.proverUrl,
-            archiverUrl: nextSettings.archiverUrl,
-          }).catch(() => {});
-
-          sendResponse({
-            ok: true,
-            nodeUrl: nextSettings.nodeUrl,
-            proverUrl: nextSettings.proverUrl,
-            archiverUrl: nextSettings.archiverUrl,
-            networkName: networkNameFromNodeUrl(nextSettings.nodeUrl),
-          });
+          checkAllEndpoints(next.endpoints).catch(() => {});
+          return next.response;
         });
+        sendResponse(saved);
         return;
       }
 
@@ -1348,272 +1002,27 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // UI asks for overview data (network + addresses + balance)
       if (message?.type === "DUSK_UI_OVERVIEW") {
         const vault = await loadVault();
         const settings = await getSettings();
         const status = await getEngineStatus();
-        // The wallet the sites, transactions and arrivals shown are of.
         const walletId = await siteWalletId(status);
-
-        const activeOrigin =
-          typeof message.origin === "string" && message.origin.length
-            ? message.origin
-            : null;
-        const activeConnected = activeOrigin
-          ? Boolean(await getPermissionForOrigin(activeOrigin, walletId))
-          : null;
-
-        let addresses = [];
-        let balance = null;
-        let balanceError = null;
-
-        let shieldedBalance = null;
-        let shieldedSync = null;
-        let shieldedError = null;
-        // What's staked, natively and with Sozu, read with the public balance.
-        let staked = null;
-
-        // The wallets the switcher shows: every one the engine holds.
-        const wallets = await walletsShown(status).catch(() => []);
-
-        // Connected sites (for settings UI): the wallet's, or with more than
-        // one wallet, each wallet's, by wallet.
-        let permissions = null;
-        const owners = wallets.length > 1 ? wallets.map((w) => w.walletId).filter(Boolean) : [walletId];
-        try {
-          permissions = [];
-          for (const owner of owners) {
-            const sites = Object.entries((await getPermissions(owner)) ?? {})
-              .map(([o, p]) => ({
-                origin: o,
-                walletId: owner,
-                accountIndex: Number(p?.accountIndex ?? 0) || 0,
-                connectedAt: Number(p?.connectedAt ?? 0) || 0,
-                lastsMs: Number(p?.lastsMs ?? 0) || 0,
-                expiresAt: Number(p?.expiresAt ?? 0) || 0,
-              }))
-              .sort((a, b) => a.origin.localeCompare(b.origin));
-            permissions.push(...sites);
-          }
-        } catch {
-          permissions = null;
-        }
-
-        // Recent activity (transaction list). This is used by the dashboard
-        // to provide MetaMask-like feedback instead of
-        // ephemeral toasts.
-        let txs = [];
-        let txsRead = false;
-        // A payment gone out after this read began can't be among them (forgetWent).
-        const txsReadBegan = sendsReadBegins();
-        try {
-          txs = status?.isUnlocked ? await listTxs({ nodeUrl: settings.nodeUrl, walletId }) : [];
-          txsRead = true;
-        } catch {
-          txs = [];
-        }
-        recheckUnwatchedSends(txs, settings.nodeUrl).catch(() => {});
-
-        // Account names (stored per walletId, which is profile 0 account).
-        let accountNames = {};
-        try {
-          const walletId = status?.isUnlocked ? String(status?.accounts?.[0] ?? "").trim() : "";
-          accountNames = walletId ? await getAccountNames(walletId) : {};
-        } catch {
-          accountNames = {};
-        }
-
-        // The node's network, by the chain ID kept with it (settings.js).
-        const { chainId } = settings;
-
-        if (status.isUnlocked) {
-          let publicBalanceAvailable = false;
-
-          try {
-            await ensureEngineConfigured();
-            addresses = (await engineCall("dusk_getAddresses")) ?? [];
-          } catch {
-            // ignore
-          }
-
-          try {
-            await ensureEngineConfigured();
-            // In one go with the public balance, so a stake or an unstake on
-            // its way never counts twice or not at all in Home's total.
-            const [read, stake, sozu] = await Promise.all([
-              engineCall("dusk_getPublicBalance"),
-              engineCall("dusk_getStakeInfo").catch(() => undefined),
-              engineCall("dusk_getSozuStatus").catch(() => undefined),
-            ]);
-            balance = read;
-            publicBalanceAvailable = true;
-            staked = stakedOf(stake, sozu);
-          } catch (e) {
-            balanceError = e?.message ?? String(e);
-          }
-          // Shielded Phase 1: surface status + (optionally) kick off an incremental sync.
-          const fallbackShieldedStatus = {
-            state: "idle",
-            progress: 0,
-            notes: 0,
-            cursorBookmark: "0",
-            cursorBlock: "0",
-            lastError: "",
-            updatedAt: 0,
-          };
-
-          try {
-            await ensureEngineConfigured();
-            shieldedSync = await engineCall("dusk_getShieldedStatus");
-          } catch {
-            shieldedSync = fallbackShieldedStatus;
-          }
-
-          if (publicBalanceAvailable) {
-            try {
+        const activeOrigin = typeof message.origin === "string" && message.origin.length ? message.origin : null;
+        const activeConnected = activeOrigin ? Boolean(await getPermissionForOrigin(activeOrigin, walletId)) : null;
+        const overview = await walletOverview({ vault, settings, status }, {
+          engineCall, waitingHost, configure: ensureEngineConfigured,
+          notify: runtimeSendMessage, recheck: recheckUnwatchedSends,
+          siteWalletId: () => walletId, showLockedWallets: true,
+          fallbackSync: { state: "idle", progress: 0, notes: 0, cursorBookmark: "0", cursorBlock: "0", lastError: "", updatedAt: 0 },
+          sync: async info => {
+            const state = info?.state;
+            if (state === "idle" || state === "error" || (state === "done" && Date.now() - Number(info.updatedAt || 0) > 30_000)) {
               await ensureEngineConfigured();
-              const st = shieldedSync?.state;
-              const age = Date.now() - Number(shieldedSync?.updatedAt || 0);
-              const shouldAuto =
-                st === "idle" ||
-                st === "error" ||
-                (st === "done" && age > 30_000);
-
-              if (shouldAuto) {
-                // Fire-and-forget: don't await, avoid slowing down overview.
-                engineCall("dusk_syncShielded", { force: false }).catch(() => {});
-              }
-            } catch {
-              // ignore
+              engineCall("dusk_syncShielded", { force: false }).catch(() => {});
             }
-
-            try {
-              await ensureEngineConfigured();
-              shieldedBalance = await engineCall("dusk_getShieldedBalance");
-            } catch (e) {
-              shieldedError = e?.message ?? String(e);
-            }
-          } else {
-            shieldedError = balanceError;
-          }
-        }
-
-        // The endpoints, checked at most every 5 minutes, and after 30 s
-        // while something fails: the balance read now, the node at the last
-        // check, or a node whose chain ID wasn't read yet. A check runs in
-        // the background; one that reads the chain ID tells the popup to
-        // draw again.
-        const networkStatus = await getNetworkStatus();
-        const refusal = statusChainRefusal(networkStatus, settings.nodeUrl, chainId);
-        // Payments handed over as the background stopped, asked of the node
-        // as the wallet draws, at most every 10 seconds: pages hear what changed.
-        followHandedOver(waitingHost, { every: 10_000 }).catch(() => {});
-        const failing = Boolean(balanceError) || Boolean(refusal) || networkStatus?.nodeStatus === "offline" || !Number.isInteger(chainId);
-        if (isStatusStale(networkStatus, checkEveryMs(networkStatus, { failing, read: Boolean(balance) && !balanceError }))) {
-          checkAllEndpoints({
-            nodeUrl: settings.nodeUrl,
-            proverUrl: settings.proverUrl,
-            archiverUrl: settings.archiverUrl,
-          })
-            .then(async (next) => {
-              const now = await getSettings();
-              // The chain ID read, or the node said otherwise than the popup shows: it draws again.
-              if (now.nodeUrl === settings.nodeUrl && (now.chainId !== chainId || statusWords(next) !== statusWords(networkStatus))) {
-                await runtimeSendMessage({ type: "DUSK_UI_NETWORK_CHANGED" }).catch(() => {});
-              }
-            })
-            .catch(() => {});
-        }
-
-        // What couldn't be read now, as with no signal: what was read last
-        // on this device, said to be maybe out of date; what was read, kept.
-        const selectedAccountIndex = status.selectedAccountIndex ?? settings.selectedAccountIndex ?? 0;
-        const kept = status.isUnlocked
-          ? await withKeptBalances(
-              { nodeUrl: settings.nodeUrl, account: String(status.accounts?.[Number(selectedAccountIndex) || 0] ?? "") },
-              { balance, shieldedBalance, staked },
-              { stakeRead: staked !== null }
-            ).catch(() => ({}))
-          : {};
-
-        // A payment said Sent on Home after it waited goes once its block's
-        // in, by the sends read above, and the balance was read after them.
-        if (status.isUnlocked) {
-          await forgetWent({ walletId: String(status.accounts?.[0] ?? ""), nodeUrl: settings.nodeUrl }, txsRead ? txs : null, { balanceRead: Boolean(balance) && !balanceError, read: txsReadBegan }).catch(() => {});
-        }
-
-        sendResponse({
-          hasVault: Boolean(vault),
-          isUnlocked: status.isUnlocked,
-          accounts: status.accounts,
-          addresses,
-          balance,
-          balanceError,
-          shieldedBalance,
-          shieldedSync,
-          shieldedError,
-          staked,
-          ...kept,
-          // Payments from Send waiting for the network, or not sent: this wallet's on this node.
-          waitingSends: status.isUnlocked
-            ? await waitingSendsOf({ walletId: String(status.accounts?.[0] ?? ""), nodeUrl: settings.nodeUrl }).catch(() => [])
-            : [],
-          selectedAccountIndex: status.selectedAccountIndex ?? settings.selectedAccountIndex ?? 0,
-          accountCount: settings.accountCount ?? 1,
-          permissions,
-          siteRecords: await getSiteRecords(owners.filter(Boolean)).catch(() => ({})),
-          nodeUrl: settings.nodeUrl,
-          proverUrl: settings.proverUrl,
-          archiverUrl: settings.archiverUrl,
-          autoLockTimeoutMinutes: settings.autoLockTimeoutMinutes ?? 15,
-          customGas: settings.customGas ?? null,
-          nftMetadataEnabled: settings.nftMetadataEnabled !== false,
-          ipfsGateway: settings.ipfsGateway ?? "",
-          hideBalances: settings.hideBalances === true,
-          theme: settings.theme,
-          sendPasswordLimit: (await sendPasswordLimit())?.toString() ?? null,
-          newSiteLastsMs: settings.newSiteLastsMs,
-          chainId,
-          chainRefusal: refusal,
-          networkName: networkNameFromNodeUrl(settings.nodeUrl),
-          networkStatus,
-          activeOrigin,
-          activeConnected,
-          txs,
-          accountNames,
-          // Each wallet the switcher shows, and the one unlocked.
-          wallets,
-          walletKey: status.isUnlocked ? status.walletKey ?? "" : "",
-          // Every wallet the vault holds, those another password opens too.
-          walletsHere: await countVaultWallets().catch(() => null),
+          },
         });
-        return;
-      }
-
-      // UI requests a network status check
-      if (message?.type === "DUSK_UI_CHECK_NETWORK") {
-        const settings = await getSettings();
-        const status = await checkAllEndpoints({
-          nodeUrl: settings.nodeUrl,
-          proverUrl: settings.proverUrl,
-          archiverUrl: settings.archiverUrl,
-        });
-        sendResponse({ ok: true, networkStatus: status });
-        return;
-      }
-
-      // A page that shows asks whether the node answers, now and then.
-      if (message?.type === "DUSK_UI_CHECK_NODE") {
-        const settings = await getSettings();
-        sendResponse({ ok: true, networkStatus: await checkNode(settings.nodeUrl) });
-        return;
-      }
-
-      // Cancel on a payment from Send, waiting for the network or being sent:
-      // whether it was called off before it went out.
-      if (message?.type === "DUSK_UI_CANCEL_SEND") {
-        sendResponse({ ok: true, result: { cancelled: await cancelWaitingSend(String(message.sendId ?? ""), waitingHost) } });
+        sendResponse({ ...overview, activeOrigin, activeConnected });
         return;
       }
 
@@ -1625,213 +1034,20 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // Send it too, on a payment held as its account sent something else while it waited.
-      if (message?.type === "DUSK_UI_SEND_HELD") {
-        sendResponse({ ok: true, result: { sending: await sendHeld(String(message.sendId ?? ""), waitingHost) } });
-        return;
-      }
-
-      // Send it now, on a send of the wallet's own the node never had after a
-      // hand-over with no clear answer (Not sent yet): the very transaction
-      // signed for it, as it is, its ID and nonce the same, so it goes out
-      // once at most; then followed as a sent one. Where another took its
-      // place, Not sent. As a send is, with the wallet's lock, unlock and
-      // reset waiting for it (Astra's: locked as the node was asked of it, it
-      // still went); and where its answer is lost, it's looked up again,
-      // never said not sent before the node says it never had it.
-      if (message?.type === "DUSK_UI_RESEND_TX") {
-        const hash = String(message.hash ?? "");
-        const { meta, result } = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const status = await getEngineStatusStrict();
-          if (!status?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-          const meta = await getTxMeta(hash);
-          if (!meta?.signedTx || meta.status !== "unsent" || meta.dontSendAt || String(meta.walletId ?? "") !== String(status.accounts?.[0] ?? "")) {
-            throw rpcError(ERROR_CODES.INVALID_PARAMS, "This send can't be sent again from here.");
-          }
-          await ensureEngineConfigured();
-          const txEpoch = await getTxEpoch();
-          const result = await engineCall("dusk_rebroadcastTx", {
-            hex: meta.signedTx,
-            hash,
-            nonce: meta.nonce,
-            account: meta.account,
-            profileIndex: Number(meta.profileIndex) || 0,
-            nodeUrl: meta.nodeUrl,
-            at: meta.submittedAt,
-            txEpoch,
-          }).catch(async (error) => {
-            if (error?.data?.replaced) await patchStored(hash, { status: "not_sent", recoveryReason: "replaced", signedTx: undefined }, { epoch: txEpoch }).catch(() => {});
-            else if (error?.data?.sent === "unknown") await patchStored(hash, { status: "unknown", recoveryReason: "handover_unclear", lastCheckedAt: Date.now() }, { epoch: txEpoch }).catch(() => {});
-            throw error;
-          });
-          await patchStored(hash, { status: "submitted", lastCheckedAt: Date.now() }, { epoch: txEpoch });
-          return { meta, result };
-        });
-        await keepLastSend({ walletId: String(meta.walletId ?? ""), nodeUrl: String(meta.nodeUrl ?? ""), hash, state: "submitted" }).catch(() => {});
-        notifyTxSubmitted({ hash, origin: "Wallet", nodeUrl: String(meta.nodeUrl ?? "") }).catch(() => {});
-        sendResponse({ ok: true, result: { hash: result?.hash ?? hash } });
-        return;
-      }
-
-      // Don't send, on one of the wallet's own sends the node never had. Its
-      // hand-over had no clear answer, so it may still arrive: never sent
-      // again from here, it's followed till its nonce is used, and shows as
-      // Sent if it went after all (txReconcile.js). One another took the
-      // place of goes.
-      if (message?.type === "DUSK_UI_DROP_TX") {
-        const hash = String(message.hash ?? "");
-        const meta = await getTxMeta(hash);
-        if (meta?.status === "unsent" && !meta.dontSendAt) {
-          // As the record is when it's written: one that went meanwhile isn't marked.
-          const stored = await patchStored(hash, { dontSendAt: Date.now(), signedTx: undefined });
-          sendResponse({ ok: true, result: stored?.dontSendAt ? { dropped: true, followed: true } : { dropped: false, went: stored?.status === "executed" || stored?.status === "failed" } });
-          return;
-        }
-        const dropped = meta?.status === "not_sent";
-        if (dropped) await forgetTxs([hash]);
-        sendResponse({ ok: true, result: { dropped } });
-        return;
-      }
-
-      // Don't send on a payment from Send that wasn't sent.
-      if (message?.type === "DUSK_UI_DROP_UNSENT") {
-        sendResponse({ ok: true, result: { dropped: await dropUnsent(String(message.sendId ?? "")) } });
-        return;
-      }
-
-      // UI initiated transaction (from the wallet popup)
-      if (message?.type === "DUSK_UI_SEND_TX") {
-        // A payment from Send (`sendId`) waits for the network where it
-        // couldn't reach it before it went out, and can be called off until
-        // it goes (waitingSends.js); any other send is tried once.
-        const sendId = typeof message.sendId === "string" && /^[\w-]{8,64}$/.test(message.sendId) && String(message.params?.kind ?? "").toLowerCase() === TX_KIND.TRANSFER ? message.sendId : "";
-        // From the profile its Review was for, whichever is picked as it goes.
-        const reviewed = reviewedParams(message.params);
-        // Above the amount chosen in Settings, the password's ticket counts
-        // once for the payment, however many tries it takes (`granted`):
-        // checked as it's taken, priced as its Review asked it, as one that
-        // waits behind others would outlive its ticket.
-        let granted;
-        const taking = await getEngineStatus();
-        const expectedWallet = String(message.walletId ?? "");
-        if (taking?.isUnlocked && (!expectedWallet || expectedWallet === String(taking.accounts?.[0] ?? ""))) {
-          granted = await sendPasswordOnce(await sendParams({ params: reviewed }, { engineCall, ensureEngineConfigured }), undefined, {
-            ticket: message.sendTicket,
-            walletId: String(taking.accounts?.[0] ?? ""),
-            nodeUrl: (await getSettings()).nodeUrl,
-          });
-        }
-        // Sent from the wallet unlocked as it goes, the one its Review was on
-        // (`walletId`): a switch, lock or reset waits for it, as for a site's.
-        // A payment handed over without a clear answer that the node has
-        // after all (`found`), or never had and is sent again as it is
-        // (`resend`), records the transaction its try made (`made`), on the
-        // node it was made for (`madeOn`), whatever was chosen since.
-        let made;
-        let madeOn = "";
-        // Kept as a sent one as soon as its try has handed it over, before it
-        // leaves the waiting list (waitingSends.js forgets it once the try is
-        // back), under the node it was sent on: another may have been chosen
-        // while it waited or was looked up. Read meanwhile, the wallet's lists
-        // have it in the one or the other, never in neither (Lena's and
-        // Chen's: gone from Home and Activity both for 10 s as it went out).
-        const keptSent = async (tried) => {
-          const hash = tried.result?.hash ?? "";
-          if (!hash) return tried;
-          try {
-            const settings = await getSettings();
-            const sent = { walletId: String(tried.status?.accounts?.[0] ?? ""), origin: "Wallet", nodeUrl: tried.nodeUrl || settings?.nodeUrl || "", profileIndex: sendingProfile(tried.baseParams, tried.status, settings), nullifiers: tried.result?.nullifiers };
-            await putTxMeta(hash, submittedTxMeta(tried.baseParams, sent, walletSendFields(tried.baseParams, message)), { epoch: tried.txEpoch });
-          } catch {
-            // Said sent all the same, below.
-          }
-          return tried;
-        };
-        const attempt = ({ resend = false, found = null } = {}) => withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const status = await getEngineStatus();
-          if (!status.isUnlocked) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-          }
-          const expected = String(message.walletId ?? "");
-          if (expected && expected !== String(status.accounts?.[0] ?? "")) {
-            throw rpcError(ERROR_CODES.UNAUTHORIZED, "The wallet changed while you reviewed it.");
-          }
-          // What this send and its watcher keep is dropped after a reset meanwhile.
-          const txEpoch = await getTxEpoch();
-          await ensureEngineConfigured();
-          if (found || resend) {
-            const result = found ? { ...found, found: true } : await engineCall("dusk_resendSend", { sendId, txEpoch });
-            return keptSent({ status, txEpoch, baseParams: made ?? applyTxDefaults(reviewed, {}), result, nodeUrl: madeOn });
-          }
-          // The node's gas price (kept 30 s) by both wallets' one rule: its
-          // median, under a ceiling.
-          let dynamicPrice;
-          try {
-            const gasData = await engineCall("dusk_getCachedGasPrice");
-            dynamicPrice = defaultGasPriceOf(gasData).price.toString();
-          } catch {
-            // Ignore errors, will fall back to static default
-          }
-          // Apply standard gas defaults for wallet initiated transactions.
-          const baseParams = applyTxDefaults(reviewed, { dynamicPrice });
-          // Above the amount chosen in Settings, only with the password checked for it.
-          const { nodeUrl } = await getSettings();
-          granted = await sendPasswordOnce(baseParams, granted, { ticket: message.sendTicket, walletId: String(status.accounts?.[0] ?? ""), nodeUrl });
-          made = baseParams;
-          madeOn = nodeUrl;
-          const result = await engineCall("dusk_sendTransaction", { ...baseParams, txEpoch, ...(sendId ? { sendId } : {}) }).catch(async (error) => {
-            // Handed over with no clear answer: kept, to be looked up by its ID;
-            // a public payment from Send is asked of the node first (waitingSends.js).
-            const hash = error?.data?.sent === "unknown" ? String(error.data.hash ?? "") : "";
-            if (hash && !(sendId && checkedOnNode(baseParams))) {
-              const sent = { walletId: String(status.accounts?.[0] ?? ""), origin: "Wallet", nodeUrl, profileIndex: sendingProfile(baseParams, status, await getSettings()) };
-              // A public one as it was signed: asked of the node by its nonce,
-              // and sent again as it is where the node never had it (txReconcile.js).
-              const signed = await engineCall("dusk_handedOverTx", { hash }).catch(() => null);
-              await putTxMeta(hash, unclearTxMeta(baseParams, sent, { ...walletSendFields(baseParams, message), ...signedTxFields(signed) }), { epoch: txEpoch }).catch(() => {});
-              await keepLastSend({ walletId: sent.walletId, nodeUrl, hash, state: "unknown" }).catch(() => {});
-            }
-            throw error;
-          });
-          return keptSent({ status, txEpoch, baseParams, result, nodeUrl });
-        });
-        const { status, result, nodeUrl: sentOn } = sendId
-          ? await sendWhenReachable({
-              sendId,
-              record: waitingRecordOf(message, await getSettings().then((settings) => ({ nodeUrl: settings.nodeUrl, profileIndex: Number(settings.selectedAccountIndex ?? 0) || 0 }))),
-              attempt,
-              host: waitingHost,
-              // Sent again from Home's Send it now, in the place of the one Home said wasn't sent.
-              replaces: typeof message.replaces === "string" && /^[\w-]{8,64}$/.test(message.replaces) ? message.replaces : "",
-            })
-          : await attempt();
-
-        // Kept as sent as it was handed over (keptSent), under the node it was sent on.
-        const hash = result?.hash ?? "";
-        try {
-          const settings = await getSettings();
-          const nodeUrl = sentOn || settings?.nodeUrl || "";
-
-          if (hash) {
-            await keepLastSend({ walletId: String(status?.accounts?.[0] ?? ""), nodeUrl, hash, state: "submitted" }).catch(() => {});
-            // Found on the node after a hand-over with no clear answer: no watcher follows it.
-            if (result?.found) lookUpFound(hash);
-          }
-
-          await notifyTxSubmitted({ hash, origin: "Wallet", nodeUrl });
-        } catch {
-          notifyTxSubmitted({ hash, origin: "Wallet" }).catch(() => {});
-        }
-        const publicResult = { hash };
-        if (result?.nonce !== undefined && result?.nonce !== null) {
-          publicResult.nonce = result.nonce?.toString?.() ?? String(result.nonce);
-        }
-        sendResponse({ ok: true, result: publicResult });
-        return;
-      }
-
-      // Fallback
-      sendResponse({ ok: false, error: "Unknown message" });
+      const payment = await handleSendCommand(message, {
+        engineCall, ensureEngineConfigured, getEngineStatus, getEngineStatusStrict, waitingHost,
+        lifecycle: fn => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
+        ownerWrite: fn => fn(),
+        assertOwner: () => {},
+        unknown: info => keepLastSend(info).catch(() => {}),
+        submitted: async (hash, { record, found }) => {
+          const { walletId, nodeUrl } = record;
+          await keepLastSend({ walletId, nodeUrl, hash, state: "submitted" }).catch(() => {});
+          if (found) lookUpFound(hash);
+          await notifyTxSubmitted({ hash, origin: "Wallet", nodeUrl }).catch(() => {});
+        },
+      });
+      sendResponse(payment ?? { ok: false, error: "Unknown message" });
     } catch (err) {
       const code = err?.code ?? ERROR_CODES.INTERNAL;
       const messageText = err?.message ?? String(err);

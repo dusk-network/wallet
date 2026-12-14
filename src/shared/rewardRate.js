@@ -7,7 +7,8 @@ import { nativeRateEstimate } from "@dusk-network/networks/rates";
 
 import { fetchWithTimeout } from "./networkStatus.js";
 import { networkForNode } from "./nodeNetwork.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
+import { STORAGE_KEYS } from "./storage.js";
 
 /** How long an estimate is kept: a day. */
 export const RATE_MAX_AGE_MS = 86_400_000;
@@ -23,15 +24,8 @@ const originOf = (url) => {
 // The network an estimate is kept for: Dusk's by name, any other by its node.
 const keyOf = (nodeUrl) => networkForNode(nodeUrl)?.name ?? originOf(nodeUrl);
 
-async function keptRates() {
-  try {
-    const items = await storage.get(STORAGE_KEYS.REWARD_RATES);
-    const all = items?.[STORAGE_KEYS.REWARD_RATES];
-    return all && typeof all === "object" ? all : {};
-  } catch {
-    return {};
-  }
-}
+const rates = keyedStore(STORAGE_KEYS.REWARD_RATES);
+const keptRates = () => rates.read().catch(() => ({}));
 
 const reads = new Map();
 
@@ -88,7 +82,7 @@ export async function nativeRewardRate(nodeUrl, { now = Date.now(), fetch = fetc
   if (!read) {
     read = readRate(origin, fetch)
       .then(async (rate) => {
-        await storage.set({ [STORAGE_KEYS.REWARD_RATES]: { ...(await keptRates()), [key]: { at: now, rate } } }).catch(() => {});
+        await rates.edit((all, save) => save({ ...all, [key]: { at: now, rate } })).catch(() => {});
         return rate;
       })
       .finally(() => reads.delete(key));

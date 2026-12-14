@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { callEngine } from "./methods.js";
 import { toBytes } from "../shared/bytes.js";
 
 const mocks = vi.hoisted(() => ({
@@ -50,6 +51,12 @@ function engineCall(method, params) {
 }
 
 describe("who the engine answers", () => {
+  it.each(["engine_unlock", "engine_contactsOpen", "dusk_resendSend", "dusk_getAddresses", "constructor"])(
+    "keeps %s out of the popup engine surface", async method => {
+      await expect(callEngine("connect", method)).rejects.toMatchObject({ code: -32601 });
+    }
+  );
+
   it("answers the background alone: never a call from a tab, as a page's content script's", async () => {
     mocks.sendTransaction.mockClear();
     const answered = vi.fn();

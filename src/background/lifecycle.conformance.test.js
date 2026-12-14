@@ -28,16 +28,24 @@ describe("background lock lifecycle conformance", () => {
   it("keeps contacts to their wallet: a new one starts with none, unlock moves plain ones in, approvals read them unlocked", async () => {
     const source = await readFile(path.resolve(process.cwd(), "src/background/index.js"), "utf8");
 
-    expect(source).toMatch(
-      /message\?\.type === "DUSK_UI_CREATE_WALLET"[\s\S]*?finishPendingReset\(\)[\s\S]*?keepOnlyContactsOf\([\s\S]*?clearContacts\(\)[\s\S]*?const wallet = await createVault\(mnemonic, password\);\s*if \(pending\) await endReset\(\)/
-    );
-    // A restore stays noted, with its wallet, until that wallet's vault is made.
-    for (const file of ["src/background/index.js", "src/wallet/localBus.js"]) {
+    const kernel = await readFile(path.resolve(process.cwd(), "src/wallet/walletCommands.js"), "utf8");
+    // Both hosts must enter the same creation and restore path under their lifecycle lock.
+    for (const [file, lock] of [["src/background/index.js", "withStorageLock(WALLET_LIFECYCLE_LOCK"], ["src/wallet/localBus.js", "withLifecycleLock("]]) {
       const code = await readFile(path.resolve(process.cwd(), file), "utf8");
-      expect(code, file).toMatch(
-        /message\?\.type === "DUSK_UI_RESTORE_WALLET"[\s\S]*?beginReset\(\{ keepContactsOf: walletId \}\)[\s\S]*?clearWalletData\(\{ keepContactsOf: walletId \}\)[\s\S]*?clearVault\(\);\s*const restored = await createVault\(mnemonic, password\);\s*await endReset\(\)/
-      );
+      const branch = code.slice(code.indexOf('message?.type === "DUSK_UI_CREATE_WALLET"'), code.indexOf('message?.type === "DUSK_UI_SET_NODE_URL"'));
+      expect(branch, file).toContain('message?.type === "DUSK_UI_RESTORE_WALLET"');
+      expect(branch.indexOf(lock), file).toBeGreaterThan(-1);
+      expect(branch.indexOf("await installWallet(message,"), file).toBeGreaterThan(branch.indexOf(lock));
     }
+    expect(kernel).toMatch(
+      /const reset = await finishPendingReset\(\);\s*pending = reset.pending;\s*if \(reset.keepContactsOf\) await keepOnlyContactsOf\(await host.walletIdOf\(phrase\)\);\s*else await clearContacts\(\);/
+    );
+    // A restore keeps its marker and the same contact owner until the new vault is committed.
+    expect(kernel).toMatch(
+      /let pending = restore;\s*if \(restore\) \{\s*const keepContactsOf = await host.walletIdOf\(phrase\);[\s\S]*?await beginReset\(\{ keepContactsOf \}\);\s*await clearAllPermissions\(\);\s*await clearWalletData\(\{ keepContactsOf \}\);\s*await host.clearVault\(\);/
+    );
+    expect(kernel).toMatch(/const wallet = await createVault\(mnemonic, password\);\s*if \(pending\) await endReset\(\)/);
+    expect(kernel.indexOf("await endReset()")).toBeGreaterThan(kernel.indexOf("await createVault(mnemonic, password)"));
     expect(source).toMatch(
       /message\?\.type === "DUSK_UI_UNLOCK"[\s\S]*?unlockEngine\(wallets, [\s\S]*?moveLegacyContacts\(engineContactsVault\(engineCall\)\)/
     );

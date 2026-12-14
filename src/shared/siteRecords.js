@@ -19,8 +19,8 @@
 // then one that was only refused.
 
 import { connectedAnywhere, getPermissionForOrigin } from "./permissions.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
 import { TX_KIND } from "./constants.js";
 
 /** Requests kept of a site. */
@@ -28,7 +28,7 @@ export const SITE_ASKED_KEPT = 30;
 /** Sites kept of a wallet. */
 export const SITES_KEPT = 50;
 
-const KEY = STORAGE_KEYS.SITE_RECORDS;
+const store = keyedStore(STORAGE_KEYS.SITE_RECORDS);
 const METHOD_CHARS = 64;
 // A site's connection counts as used at most this often, to spare the storage.
 const USE_EVERY_MS = 60_000;
@@ -41,20 +41,16 @@ const rankOf = (entry) => KEEP_RANK[entry?.answer] ?? 0;
 const sitesOf = (all, id) => (isObject(all[id]) ? all[id] : {});
 const siteOf = (sites, origin) => (isObject(sites[origin]) ? sites[origin] : {});
 
-async function readAll() {
-  const all = (await storage.get(KEY))?.[KEY];
-  return isObject(all) ? all : {};
-}
+const readAll = store.read;
 
 // One at a time and in the order they're asked: what's cleared stays cleared of
 // whatever was noted before it was.
 const mutate = (change) =>
-  withStorageLock(KEY, async () => {
-    const all = await readAll();
+  store.edit(async (all, save) => {
     const next = await change(all);
     if (next === all) return;
-    if (Object.keys(next).length) await storage.set({ [KEY]: next });
-    else await storage.remove(KEY);
+    if (Object.keys(next).length) await save(next);
+    else await save(null);
   });
 
 /**

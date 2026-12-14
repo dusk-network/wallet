@@ -1,3 +1,4 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,20 +14,6 @@ vi.mock("./shieldedStore.js", async (importOriginal) => {
     },
   };
 });
-
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 let reset;
 let txs;

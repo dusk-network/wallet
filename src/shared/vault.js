@@ -662,6 +662,65 @@ async function tauriOpen(password) {
 // The vault's operations
 // ---------------------------------------------------------------------------
 
+// Opening can migrate v1. A commit gets the exact snapshot it opened, plus
+// a single change. Never rebuild a sealed vault from only the wallets a
+// password opened: entries held under another password must survive.
+const sealedVault = {
+  open: openVault,
+  async commit(password, session, change, hooks) {
+    const { record = null, opened = [] } = session ?? {};
+    const { add, remove, newPassword } = change;
+    if (!session) {
+      const { v1, v2 } = await readStored();
+      if (v1 || v2) throw new Error("A wallet vault already exists. Reset it first.");
+    }
+    const previous = record?.wallets ?? [];
+    const keys = newPassword || !session ? keyring(newPassword ?? password) : session.keys;
+    const like = newPassword ? freshSalt() : previous.find(w => opened.some(o => o.id === w.id)) ?? freshSalt();
+    const changed = add ? [add] : newPassword ? opened : [];
+    const phrases = new Map(changed.map(w => [w.id, w.mnemonic]));
+    const retained = remove ? previous.filter(w => w.id !== remove) : previous;
+    const wallets = await Promise.all((add ? [...retained, add] : retained).map(async w =>
+      phrases.has(w.id) ? { ...publicOf(w), ...(await seal(phrases.get(w.id), keys, like)) } : w
+    ));
+    const next = { version: VAULT_VERSION, wallets };
+    await writeV2(next, {
+      previous: record, requireEmpty: !session && IS_WEB_BUILD, gone: remove ? [remove] : [],
+      changed: changed.map(({ id, mnemonic }) => ({ id, mnemonic, keys })), ...hooks,
+    });
+    return next;
+  },
+};
+
+const strongholdVault = {
+  async open(password) {
+    const { wallets, v1Left } = await tauriOpen(password);
+    return { opened: wallets, v1Left };
+  },
+  async commit(password, session, { add, remove, newPassword }) {
+    if (newPassword) return strongholdReseal(newPassword, session.opened);
+    const before = session?.opened ?? [];
+    const after = add ? [...before, add] : before.filter(w => w.id !== remove);
+    const write = async store => {
+      if (add) await store.insert(strongholdWalletKey(add.id), bytesOf(add.mnemonic));
+      await store.insert(STRONGHOLD_STORE_KEY_WALLETS, listBytes(after));
+      if (remove) await store.remove(strongholdWalletKey(remove));
+    };
+    if (session) return strongholdChange(password, { before, after, drop: add ? [add.id] : [] }, write);
+    await strongholdSession(password, async (store, stronghold) => {
+      if ((await strongholdList(store)).length || (await store.get(STRONGHOLD_STORE_KEY_MNEMONIC))) {
+        throw new Error("A wallet vault already exists. Reset it first.");
+      }
+      await write(store);
+      await stronghold.save();
+    }, { create: true });
+    await strongholdCheck(password, after);
+    await storage.set({ [STORAGE_KEYS.VAULT]: { kind: "stronghold" } });
+  },
+};
+
+const backend = () => isTauriRuntime() ? strongholdVault : sealedVault;
+
 /**
  * Load vault metadata.
  *
@@ -672,7 +731,7 @@ export async function loadVault() {
   // In Tauri we store secrets in Stronghold but keep a tiny, non-sensitive
   // sentinel in the key-value store so the UI can detect that a vault exists
   // without needing filesystem access.
-  if (isTauriRuntime()) {
+  if (backend() === strongholdVault) {
     const items = await storage.get(STORAGE_KEYS.VAULT);
     const v = items[STORAGE_KEYS.VAULT] ?? null;
     if (v && typeof v === "object" && v.kind === "stronghold") return v;
@@ -694,7 +753,7 @@ export async function loadVault() {
  * @returns {Promise<number|null>}
  */
 export async function countVaultWallets() {
-  if (isTauriRuntime()) return null;
+  if (backend() === strongholdVault) return null;
   const { v1, v2 } = await readStored();
   const wallets = isVaultV2(v2) ? v2.wallets.filter(isWallet) : [];
   if (!isSealed(v1)) return wallets.length;
@@ -714,30 +773,7 @@ export function createVault(mnemonic, password) {
     const p = String(password ?? "");
     const wallet = { id: newWalletId(), n: 1 };
 
-    if (isTauriRuntime()) {
-      // If a snapshot already exists, the password must match, otherwise Stronghold
-      // will throw with a BadFileKey error.
-      await strongholdSession(p, async (store, stronghold) => {
-        if ((await strongholdList(store)).length || (await store.get(STRONGHOLD_STORE_KEY_MNEMONIC))) {
-          throw new Error("A wallet vault already exists. Reset it first.");
-        }
-        await store.insert(strongholdWalletKey(wallet.id), bytesOf(m));
-        await store.insert(STRONGHOLD_STORE_KEY_WALLETS, listBytes([wallet]));
-        await stronghold.save();
-      }, { create: true });
-      await strongholdCheck(p, [{ ...wallet, mnemonic: m }]);
-      // Persist a non-sensitive sentinel so the UI can detect that a vault exists
-      // without needing to touch the filesystem.
-      await storage.set({ [STORAGE_KEYS.VAULT]: { kind: "stronghold" } });
-      await resetUnlockFailures();
-      return wallet;
-    }
-
-    const { v1, v2 } = await readStored();
-    if (v1 || v2) throw new Error("A wallet vault already exists. Reset it first.");
-    const keys = keyring(p);
-    const next = { version: VAULT_VERSION, wallets: [{ ...wallet, ...(await seal(m, keys, freshSalt())) }] };
-    await writeV2(next, { previous: null, requireEmpty: IS_WEB_BUILD, changed: [{ id: wallet.id, mnemonic: m, keys }] });
+    const next = await backend().commit(p, null, { add: { ...wallet, mnemonic: m } });
     if (IS_WEB_BUILD) committedVaultRecords.set(wallet, next);
     await resetUnlockFailures();
     return wallet;
@@ -752,12 +788,7 @@ export function createVault(mnemonic, password) {
 export function unlockVault(password) {
   return vaultLock(async () => {
     const p = String(password ?? "");
-    if (isTauriRuntime()) {
-      const { wallets } = await tauriOpen(p);
-      await resetUnlockFailures();
-      return { wallets };
-    }
-    const { opened, migratedV2 } = await openVault(p);
+    const { opened, migratedV2 } = await backend().open(p);
     if (!opened.length) throw await incorrectPassword();
     await resetUnlockFailures();
     const result = { wallets: opened };
@@ -776,7 +807,7 @@ export function unlockVault(password) {
 export function checkVaultPassword(password, id) {
   return vaultLock(async () => {
     const p = String(password ?? "");
-    const opened = isTauriRuntime() ? (await tauriOpen(p)).wallets : (await openVault(p)).opened;
+    const { opened } = await backend().open(p);
     if (!opened.some((w) => w.id === String(id ?? ""))) throw await incorrectPassword();
     await resetUnlockFailures();
   });
@@ -795,13 +826,7 @@ export function checkResetPassword(password) {
     let opened;
     let migratedV2 = null;
     try {
-      if (isTauriRuntime()) {
-        opened = (await tauriOpen(p)).wallets;
-      } else {
-        const res = await openVault(p);
-        opened = res.opened;
-        migratedV2 = res.migratedV2 ?? null;
-      }
+      ({ opened, migratedV2 } = await backend().open(p));
     } catch (error) {
       if (!error?.staleVault && (error?.message === UNSUPPORTED || error?.message === NO_VAULT)) return;
       throw error;
@@ -820,21 +845,21 @@ export function checkResetPassword(password) {
 // one that doesn't open every wallet in `held` (the IDs of those unlocked
 // with one password) included, and while v1 is still to move (a write just
 // failed; the next try moves it).
-async function openForChange(password, held = [], commit = {}) {
-  const ofEvery = (opened) => held.every((id) => opened.some((w) => w.id === id));
-  if (isTauriRuntime()) {
-    const { wallets, v1Left } = await tauriOpen(password);
-    if (!ofEvery(wallets)) throw await incorrectPassword();
-    await resetUnlockFailures();
-    if (v1Left) throw new Error(NOT_SAVED);
-    return { record: null, opened: wallets };
-  }
-  const { record, opened, v1Left, keys } = await openVault(password, commit);
-  if (!opened.length || !ofEvery(opened)) throw await incorrectPassword();
+async function openForChange(password, { held = [], beforeCommit, onCommitted, onAbort, canRollback } = {}) {
+  const store = backend();
+  const hooks = { beforeCommit, onCommitted, onAbort, canRollback };
+  const session = await store.open(password, hooks);
+  const { record, opened, v1Left } = session;
+  if (!opened.length || held.some(id => !opened.some(w => w.id === id))) throw await incorrectPassword();
   await resetUnlockFailures();
-  if (record !== null && !isVaultV2(record)) throw new Error(UNSUPPORTED);
-  if (v1Left || !isVaultV2(record)) throw new Error(NOT_SAVED);
-  return { record, opened, keys };
+  if (store === sealedVault && record !== null && !isVaultV2(record)) throw new Error(UNSUPPORTED);
+  if (v1Left || (store === sealedVault && !isVaultV2(record))) throw new Error(NOT_SAVED);
+  return {
+    opened,
+    all: record ? record.wallets : opened,
+    count: record ? record.wallets.filter(isWallet).length : opened.length,
+    commit: change => store.commit(password, session, change, hooks),
+  };
 }
 
 /**
@@ -846,31 +871,13 @@ async function openForChange(password, held = [], commit = {}) {
  *   the password must open each of them
  * @returns {Promise<{ id: string, n: number }>}
  */
-export function addVaultWallet(mnemonic, password, { held = [], beforeCommit, onCommitted, onAbort, canRollback } = {}) {
+export function addVaultWallet(mnemonic, password, opts) {
   return vaultLock(async () => {
-    const m = String(mnemonic ?? "").trim();
-    const p = String(password ?? "");
-    const commit = { beforeCommit, onCommitted, onAbort, canRollback };
-    const { record, opened, keys } = await openForChange(p, held, commit);
-    if (opened.some((w) => samePhrase(w.mnemonic, m))) throw new Error(DUPLICATE_PHRASE);
-    const wallet = { id: newWalletId(), n: nextNumber([...(record?.wallets ?? []), ...opened]) };
-
-    if (isTauriRuntime()) {
-      const after = [...opened, { ...wallet, mnemonic: m }];
-      await strongholdChange(p, { before: opened, after, drop: [wallet.id] }, async (store) => {
-        await store.insert(strongholdWalletKey(wallet.id), bytesOf(m));
-        await store.insert(STRONGHOLD_STORE_KEY_WALLETS, listBytes(after));
-      });
-      return wallet;
-    }
-
-    // Sealed with the salt of a wallet here that the password opens: its key,
-    // derived as the vault opened, seals it, and opens them all next time.
-    const like = record.wallets.find((w) => opened.some((o) => o.id === w.id)) ?? freshSalt();
-    await writeV2(
-      { version: VAULT_VERSION, wallets: [...record.wallets, { ...wallet, ...(await seal(m, keys, like)) }] },
-      { previous: record, changed: [{ id: wallet.id, mnemonic: m, keys }], ...commit }
-    );
+    const phrase = String(mnemonic ?? "").trim();
+    const { opened, all, commit } = await openForChange(String(password ?? ""), opts);
+    if (opened.some(w => samePhrase(w.mnemonic, phrase))) throw new Error(DUPLICATE_PHRASE);
+    const wallet = { id: newWalletId(), n: nextNumber([...all, ...opened]) };
+    await commit({ add: { ...wallet, mnemonic: phrase } });
     return wallet;
   });
 }
@@ -882,32 +889,16 @@ export function addVaultWallet(mnemonic, password, { held = [], beforeCommit, on
  * @param {string} password
  * @param {{ beforeCommit?: () => void, onCommitted?: (next?: object) => void, onAbort?: () => void, canRollback?: () => boolean }} [commit]
  */
-export function removeVaultWallet(id, password, commit = {}) {
+export function removeVaultWallet(id, password, opts) {
   return vaultLock(async () => {
     const key = String(id ?? "");
-    const p = String(password ?? "");
-    const { record, opened } = await openForChange(p, [], commit);
-    // The password must open the wallet it removes.
-    if (!opened.some((w) => w.id === key)) {
-      if ((record?.wallets ?? []).some((w) => w.id === key)) throw await incorrectPassword();
+    const { opened, all, count, commit } = await openForChange(String(password ?? ""), opts);
+    if (!opened.some(w => w.id === key)) {
+      if (all.some(w => w.id === key)) throw await incorrectPassword();
       throw new Error("That wallet isn't here.");
     }
-
-    if (isTauriRuntime()) {
-      if (opened.length < 2) throw new Error("This is the only wallet here. Reset removes it.");
-      const rest = opened.filter((w) => w.id !== key);
-      await strongholdChange(p, { before: opened, after: rest }, async (store) => {
-        await store.insert(STRONGHOLD_STORE_KEY_WALLETS, listBytes(rest));
-        await store.remove(strongholdWalletKey(key));
-      });
-      return true;
-    }
-
-    if (record.wallets.filter(isWallet).length < 2) throw new Error("This is the only wallet here. Reset removes it.");
-    await writeV2(
-      { version: VAULT_VERSION, wallets: record.wallets.filter((w) => w.id !== key) },
-      { previous: record, gone: [key], ...commit }
-    );
+    if (count < 2) throw new Error("This is the only wallet here. Reset removes it.");
+    await commit({ remove: key });
     return true;
   });
 }
@@ -920,34 +911,12 @@ export function removeVaultWallet(id, password, commit = {}) {
  * @param {{ held?: string[], beforeCommit?: () => void, onCommitted?: (next?: object) => void, onAbort?: () => void, canRollback?: () => boolean }} [opts] - the IDs of the wallets unlocked now:
  *   the password must open each of them
  */
-export function changeVaultPassword(password, newPassword, { held = [], beforeCommit, onCommitted, onAbort, canRollback } = {}) {
+export function changeVaultPassword(password, newPassword, opts) {
   return vaultLock(async () => {
-    const p = String(password ?? "");
-    const np = String(newPassword ?? "");
-    if (!np) throw new Error("Enter a new password.");
-
-    const commit = { beforeCommit, onCommitted, onAbort, canRollback };
-    const { record, opened } = await openForChange(p, held, commit);
-    // The app: a new snapshot, sealed with the new password.
-    if (isTauriRuntime()) {
-      await strongholdReseal(np, opened);
-      return true;
-    }
-    const phrases = new Map(opened.map((w) => [w.id, w.mnemonic]));
-    // One new salt for all of them: the new password's key, derived once.
-    const keys = keyring(np);
-    const like = freshSalt();
-    const wallets = await Promise.all(
-      record.wallets.map(async (w) => (phrases.has(w.id) ? { ...publicOf(w), ...(await seal(phrases.get(w.id), keys, like)) } : w))
-    );
-    await writeV2(
-      { version: VAULT_VERSION, wallets },
-      {
-        previous: record,
-        changed: [...phrases].map(([id, mnemonic]) => ({ id, mnemonic, keys })),
-        ...commit,
-      }
-    );
+    const next = String(newPassword ?? "");
+    if (!next) throw new Error("Enter a new password.");
+    const { commit } = await openForChange(String(password ?? ""), opts);
+    await commit({ newPassword: next });
     return true;
   });
 }
@@ -963,7 +932,7 @@ export function changeVaultPassword(password, newPassword, { held = [], beforeCo
 export function vaultPhrase(password, id) {
   return vaultLock(async () => {
     const p = String(password ?? "");
-    const opened = isTauriRuntime() ? (await tauriOpen(p)).wallets : (await openVault(p)).opened;
+    const { opened } = await backend().open(p);
     const wallet = opened.find((w) => w.id === String(id ?? ""));
     if (!wallet) throw await incorrectPassword();
     await resetUnlockFailures();
@@ -979,7 +948,7 @@ export function clearVault() {
       pendingVaultClearCheck = null;
       check();
     }
-    if (isTauriRuntime()) {
+    if (backend() === strongholdVault) {
       await tauriDeleteVaultSnapshot();
     }
     await storage.remove([STORAGE_KEYS.VAULT, STORAGE_KEYS.VAULT_V2, STORAGE_KEYS.UNLOCK_GUARD]);

@@ -7,8 +7,10 @@
 
 import { isExtensionRuntime } from "../platform/runtime.js";
 import { chainIdForNode, listedNetwork, networkOf, nodeHost } from "./nodeNetwork.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { STORAGE_KEYS } from "./storage.js";
+import { keyedStore } from "./keyedStore.js";
+
+const verified = keyedStore(STORAGE_KEYS.VERIFIED_NAMES);
 
 /** How long after its check a name still goes to sites and approvals. */
 export const VERIFIED_NAME_TTL_MS = 10 * 60_000;
@@ -51,12 +53,7 @@ const age = (entry, now) => now - Number(entry?.at);
  * @returns {Promise<Record<string, Record<string, { name: string|null, at: number }>>>}
  */
 export async function readVerifiedNames() {
-  try {
-    const all = (await storage.get(STORAGE_KEYS.VERIFIED_NAMES))?.[STORAGE_KEYS.VERIFIED_NAMES];
-    return all && typeof all === "object" ? all : {};
-  } catch {
-    return {};
-  }
+  return verified.read().catch(() => ({}));
 }
 
 /**
@@ -111,17 +108,17 @@ export async function rememberVerifiedName(nodeUrl, account, name) {
   const scope = duskNamesScope(nodeUrl);
   if (!scope || !account || !isExtensionRuntime()) return;
   try {
-    await withStorageLock(STORAGE_KEYS.VERIFIED_NAMES, async () => {
+    await verified.edit(async (all, save) => {
       const now = Date.now();
       const next = {};
-      for (const [net, entries] of Object.entries(await readVerifiedNames())) {
+      for (const [net, entries] of Object.entries(all)) {
         for (const [acct, entry] of Object.entries(entries ?? {})) {
           const since = age(entry, now);
           if (since >= 0 && since < VERIFIED_NAME_TTL_MS) (next[net] ??= {})[acct] = entry;
         }
       }
       (next[scope] ??= {})[account] = { name: name ?? null, at: now };
-      await storage.set({ [STORAGE_KEYS.VERIFIED_NAMES]: next });
+      await save(next);
     });
   } catch {
     // A check that can't be kept is made again later.

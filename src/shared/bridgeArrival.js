@@ -12,7 +12,7 @@
 
 import { networkForNode } from "./nodeNetwork.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { withStorageLock } from "./storageLock.js";
+import { keyedStore } from "./keyedStore.js";
 import { getTxEpoch } from "./txStore.js";
 
 /** How long after it went through a deposit is looked for on DuskEVM. */
@@ -39,9 +39,7 @@ let version = 0;
 const validArrival = (a) => EVM_TX.test(String(a?.hash ?? "")) && Number.isFinite(a?.at);
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-async function readStored() {
-  return (await storage.get(V2))?.[V2] ?? null;
-}
+const { read: readStored, locked } = keyedStore(V2);
 
 // The wallet's arrivals kept under `epoch`, by the deposit's hash: none of another.
 async function readKept(epoch, walletId) {
@@ -168,7 +166,7 @@ async function writeWallet(epoch, walletId, items) {
 export async function keepArrivals(found, epoch, walletId) {
   const id = String(walletId ?? "");
   if (epoch === undefined || !id) return 0;
-  await withStorageLock(V2, async () => {
+  await locked(async () => {
     const newest = Object.entries({ ...Object.fromEntries(await readKept(epoch, id)), ...found })
       .sort(([, a], [, b]) => b.at - a.at)
       .slice(0, KEEP);
@@ -189,7 +187,7 @@ export async function keepArrivals(found, epoch, walletId) {
 export async function adoptLegacyArrivals(walletId) {
   const id = String(walletId ?? "");
   if (!id) return;
-  await withStorageLock(V2, async () => {
+  await locked(async () => {
     const legacy = (await storage.get(V1))?.[V1];
     if (!legacy) return;
     const epoch = await getTxEpoch();
@@ -206,7 +204,7 @@ export async function adoptLegacyArrivals(walletId) {
 export async function forgetWalletArrivals(walletId) {
   const id = String(walletId ?? "");
   if (!id) return;
-  await withStorageLock(V2, async () => {
+  await locked(async () => {
     const stored = await readStored();
     if (!stored || !isObject(stored.wallets?.[id])) return;
     await writeWallet(stored.epoch, id, {});
@@ -217,7 +215,7 @@ export async function forgetWalletArrivals(walletId) {
 
 /** Forgets every arrival kept, every wallet's: a wallet reset. In the lock a check's write takes. */
 export async function clearArrivals() {
-  await withStorageLock(V2, async () => {
+  await locked(async () => {
     version += 1;
     kept = new Map();
     await storage.remove([V1, V2]);
