@@ -6,14 +6,13 @@ import {
   safeBigInt,
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { h } from "../../lib/dom.js";
 import { subnav } from "../../components/Subnav.js";
 import { kv } from "../../components/KvRow.js";
 import { amountField } from "../../components/AmountField.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
-import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { segmented } from "../../components/Segmented.js";
@@ -33,9 +32,7 @@ export function convertFormView(ov, { state, actions } = {}) {
   const kind = draft.kind === TX_KIND.UNSHIELD ? TX_KIND.UNSHIELD : TX_KIND.SHIELD;
 
   // The fee Review starts from, so Max matches what Review asks.
-  const feeLux = gasFeeLux(
-    startingGas({ defaultGas: getDefaultGas(kind), minLimit: getMinimumGas(kind)?.limit, customGas: ov?.customGas, gas: draft.gas })
-  );
+  const feeLux = gasFeeLux(transactionGas(kind, { customGas: ov?.customGas, gas: draft.gas }));
 
   // What it can move: the public balance, or the shielded one that can be
   // spent now, less the fee.

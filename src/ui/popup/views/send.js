@@ -10,7 +10,6 @@ import {
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../../../shared/bridgeCalls.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { BLOCKED_TITLE, blockedRecipient } from "../../../shared/recipientBlocklist.js";
 import { ProfileGenerator } from "@dusk/w3sper";
 import { h, setChildren } from "../../lib/dom.js";
@@ -24,7 +23,8 @@ import { amountField } from "../../components/AmountField.js";
 import { ownProfileName, profileLabelOf, profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
 import { fieldLabel, textInput, wrappingInput } from "../../components/FormControls.js";
-import { gasFeeLux, networkGasPrice, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
+import { networkGasPrice } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { nameAddressChoice } from "../../components/NameAddressChoice.js";
 import { nameCheckNoteEl } from "../../components/NameCheckNote.js";
@@ -241,15 +241,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   let networkPrice = null;
   function feeLuxForRecipientType(type) {
     const privacy = type === "address" ? "shielded" : "public";
-    const defaultGas = getDefaultGas(TX_KIND.TRANSFER, { privacy });
-    return gasFeeLux(
-      startingGas({
-        defaultGas: networkPrice && defaultGas ? { ...defaultGas, price: networkPrice } : defaultGas,
-        minLimit: getMinimumGas(TX_KIND.TRANSFER, { privacy })?.limit,
-        customGas: ov?.customGas,
-        gas: draft?.gas,
-      })
-    );
+    return gasFeeLux(transactionGas(TX_KIND.TRANSFER, { privacy, networkPrice, customGas: ov?.customGas, gas: draft?.gas }));
   }
 
   // Balances from overview.

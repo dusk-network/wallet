@@ -1,3 +1,4 @@
+import { feeOfGas, finalGas, gasProblems, overrideGas, sameGas } from "../lib/gasModel.js";
 import { UI_DISPLAY_DECIMALS, formatDusk, formatDuskExact, formatFee, groupThousands, safeBigInt } from "../../shared/amount.js";
 import { h, setChildren } from "../lib/dom.js";
 import { GAS_PRICE_BUSY } from "../../shared/txDefaults.js";
@@ -19,21 +20,7 @@ import { fieldLabel, integerInput } from "./FormControls.js";
 // price's ceiling), it says so under the fee while the price in use is under
 // that median, and that the price can be raised for it to go out sooner.
 
-function maxFeeFromGasStrings(limitStr, priceStr) {
-  const l = String(limitStr ?? "").trim();
-  const p = String(priceStr ?? "").trim();
-  if (!l && !p) return null;
-  if (!/^\d+$/.test(l) || !/^\d+$/.test(p)) return null;
-  try {
-    return BigInt(l) * BigInt(p);
-  } catch {
-    return null;
-  }
-}
-
 let editorSeq = 0;
-
-const PRICE_ZERO_TEXT = "The gas price must be at least 1 LUX.";
 
 const showError = (input, line, text) => {
   line.textContent = text;
@@ -42,8 +29,7 @@ const showError = (input, line, text) => {
   else input.removeAttribute("aria-invalid");
 };
 
-export const sameGas = (a, b) =>
-  Boolean(a && b) && String(a.limit ?? "") === String(b.limit ?? "") && String(a.price ?? "") === String(b.price ?? "");
+export { sameGas };
 
 export class DuskGasEditor extends HTMLElement {
   #initialized = false;
@@ -143,7 +129,6 @@ export class DuskGasEditor extends HTMLElement {
     if (this.#details) this.#details.hidden = this.#customHidden;
   }
 
-  /** The lowest gas limit this transaction takes: a limit under it says so while it's typed. */
   /** The mempool's median where the network is busy (digits), else null: said while the price is under it. */
   set busyMedian(v) {
     const median = String(v ?? "").trim();
@@ -151,6 +136,7 @@ export class DuskGasEditor extends HTMLElement {
     if (this.#initialized) this.updatePreview();
   }
 
+  /** The lowest gas limit this transaction takes: a limit under it says so while it's typed. */
   set minLimit(v) {
     const s = String(v ?? "").trim();
     this.#minLimit = /^\d+$/.test(s) ? BigInt(s) : null;
@@ -184,55 +170,19 @@ export class DuskGasEditor extends HTMLElement {
    */
   setGas(gas) {
     this.#pendingGas = gas ?? null;
-
-    if (this.#limitInput) {
-      this.#limitInput.value =
-        gas?.limit !== undefined && gas?.limit !== null ? String(gas.limit) : "";
-    }
-    if (this.#priceInput) {
-      this.#priceInput.value =
-        gas?.price !== undefined && gas?.price !== null ? String(gas.price) : "";
-    }
-
+    if (this.#limitInput) this.#limitInput.value = String(gas?.limit ?? "");
+    if (this.#priceInput) this.#priceInput.value = String(gas?.price ?? "");
     this.updatePreview();
   }
 
   getGasInputs() {
-    if (!this.#limitInput) {
-      const g = this.#pendingGas;
-      return {
-        limit: g?.limit != null ? String(g.limit).trim() : "",
-        price: g?.price != null ? String(g.price).trim() : "",
-      };
-    }
-    return {
-      limit: String(this.#limitInput?.value ?? "").trim(),
-      price: String(this.#priceInput?.value ?? "").trim(),
-    };
+    const gas = this.#limitInput ? { limit: this.#limitInput.value, price: this.#priceInput.value } : this.#pendingGas;
+    return { limit: String(gas?.limit ?? "").trim(), price: String(gas?.price ?? "").trim() };
   }
 
-  // The limit typed, when it is under the transaction's minimum.
-  #underMinimum() {
-    const { limit } = this.getGasInputs();
-    if (this.#minLimit === null || !/^\d+$/.test(limit)) return false;
-    return BigInt(limit) < this.#minLimit;
-  }
-
-  #minimumText() {
-    return `The gas limit can't be under ${groupThousands(this.#minLimit.toString())} for this transaction.`;
-  }
-
-  // A price of 0 LUX: the network takes none.
-  #priceZero() {
-    const { price } = this.getGasInputs();
-    return /^\d+$/.test(price) && BigInt(price) === 0n;
-  }
-
-  /** Why the gas typed won't do, or "" when it will: a limit under the minimum, or a price of 0. */
+  /** Why the gas typed won't do, or "" when it will. */
   get error() {
-    if (this.#underMinimum()) return this.#minimumText();
-    if (this.#priceZero()) return PRICE_ZERO_TEXT;
-    return "";
+    return gasProblems(this.getGasInputs(), this.#minLimit).error;
   }
 
   render() {
@@ -325,31 +275,29 @@ export class DuskGasEditor extends HTMLElement {
   updatePreview() {
     if (!this.#feeValue || !this.#totalValue || !this.#totalRow) return;
 
-    const { limit, price } = this.getGasInputs();
-    const feeLux = maxFeeFromGasStrings(limit, price);
-
-    // A limit under the transaction's minimum, or a price of 0, says so under its field.
-    showError(this.#limitInput, this.#limitError, this.#underMinimum() ? this.#minimumText() : "");
-    showError(this.#priceInput, this.#priceError, this.#priceZero() ? PRICE_ZERO_TEXT : "");
-    const error = this.error;
+    const gas = this.getGasInputs();
+    const { limit, price } = gas;
+    const { limitError, priceError, error } = gasProblems(gas, this.#minLimit);
+    const feeLux = error ? null : feeOfGas(gas);
+    showError(this.#limitInput, this.#limitError, limitError);
+    showError(this.#priceInput, this.#priceError, priceError);
     if (error !== this.#lastError) {
       this.#lastError = error;
       this.dispatchEvent(new CustomEvent("dusk-gas-validity", { bubbles: true, detail: { error } }));
     }
-    const fee = error ? null : feeLux;
-    if (fee !== this.#lastFee) {
-      this.#lastFee = fee;
-      this.dispatchEvent(new CustomEvent("dusk-gas-fee", { bubbles: true, detail: { feeLux: fee } }));
+    if (feeLux !== this.#lastFee) {
+      this.#lastFee = feeLux;
+      this.dispatchEvent(new CustomEvent("dusk-gas-fee", { bubbles: true, detail: { feeLux } }));
     }
 
     // Back to the network's price, once the gas is your own.
-    if (this.#resetBtn) this.#resetBtn.hidden = !this.#networkGas || sameGas({ limit, price }, this.#networkGas);
+    if (this.#resetBtn) this.#resetBtn.hidden = !this.#networkGas || sameGas(gas, this.#networkGas);
 
     // A busy network, the price in use under its median: said, with what to do.
     if (this.#busyNote) this.#busyNote.hidden = !(this.#busyMedian !== null && /^\d+$/.test(String(price ?? "").trim()) && BigInt(price) < this.#busyMedian);
 
     // What it comes to, exactly, under the fields.
-    this.#maxLine.textContent = feeLux !== null && !error ? `At most ${formatDuskExact(feeLux)} DUSK` : "";
+    this.#maxLine.textContent = feeLux !== null ? `At most ${formatDuskExact(feeLux)} DUSK` : "";
     this.#maxLine.hidden = !this.#maxLine.textContent;
 
     // What comes back is what you receive, whatever the gas: never added to
@@ -362,15 +310,8 @@ export class DuskGasEditor extends HTMLElement {
     };
 
     // Gas that won't do has no fee or total to show.
-    if (error) {
-      this.#feeValue.textContent = "—";
-      this.#feeValue.title = "";
-      total("—");
-      return;
-    }
-
     if (feeLux === null) {
-      this.#feeValue.textContent = "Set by the network";
+      this.#feeValue.textContent = error ? "—" : "Set by the network";
       this.#feeValue.title = "";
       total("—");
       return;
@@ -391,29 +332,7 @@ export class DuskGasEditor extends HTMLElement {
    * Returns `undefined` for auto.
    */
   readFinalGas() {
-    const { limit, price } = this.getGasInputs();
-
-    const parseU64Opt = (label, v) => {
-      const s = String(v ?? "").trim();
-      if (!s) return undefined;
-      if (!/^\d+$/.test(s)) throw new Error(`${label} must be a whole number`);
-      return s;
-    };
-
-    const gas = {};
-    const gl = parseU64Opt("Gas limit", limit);
-    const gp = parseU64Opt("Gas price", price);
-
-    // Require both or none.
-    if ((gl === undefined) !== (gp === undefined)) {
-      throw new Error("Enter both the gas limit and the gas price, or clear both.");
-    }
-    if (gl !== undefined && this.error) throw new Error(this.error);
-
-    if (gl !== undefined) gas.limit = gl;
-    if (gp !== undefined) gas.price = gp;
-
-    return Object.keys(gas).length ? gas : undefined;
+    return finalGas(this.getGasInputs(), this.#minLimit);
   }
 
   /**
@@ -422,45 +341,7 @@ export class DuskGasEditor extends HTMLElement {
    * @param {{limit?:any, price?:any}|null|undefined} baseGas
    */
   readOverrideGas(baseGas) {
-    const baseLimit =
-      baseGas?.limit !== undefined && baseGas?.limit !== null ? String(baseGas.limit) : null;
-    const basePrice =
-      baseGas?.price !== undefined && baseGas?.price !== null ? String(baseGas.price) : null;
-
-    const { limit, price } = this.getGasInputs();
-
-    // Require both or none.
-    if ((limit === "") !== (price === "")) {
-      throw new Error("Enter both the gas limit and the gas price, or clear both.");
-    }
-    // Never under the transaction's minimum, nor at a price of 0: the approval stays open to fix it.
-    if (limit !== "" && this.error) throw new Error(this.error);
-
-    const gas = {};
-    let changed = false;
-
-    const applyField = (key, baseVal, currentVal) => {
-      if (currentVal === "") {
-        if (baseVal !== null) {
-          gas[key] = null; // explicit clear
-          changed = true;
-        }
-        return;
-      }
-      if (!/^\d+$/.test(currentVal)) {
-        throw new Error(`Gas ${key} must be a whole number`);
-      }
-      if (baseVal === null || currentVal !== baseVal) {
-        gas[key] = currentVal;
-        changed = true;
-      }
-    };
-
-    applyField("limit", baseLimit, limit);
-    applyField("price", basePrice, price);
-
-    if (!changed) return null;
-    return { gas };
+    return overrideGas(this.getGasInputs(), this.#minLimit, baseGas);
   }
 }
 

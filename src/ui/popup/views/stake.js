@@ -12,7 +12,6 @@ import {
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { readInto, resultOf } from "../../lib/resource.js";
@@ -25,7 +24,7 @@ import { amountField } from "../../components/AmountField.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
-import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
@@ -109,12 +108,7 @@ function positionKey(pos) {
 
 // The fee Review starts from (startingGas): the draft's gas or custom gas
 // from Settings (`feeGas`) included, so Max and the balance checks match it.
-function reviewFeeLux(kind, payment = FUNDING_PUBLIC, { customGas = null, gas = null } = {}) {
-  const privacy = payment === FUNDING_SHIELDED ? "shielded" : "public";
-  return gasFeeLux(
-    startingGas({ defaultGas: getDefaultGas(kind, { privacy }), minLimit: getMinimumGas(kind, { privacy })?.limit, customGas, gas })
-  );
-}
+const reviewFeeLux = (kind, feeGas) => gasFeeLux(transactionGas(kind, { ...feeGas, privacy: "public" }));
 
 // "1,000 DUSK", hidden with Hide balances.
 function amountParts(hidden, lux) {
@@ -325,7 +319,7 @@ function fundingOptionsForPosition(pos) {
 function actionState(pos, actionKind, amountLux, minLux, { hidden = false, feeGas } = {}) {
   const kind = actionToKind(actionKind);
   const { publicLux } = fundingOptionsForPosition(pos);
-  const feeLux = reviewFeeLux(kind, FUNDING_PUBLIC, feeGas);
+  const feeLux = reviewFeeLux(kind, feeGas);
   const needsAmount = actionKind === ACTION_TOPUP;
   const spendLux = needsAmount ? safeBigInt(amountLux ?? 0, 0n) : 0n;
   const requiredLux = spendLux + feeLux;
@@ -1049,9 +1043,9 @@ function nativeStakeView(ov, ctx, { state, actions }) {
   const { st, minLux, pos, feeGas } = ctx;
   const back = () => setScreen(st, SCREEN_OVERVIEW, actions);
   const kind = TX_KIND.STAKE;
-  const feeLux = reviewFeeLux(kind, FUNDING_PUBLIC, feeGas);
+  const feeLux = reviewFeeLux(kind, feeGas);
   // Max keeps the fee to unstake later too, at the gas Settings may set.
-  const unstakeFeeLux = reviewFeeLux(TX_KIND.UNSTAKE, FUNDING_PUBLIC, { customGas: feeGas?.customGas ?? null });
+  const unstakeFeeLux = reviewFeeLux(TX_KIND.UNSTAKE, { customGas: feeGas?.customGas ?? null });
   const { publicLux } = fundingOptionsForPosition(pos);
   const maxTopupLux = maxAmountLux(publicLux, feeLux + unstakeFeeLux);
   const isNew = !pos.hasStake;

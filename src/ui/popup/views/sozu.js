@@ -21,7 +21,7 @@ import {
 } from "../../../shared/sozuAdapter.js";
 import { sozuConfigOf } from "../../../shared/sozuConfig.js";
 import { TX_KIND } from "../../../shared/constants.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
+import { getDefaultGas } from "../../../shared/txDefaults.js";
 import { contractLabel } from "../../../shared/knownCalls.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
@@ -36,7 +36,7 @@ import { amountField } from "../../components/AmountField.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { contractValueEl, copyContractButton } from "../../components/ContractValue.js";
 import { formError } from "../../components/FormControls.js";
-import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { SOZU_FACT_SOON_MS, activityKey, activityRows, keptRatesOf, nativeRewardsOf, sozuFactsOf, sozuGrowthOf, wholeActivity } from "../activity.js";
@@ -325,13 +325,7 @@ function draftAmountLux(draft) {
  * @param {string} fnName - "sozu_stake" or "sozu_unstake"
  */
 export function sozuStartingGas(fnName, customGas = null, gas = null) {
-  const opts = { privacy: "public", fnName };
-  return startingGas({
-    defaultGas: getDefaultGas(TX_KIND.CONTRACT_CALL, opts),
-    minLimit: getMinimumGas(TX_KIND.CONTRACT_CALL, opts)?.limit,
-    customGas,
-    gas,
-  });
+  return transactionGas(TX_KIND.CONTRACT_CALL, { privacy: "public", fnName, customGas, gas });
 }
 
 function sozuFeeLux(fnName, customGas = null, gas = null) {

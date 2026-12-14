@@ -4,36 +4,10 @@ import { h } from "../lib/dom.js";
 import { resultOf } from "../lib/resource.js";
 import { shortfallText } from "../lib/shortfall.js";
 import { formError } from "./FormControls.js";
-import { sameGas } from "./GasEditor.js";
+import "./GasEditor.js";
+import { feeOfGas, sameGas, startingGas, whole } from "../lib/gasModel.js";
 
-const whole = (v) => /^\d+$/.test(String(v ?? "").trim());
-
-/**
- * The gas a Review starts from: the draft's own, else custom gas from
- * Settings, else the transaction's default. Custom gas brings its price, and
- * its limit only where the transaction has a minimum the limit clears: a
- * transaction without one, such as a contract call, keeps its own limit,
- * which may need more. Amount forms reserve this gas's fee, so Max and the
- * balance check match what Review asks.
- *
- * @param {{
- *   defaultGas?: { limit?: string|number|bigint, price?: string|number|bigint } | null,
- *   minLimit?: string | null,
- *   customGas?: { limit: string, price: string } | null,
- *   gas?: { limit: string, price: string } | null,
- * }} opts
- * @returns {{ limit: string, price: string } | null}
- */
-export function startingGas({ defaultGas, minLimit, customGas, gas } = {}) {
-  if (whole(gas?.limit) && whole(gas?.price)) return { limit: String(gas.limit), price: String(gas.price) };
-  if (!whole(defaultGas?.limit)) return null;
-  const own = String(defaultGas.limit);
-  if (whole(customGas?.limit) && whole(customGas?.price)) {
-    const clears = whole(minLimit) && BigInt(customGas.limit) >= BigInt(minLimit);
-    return { limit: clears ? String(customGas.limit) : own, price: String(customGas.price) };
-  }
-  return whole(defaultGas?.price) ? { limit: own, price: String(defaultGas.price) } : null;
-}
+export { gasFeeLux, startingGas } from "../lib/gasModel.js";
 
 /**
  * The gas price the network asks now, by both wallets' one rule (app-core's
@@ -60,11 +34,6 @@ export async function networkGasRule(actions) {
  */
 export async function networkGasPrice(actions) {
   return (await networkGasRule(actions))?.price ?? null;
-}
-
-/** A gas's fee at most: limit times price, in Lux; 0 without gas. */
-export function gasFeeLux(gas) {
-  return gas ? BigInt(gas.limit) * BigInt(gas.price) : 0n;
 }
 
 /**
@@ -120,11 +89,6 @@ export function useNetworkGas({ actions, gasEditor, defaultLimit, fallbackPrice,
     gasEditor.busyMedian = rule.busy ? rule.median : null;
   })().catch(() => {});
 }
-
-const feeOfGas = (gas) => {
-  const { limit, price } = gas ?? {};
-  return whole(limit) && whole(price) ? BigInt(limit) * BigInt(price) : null;
-};
 
 /**
  * Whether the balance covers what's being sent and its fee, before Confirm or
