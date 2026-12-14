@@ -9,21 +9,21 @@ body.page--notification .panel-header {
 }
 
 /* The network the request is on, beside the wallet's name */
-.ap-network {
+.ap-network,
+.ap-tag {
   display: inline-flex;
   align-items: center;
-  height: 28px;
-  padding: 0 12px;
   border-radius: var(--radius-pill);
   background: var(--surface-2);
-  color: var(--text-muted);
   font-size: 12.5px;
   font-weight: 500;
-  white-space: nowrap;
 }
 
-.ap-network[hidden] {
-  display: none;
+.ap-network {
+  height: 28px;
+  padding: 0 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 body.page--notification .panel-content {
@@ -77,11 +77,15 @@ body.page--notification .panel-content #app {
 }
 
 /* What it asks for: centred, the amount large */
-.ap-head {
+.ap-head,
+.ap-message--bytes {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 4px;
+}
+
+.ap-head {
+  align-items: center;
   padding: 2px 0 0;
   text-align: center;
 }
@@ -145,15 +149,9 @@ p.ap-sub {
 /* "Known DuskEVM bridge call" */
 .ap-tag {
   margin-top: 6px;
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   min-height: 26px;
   padding: 3px 11px 3px 9px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  font-size: 12.5px;
-  font-weight: 500;
 }
 
 .ap-tag .btn-ico svg {
@@ -272,7 +270,12 @@ code.ap-address {
 }
 
 /* Profiles to connect */
-.ap-profiles {
+.ap-profiles,
+.ap-facts-host,
+.ap-message-wrap,
+.ap-details__body,
+.ap-site-details,
+.ap-unlock {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -285,18 +288,7 @@ ul.ap-facts {
   list-style: none;
 }
 
-.ap-facts-host {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 /* A message to sign */
-.ap-message-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 
 .ap-message {
   direction: ltr;
@@ -310,12 +302,6 @@ ul.ap-facts {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.ap-message--bytes {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .ap-message__title {
@@ -345,9 +331,6 @@ p.ap-note .btn-ico svg {
 
 /* Details: chain, node, the raw bytes */
 .ap-details__body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding: 0 8px 8px;
 }
 
@@ -393,17 +376,8 @@ textarea.ap-code {
   resize: vertical;
 }
 
-.ap-site-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 /* Unlock, under what the site asks */
 .ap-unlock {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   margin-top: 4px;
 }
 
@@ -416,10 +390,6 @@ textarea.ap-code {
   padding: 12px 16px 16px;
   border-top: 1px solid var(--line);
   background: var(--background);
-}
-
-.ap-actions[hidden] {
-  display: none;
 }
 
 .ap-actions:has(> button:only-child),
@@ -437,35 +407,6 @@ textarea.ap-code {
   align-items: center;
   justify-content: center;
   text-decoration: none;
-}
-
-.ap-actions > a.btn-primary,
-.ap-actions > a.btn-outline {
-  border-radius: var(--radius-pill);
-  font-weight: 500;
-  line-height: 1.2;
-  cursor: pointer;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    transform 90ms ease,
-    background 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease,
-    color 160ms ease;
-}
-
-.ap-actions > a.btn-primary:active,
-.ap-actions > a.btn-outline:active {
-  transform: translateY(1px);
-}
-
-.ap-actions > a.btn-primary:focus-visible,
-.ap-actions > a.btn-outline:focus-visible {
-  outline: none;
-  box-shadow:
-    0 0 0 2px var(--background),
-    0 0 0 4px color-mix(in oklab, var(--ring) 75%, transparent);
 }
 
 .connect-status {
@@ -511,8 +452,4 @@ textarea.ap-code {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.ap-send-password[hidden] {
-  display: none;
 }
