@@ -1384,6 +1384,54 @@ describe("liquid staking", () => {
     confirm().click();
     await settle();
     expect(sent()).toHaveLength(1);
+    // The pre-send terms check must always request a fresh node read (never SHARE_MS cache).
+    const statusCalls = app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_GET_SOZU_STATUS");
+    expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    expect(statusCalls.every((m) => m.fresh === true)).toBe(true);
+  });
+
+  it("keeps a background-redrawn stale 0.25% Sozu Review locked when terms change during a pending check", async () => {
+    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    let resolveTerms;
+    const app = popup(state, ov(), { sozuStatus: () => new Promise((resolve) => (resolveTerms = resolve)) });
+    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    typeInto(field("Stake amount"), "100");
+    button("Review stake").click();
+    await settle();
+
+    // Click Confirm -> readStakeTerms is pending.
+    confirm().click();
+    await settle();
+
+    // Background redraw remounts Review while readStakeTerms is still pending (still showing 0.25%).
+    app.draw();
+    await settle();
+    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
+    expect(confirm().disabled).toBe(true);
+
+    // Terms change to 5% while the replacement redraw is delayed.
+    let finishRedraw;
+    const draw = app.actions.render.getMockImplementation();
+    app.actions.render.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRedraw = () => resolve(draw());
+    }));
+    resolveTerms({ ...sozu().status, pool: sozu().pool, position: sozu().position, fees: { ...sozu().status.fees, deposit: { numerator: "5", denominator: "100" } } });
+    await settle();
+
+    // Even past the click guard and across a gas refresh, the background-redrawn 0.25% Review stays locked.
+    pastClickGuard();
+    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
+    expect(confirm().disabled).toBe(true);
+    body.querySelector("dusk-gas-editor")?.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(confirm().disabled).toBe(true);
+    confirm().click();
+    await settle();
+    expect(sent()).toEqual([]);
+
+    finishRedraw();
+    await settle();
+    expect(rowValue("Deposit fee")).toMatch(/5%/);
+    expect(confirm().disabled).toBe(false);
   });
 
   it("doesn't send a stake when Sozu's terms can't be read again, or deposits were paused since its Review", async () => {

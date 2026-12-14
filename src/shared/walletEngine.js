@@ -98,17 +98,21 @@ const PENDING_MS = 15_000;
 const sharedReads = new Map();
 const forgetSharedReads = () => sharedReads.clear();
 
-function sharedRead(what, read) {
+function sharedRead(what, read, { fresh = false, cache } = {}) {
   const key = [unlockGeneration, engineConfig.nodeUrl, nodeChainId() ?? "", what].join("|");
   const kept = sharedReads.get(key);
   const now = Date.now();
-  if (kept && (kept.at === null ? now - kept.started < PENDING_MS : now - kept.at < SHARE_MS)) return kept.promise;
+  if (!fresh && kept && (kept.at === null ? now - kept.started < PENDING_MS : now - kept.at < SHARE_MS)) return kept.promise;
   const entry = { at: null, started: now, promise: null };
   entry.promise = Promise.resolve()
     .then(read)
     .then(
       (value) => {
-        entry.at = Date.now();
+        if (cache && !cache(value)) {
+          if (sharedReads.get(key) === entry) sharedReads.delete(key);
+        } else {
+          entry.at = Date.now();
+        }
         return value;
       },
       (error) => {
@@ -2497,7 +2501,12 @@ export async function getSozuStatus(params = {}) {
   const network = await ensureNetwork();
   const idx = resolveProfileIndex(params?.profileIndex);
   const profile = await ensureProfileIndex(idx);
-  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(network, idx, profile));
+  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(network, idx, profile), {
+    fresh: Boolean(params?.fresh),
+    // Never cache failed Sozu reads for SHARE_MS so retries immediately after
+    // node recovery query live chain state.
+    cache: (value) => !value?.configured || !value?.reason,
+  });
 }
 
 // What getSozuStatus reads for one profile: the pool, its position and fees,

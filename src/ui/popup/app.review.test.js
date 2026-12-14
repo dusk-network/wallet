@@ -1,6 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
+
+// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
+beforeAll(async () => {
+  installPopupDom();
+  await import("./app.js");
+}, 20_000);
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 // Deposits' arrivals, read as the popup draws: held for wallet B, to stop a

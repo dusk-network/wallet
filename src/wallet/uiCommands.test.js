@@ -87,6 +87,7 @@ describe("shared UI command dispatcher", () => {
     }],
     ["DUSK_UI_GET_STAKE_OWNER_STATUS", {}, "dusk_getStakeOwnerStatus", { profileIndex: 1 }, "owner", "owner"],
     ["DUSK_UI_GET_SOZU_STATUS", {}, "dusk_getSozuStatus", { profileIndex: 1 }, "sozu", "sozu"],
+    ["DUSK_UI_GET_SOZU_STATUS", { fresh: true }, "dusk_getSozuStatus", { profileIndex: 1, fresh: true }, "sozu", "sozu"],
     ["DUSK_UI_DRC20_GET_METADATA", { contractId: "c", driver: "d" }, "dusk_getDrc20Metadata", { contractId: "c", driver: "d" }, { symbol: "T" }, { symbol: "T" }],
     ["DUSK_UI_DRC20_GET_BALANCE", { contractId: "c", driver: "d", profileIndex: "invalid" }, "dusk_getDrc20Balance", { contractId: "c", profileIndex: 1, driver: "d" }, 9n, "9"],
     ["DUSK_UI_DRC20_ENCODE_INPUT", { contractId: "c", fnName: "transfer", args: [1], driver: "d" }, "dusk_encodeDrc20Input", { contractId: "c", fnName: "transfer", args: [1], driver: "d" }, "encoded", "encoded"],

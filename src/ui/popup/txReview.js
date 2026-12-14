@@ -6,6 +6,14 @@ import { payGuard, reviewGas } from "../components/NetworkGas.js";
 import { subnav } from "../components/Subnav.js";
 import { sendFromReview } from "./views/sent.js";
 
+// Drafts currently going through beforeSend() or sendFromReview(). Keyed on
+// the draft object (not a single rendered closure) so a background redraw while
+// checking terms or asking the send password keeps Confirm disabled on the
+// redrawn Review too, and activeDraw re-evaluates whichever Review is mounted
+// if submission aborts back to Review (e.g. send-password prompt cancelled).
+const submittingDrafts = new WeakSet();
+const activeDraw = new WeakMap();
+
 /**
  * What every Review shares, Send's, Staking's, Sozu's, Shield's and a token's:
  * its Back, its fee (the network's gas price by default, Custom fee for gas of
@@ -36,19 +44,21 @@ import { sendFromReview } from "./views/sent.js";
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
   const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
-  let submitting = false;
-  const canSend = () => !submitting && ready();
+  let superseded = false;
+  const canSend = () => !superseded && !submittingDrafts.has(draft) && ready();
   // What pays covers it, with the fee as Custom fee changes it.
   const pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
+  activeDraw.set(draft, pay.draw);
 
   confirmBtn.addEventListener("click", guarded(async () => {
     if (!canSend() || !pay.covered()) return;
     if (onPress && !onPress()) return;
     const set = readGas();
     if (set === false) return;
-    submitting = true;
+    submittingDrafts.add(draft);
     confirmBtn.disabled = true;
-    let keepLocked = false;
+    let abortedBeforeSend = false;
+    let sentOk = false;
     try {
       // On this Review's own draft, so Back and forward keeps it.
       draft.gas = set;
@@ -56,7 +66,7 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
       if (beforeSend && !(await beforeSend())) {
         // Callers returning false are replacing or leaving this Review: keep the
         // old Confirm locked until its replacement is drawn.
-        keepLocked = true;
+        abortedBeforeSend = true;
         return;
       }
       const { message, summary, ...rest } = send(set || undefined, capGas);
@@ -67,11 +77,16 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
         summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
         ...rest,
       });
-      keepLocked = Boolean(sent);
+      sentOk = Boolean(sent);
     } finally {
-      if (!keepLocked) {
-        submitting = false;
-        pay.draw();
+      if (abortedBeforeSend || sentOk) superseded = true;
+      submittingDrafts.delete(draft);
+      if (!abortedBeforeSend && !sentOk) {
+        activeDraw.get(draft)?.();
+      } else if (abortedBeforeSend && activeDraw.get(draft) !== pay.draw) {
+        // A replacement Review mounted synchronously inside beforeSend(): let it
+        // re-evaluate now that the draft is no longer submitting.
+        activeDraw.get(draft)?.();
       }
     }
   }));

@@ -196,6 +196,89 @@ describe("a Review's Confirm", () => {
     expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", false]);
   });
 
+  it("keeps Confirm locked across a Review redraw while awaiting send-password check so only one send fires", async () => {
+    let finishCheck;
+    const draft = {};
+    const t = await review({ draft });
+    t.state.overview = { sendPasswordLimit: "10000000000" };
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") return new Promise((resolve) => (finishCheck = resolve));
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "11".repeat(32) } };
+      return {};
+    });
+
+    await t.click();
+    expect([t.sent(), t.confirm.disabled]).toEqual([[], true]);
+
+    // Simulate a background redraw (e.g. an earlier payment completing) remounting Review for the same draft.
+    const redrawn = txReview({
+      state: t.state,
+      actions: t.actions,
+      ov: { accounts: [ACCOUNT] },
+      draft,
+      formRoute: "form",
+      confirmText: "Send 10 DUSK",
+      gas: { kind: TX_KIND.TRANSFER, gasOpts: { privacy: "public" }, amountLux: dusk(10).toString() },
+      pays: { availableLux: dusk(100), sendsLux: dusk(10) },
+      send: (gas, capGas) => ({ message: { params: { gas } }, summary: { title: "Sent", capGas }, backRoute: "review" }),
+    });
+    body.replaceChildren(redrawn.nav, redrawn.gasEditor, redrawn.end());
+    await settle();
+    pastClickGuard();
+    const redrawnConfirm = body.querySelector(".review-actions .btn-primary");
+    expect(redrawnConfirm.disabled).toBe(true);
+    redrawn.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(redrawnConfirm.disabled).toBe(true);
+    redrawnConfirm.dispatchEvent(fakeEvent("click"));
+    press(redrawn.gasEditor.querySelector('input[placeholder="Gas price"]'), "Enter");
+    await settle();
+    expect(t.sent()).toEqual([]);
+
+    // Once the password check says no prompt is needed, only the original single send goes out.
+    finishCheck({ ok: true, result: null });
+    await settle();
+    expect(t.sent()).toHaveLength(1);
+  });
+
+  it("re-enables a redrawn Review's Confirm if the send-password prompt is cancelled after a background redraw", async () => {
+    const draft = {};
+    const t = await review({ draft });
+    t.state.overview = { sendPasswordLimit: "0" };
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") return { ok: true, result: { limit: "0", always: true } };
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "22".repeat(32) } };
+      return {};
+    });
+
+    await t.click();
+    const dialog = body.querySelector(".send-password");
+    expect(dialog).not.toBeNull();
+
+    // A background redraw replaces the Review underneath the still-open password dialog.
+    const redrawn = txReview({
+      state: t.state,
+      actions: t.actions,
+      ov: { accounts: [ACCOUNT] },
+      draft,
+      formRoute: "form",
+      confirmText: "Send 10 DUSK",
+      gas: { kind: TX_KIND.TRANSFER, gasOpts: { privacy: "public" }, amountLux: dusk(10).toString() },
+      pays: { availableLux: dusk(100), sendsLux: dusk(10) },
+      send: (gas, capGas) => ({ message: { params: { gas } }, summary: { title: "Sent", capGas }, backRoute: "review" }),
+    });
+    body.replaceChildren(redrawn.nav, redrawn.gasEditor, redrawn.end(), dialog);
+    await settle();
+    const redrawnConfirm = body.querySelector(".review-actions .btn-primary");
+    expect(redrawnConfirm.disabled).toBe(true);
+
+    // Cancelling the dialog unlocks the currently mounted redrawn Confirm.
+    dialog.querySelector("[data-back]").click();
+    await settle();
+    expect([t.sent(), redrawnConfirm.disabled]).toEqual([[], false]);
+  });
+
   it("counts the fee of gas left empty by the call's own gas where it has one, and sends none", async () => {
     const capped = async (over) => {
       const t = await review(over);

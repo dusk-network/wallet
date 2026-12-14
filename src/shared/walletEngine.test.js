@@ -1706,6 +1706,48 @@ describe("walletEngine", () => {
     expect(envelopeCalls(queries()[1][1].body).map((c) => `${c.contract.slice(0, 8)}.${c.fnName}`)).toEqual(
       calls.map((c) => `${c.contract.slice(0, 8)}.${c.fnName}`)
     );
+
+    // A fresh read bypasses the 5 s cache immediately and updates it with live terms.
+    let depositFee = [5, 100];
+    let failNext = false;
+    node.mockImplementation(async (input, init) => {
+      if (failNext && String(input).includes("/on/contracts:")) return new Response("unavailable", { status: 503 });
+      if (String(input).endsWith(`/on/contracts:${MULTICALL}/aggregate`)) {
+        return new Response(
+          aggregateReply(
+            envelopeCalls(init.body).map((call) =>
+              call.fnName === "stake_fee_rate" && call.args === "\u0000"
+                ? u64(...depositFee)
+                : answer(call)
+            )
+          )
+        );
+      }
+      return new Response(new ArrayBuffer(8));
+    });
+    const freshStatus = await engine.getSozuStatus({ fresh: true });
+    expect(queries()).toHaveLength(3);
+    expect(freshStatus.fees.deposit).toEqual({ numerator: "5", denominator: "100" });
+    // Subsequent cached read sees the refreshed terms without another query.
+    const cachedAfterFresh = await engine.getSozuStatus();
+    expect(queries()).toHaveLength(3);
+    expect(cachedAfterFresh.fees.deposit).toEqual({ numerator: "5", denominator: "100" });
+
+    // A failed Sozu read is never cached for SHARE_MS: retrying right after recovery hits the node.
+    failNext = true;
+    const failed = await engine.getSozuStatus({ fresh: true });
+    const afterFailed = queries().length;
+    expect(afterFailed).toBeGreaterThan(3);
+    expect(failed.reason).toBeTruthy();
+    expect(failed.pool).toBeNull();
+
+    failNext = false;
+    depositFee = [1, 400];
+    const recovered = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterFailed + 1);
+    expect(recovered.reason).toBe("");
+    expect(recovered.fees.deposit).toEqual({ numerator: "1", denominator: "400" });
+
     delete globalThis.__W3SPER_DRIVER_GETS__;
   });
 

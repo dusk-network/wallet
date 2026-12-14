@@ -1,10 +1,16 @@
 import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
 import { networks } from "@dusk-network/networks";
 import { evmAddressOf } from "@dusk-network/networks/duskevm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";
 import { installPopupDom, settle, visibleText } from "../testing/fakeDom.js";
+
+// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
+beforeAll(async () => {
+  installPopupDom();
+  await import("./app.js");
+}, 20_000);
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({

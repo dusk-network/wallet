@@ -2366,6 +2366,15 @@ button.balance-refresh:hover {
   }
 }
 
+/* In the compact 380x600 extension popup, show toasts just below the header so
+   they don't cover the bottom primary action button (e.g. Send after cancelling
+   the send-password prompt). */
+body.page--popup:not([data-phone="true"]) .toast-region {
+  top: 62px;
+  bottom: auto;
+  align-items: start;
+}
+
 .toast {
   grid-area: 1 / 1;
   pointer-events: auto;
