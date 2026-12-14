@@ -10,11 +10,9 @@ import { chainIdFromNodeUrl } from "../shared/chain.js";
 import { createDappRpc } from "../shared/dappRpc.js";
 import { getAccountNames } from "../shared/accountNames.js";
 import { networkNameFromNodeUrl } from "../shared/network.js";
-import { askNodeChainId, chainRefusal } from "../shared/nodeNetwork.js";
+import { answerApproval, approvalQueue, approvalRecord, recordAnswer } from "../wallet/approvals.js";
 import { getPermissionForOrigin, permissionProfileState } from "../shared/permissions.js";
 import { getSettings } from "../shared/settings.js";
-import { sendPasswordTerms } from "../shared/sendPassword.js";
-import { noteSiteRequest } from "../shared/siteRecords.js";
 import { STORAGE_KEYS } from "../shared/storage.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { getPublicBalance, getShieldedBalance, setPrePropagateFence } from "../shared/walletEngine.js";
@@ -31,7 +29,6 @@ import { WEB_TABS_CHANNEL, currentWebVaultRevision, hasRawVault, readWebResetEpo
 const WORKING_TEXT = "Working…";
 const SENDING_TEXT = "Sending transaction…";
 const SENDING_SUB = "Keep this window open until it finishes.";
-const SIGNING_KINDS = /*#__PURE__*/ new Set(["send_tx", "sign_message", "sign_typed_data", "sign_auth"]);
 
 function walletAppUrl() {
   try {
@@ -105,18 +102,6 @@ function fingerprint(origin, walletId, { unlocked = true } = {}) {
     unlocked ? session?.ownerTabId ?? null : null,
     unlocked ? session?.sessionId ?? null : null,
   ]);
-}
-
-async function readPayBalance(params, accountIndex, status) {
-  const shielded = String(params?.privacy ?? "").toLowerCase() === "shielded";
-  if (shielded && accountIndex !== Number(status.selectedAccountIndex ?? 0)) return null;
-  const read = Promise.resolve()
-    .then(() => backend.ensureEngineConfigured())
-    .then(() => (shielded ? getShieldedBalance().then((b) => b?.spendable ?? b?.value) : getPublicBalance({ profileIndex: accountIndex }).then((b) => b?.value)))
-    .catch(() => null);
-  const late = new Promise((resolve) => setTimeout(resolve, 2_000, null));
-  const lux = await Promise.race([read, late]);
-  return /^\d+$/.test(String(lux ?? "")) ? String(lux) : null;
 }
 
 // ---- The window's own screens -------------------------------------------------
@@ -206,19 +191,14 @@ const PASSED_THROUGH = /*#__PURE__*/ new Set([
 ]);
 
 function createApprovals() {
-  let current = null;
+  const queue = approvalQueue();
   let context = null;
   let aborted = false;
   let seq = 0;
 
-  const end = (entry) => {
-    if (current === entry) current = null;
-  };
-
   function cancel(code, message) {
-    const entry = current;
-    if (!entry) return;
-    current = null;
+    const entry = queue.current();
+    if (!queue.take(entry)) return;
     entry.reject(rpcError(code, message));
   }
 
@@ -227,38 +207,26 @@ function createApprovals() {
     cancel(DISCONNECTED, "The requesting app's session ended");
   }
 
-  function note(entry, answer) {
-    const walletId = String(entry.shown?.walletId ?? "");
-    if (walletId) {
-      noteSiteRequest(walletId, entry.origin, {
-        kind: entry.kind,
-        params: entry.params,
-        answer,
-        asked: entry.asked,
-        id: entry.rid,
-        connectRequestId: entry.context?.requestId,
-      }).catch(() => {});
-    }
-  }
+  const note = (entry, answer) => recordAnswer(entry, answer, String(entry.shown?.walletId ?? ""), entry.context?.requestId);
 
   async function pendingRecord(entry) {
-    if (aborted || current !== entry) return null;
+    if (aborted || queue.current() !== entry) return null;
     const status = backend.status();
     const openId = status.isUnlocked ? String(status.accounts?.[0] ?? "") : "";
     // The request's wallet, or none: its window never shows another (background's bindPendingWallet).
     if (openId) {
       if (!entry.shown.walletId) entry.shown.walletId = openId;
       else if (entry.shown.walletId !== openId) {
-        end(entry);
+        queue.take(entry);
         entry.reject(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet changed while awaiting approval"));
         return null;
       }
     }
     const settings = await getSettings();
     const siteWallet = await backend.siteWalletId(status);
-    if (aborted || current !== entry) return null;
+    if (aborted || queue.current() !== entry) return null;
     const perm = siteWallet ? await getPermissionForOrigin(entry.origin, siteWallet) : null;
-    if (aborted || current !== entry) return null;
+    if (aborted || queue.current() !== entry) return null;
     // Capture the change-detection snapshot ONCE while locked and ONCE after unlock so
     // an external revocation or network switch between renders is never silently absorbed.
     if (!openId) {
@@ -268,57 +236,35 @@ function createApprovals() {
       }
     } else if (!entry.snapshot) {
       if (entry.preUnlockSnapshot && fingerprint(entry.origin, entry.preUnlockWalletId, { unlocked: false }) !== entry.preUnlockSnapshot) {
-        end(entry);
+        queue.take(entry);
         entry.reject(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet changed while awaiting approval"));
         return null;
       }
       entry.snapshot = fingerprint(entry.origin, openId, { unlocked: true });
     }
-    const accountIndex = perm?.accountIndex ?? status.selectedAccountIndex ?? 0;
-    const [refusal, payBalance] = await Promise.all([
-      SIGNING_KINDS.has(entry.kind) && status.isUnlocked
-        ? askNodeChainId(settings.nodeUrl, { timeoutMs: 2_000 })
-            .then((observed) => chainRefusal(settings.nodeUrl, settings.chainId, observed, { required: entry.kind === "send_tx", ahead: true }))
-            .catch(() => "")
-        : Promise.resolve(""),
-      entry.kind === "send_tx" && status.isUnlocked ? readPayBalance(entry.params, Number(accountIndex) || 0, status) : Promise.resolve(null),
-    ]);
-    if (aborted || current !== entry) return null;
+    const record = await approvalRecord(entry, settings, status, perm, {
+      optional: true, current: () => !aborted && queue.current() === entry,
+      async readBalance(shielded, profileIndex) {
+        await backend.ensureEngineConfigured();
+        return shielded ? getShieldedBalance() : getPublicBalance({ profileIndex });
+      },
+    });
+    if (!record || aborted || queue.current() !== entry) return null;
     return {
-      rid: entry.rid,
-      kind: entry.kind,
-      origin: entry.origin,
-      params: entry.params,
-      payBalance,
-      nodeUrl: String(settings?.nodeUrl ?? ""),
-      proverUrl: String(settings?.proverUrl ?? ""),
-      archiverUrl: String(settings?.archiverUrl ?? ""),
-      chainId: settings?.chainId ?? null,
-      chainRefusal: refusal,
-      networkName: networkNameFromNodeUrl(String(settings?.nodeUrl ?? "")),
-      sendPassword:
-        entry.kind === "send_tx" ? await sendPasswordTerms(entry.params, String(entry.params?.nodeUrl ?? settings?.nodeUrl ?? "")).catch(() => null) : null,
-      hasVault: backend.hasRawVault(),
-      isUnlocked: status.isUnlocked,
-      accounts: status.accounts,
-      addresses: status.addresses,
-      accountCount: settings?.accountCount ?? 1,
-      selectedAccountIndex: status.selectedAccountIndex ?? settings?.selectedAccountIndex ?? 0,
+      ...record, hasVault: backend.hasRawVault(),
       accountNames: openId ? await getAccountNames(openId).catch(() => ({})) : {},
       duskNames: {},
       contacts: null,
-      permissionAccountIndex: perm && perm.accountIndex !== undefined && perm.accountIndex !== null ? Number(perm.accountIndex) || 0 : null,
       walletName: "",
     };
   }
 
   async function decide(entry, message) {
-    if (aborted || current !== entry || message?.rid !== entry.rid) return { ok: false, error: "Unknown request" };
+    if (aborted || queue.current() !== entry || message?.rid !== entry.rid) return { ok: false, error: "Unknown request" };
     if (message.decision !== "approve") {
-      end(entry);
+      queue.take(entry);
       note(entry, "rejected");
-      entry.reject(rpcError(ERROR_CODES.USER_REJECTED, "User rejected the request"));
-      return { ok: true };
+      return answerApproval(entry, message);
     }
     const status = backend.status();
     if (!status.isUnlocked) return { ok: false, error: { code: "locked", message: "Unlock to answer." } };
@@ -329,29 +275,23 @@ function createApprovals() {
       cancel(ERROR_CODES.UNAUTHORIZED, "Wallet changed while awaiting approval");
       return { ok: false, error: { code: "ended", message: "Your wallet changed in another tab, so this request ended." } };
     }
-    if (entry.beforeApprove) {
-      try {
-        await entry.beforeApprove(message);
-      } catch (error) {
-        return { ok: false, error: { code: error?.code, message: error?.message ?? String(error), data: error?.data } };
-      }
-      if (aborted || current !== entry) return { ok: false, error: "Unknown request" };
-    }
-    end(entry);
+    return queue.approve(entry, message, approved);
+  }
+
+  function approved(entry, message) {
     entry.approved = true;
     entry.approvedScreenSeq = screenSeq;
     if (entry.context) entry.context.approvedRevision = backend.vaultRevision();
     note(entry, "approved");
-    entry.resolve(Object.hasOwn(message, "approvedParams") ? message.approvedParams : null);
-    return { ok: true };
+    return answerApproval(entry, message);
   }
 
   async function answer(entry, message) {
     const type = message?.type;
-    if (type === "DUSK_GET_PENDING") return !aborted && current === entry && message.rid === entry.rid ? pendingRecord(entry) : null;
+    if (type === "DUSK_GET_PENDING") return !aborted && queue.current() === entry && message.rid === entry.rid ? pendingRecord(entry) : null;
     if (type === "DUSK_PENDING_DECISION") return decide(entry, message);
     if (type === "DUSK_APPROVAL_SHOWN") {
-      if (current === entry && typeof message.asked === "string") entry.asked = message.asked.slice(0, 200);
+      if (queue.current() === entry && typeof message.asked === "string") entry.asked = message.asked.slice(0, 200);
       return { ok: true };
     }
     if (type === "DUSK_APPROVAL_CLOSE") return { ok: true };
@@ -365,26 +305,11 @@ function createApprovals() {
     cancel(ERROR_CODES.USER_REJECTED, "Superseded by another request");
     const rid = `connect-${++seq}-${randomHex16().slice(0, 8)}`;
     const entryShown = shown && typeof shown === "object" ? shown : { walletId: "" };
-    entryShown.rid = rid;
-    return new Promise((resolve, reject) => {
-      const entry = {
-        rid,
-        kind,
-        origin,
-        params,
-        shown: entryShown,
-        beforeApprove,
-        resolve,
-        reject,
-        snapshot: null,
-        preUnlockSnapshot: null,
-        preUnlockWalletId: "",
-        approved: false,
-        approvedScreenSeq: -1,
-        asked: "",
-        context,
-      };
-      current = entry;
+    return queue.wait(rid, {
+      kind, origin, params, shown: entryShown, beforeApprove, context,
+      snapshot: null, preUnlockSnapshot: null, preUnlockWalletId: "",
+      approved: false, approvedScreenSeq: -1, asked: "",
+    }, entry => {
       mountNotificationApp({
         send: (message) => answer(entry, message),
         subscribe,
@@ -403,7 +328,7 @@ function createApprovals() {
 
   // Another tab changed what this approval stands on: it ends (4100), never approves stale.
   function checkExternal() {
-    const entry = current;
+    const entry = queue.current();
     if (!entry) return;
     const drifted = entry.snapshot
       ? fingerprint(entry.origin, entry.shown.walletId, { unlocked: true }) !== entry.snapshot

@@ -1,3 +1,4 @@
+import { restoreDom } from "../test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ACCOUNTS = [
@@ -18,9 +19,7 @@ const open = (over = {}) => ({
   ...over,
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 async function fresh() {
   vi.resetModules();

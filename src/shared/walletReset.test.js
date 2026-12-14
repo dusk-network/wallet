@@ -37,6 +37,30 @@ const pending = async () => {
 };
 
 describe("walletReset", () => {
+  it("assigns each storage key exactly one reset policy and clears every non-handledBy key on finishReset", async () => {
+    const { storage, STORAGE_KEYS } = await import("./storage.js");
+    const policies = reset.storagePolicies();
+    const keys = policies.flatMap(policy => policy.keys ?? []);
+    expect(keys.sort()).toEqual(Object.values(STORAGE_KEYS).sort());
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const policy of policies) {
+      if (policy.handledBy) expect(policy.reset).toBeUndefined();
+      else expect(policy.reset).toBeTypeOf("function");
+    }
+    const seed = Object.fromEntries(Object.values(STORAGE_KEYS).map(k => [k, { seeded: true }]));
+    await storage.set(seed);
+    await reset.finishReset();
+    const kept = new Set([
+      ...policies.filter(p => p.handledBy).flatMap(p => p.keys ?? []),
+      STORAGE_KEYS.TXS_EPOCH,
+    ]);
+    const after = await storage.get(Object.values(STORAGE_KEYS));
+    for (const key of Object.values(STORAGE_KEYS)) {
+      if (kept.has(key) && key !== STORAGE_KEYS.RESET_PENDING) continue;
+      expect(after[key], `key ${key} was not cleared by finishReset`).toBeUndefined();
+    }
+  });
+
   it("clears the old wallet's data and ends the reset", async () => {
     await txs.putTxMeta("aa".repeat(32), { status: "executed", submittedAt: 1 });
     await reset.beginReset();

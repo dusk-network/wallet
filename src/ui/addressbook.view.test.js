@@ -1,3 +1,5 @@
+import { click, restoreDom, type } from "./test-helpers/dom.js";
+import { ACCOUNT, SECOND as OWN } from "./test-helpers/wallet.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NAME_HIDES } from "@dusk-network/app-core/names";
@@ -22,11 +24,7 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   lookupDuskName: vi.fn(),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
-const OWN =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const NODE = "https://testnet.nodes.dusk.network";
 const ALICE = { id: "1", name: "Alice", address: ACCOUNT, type: "account" };
 const SHOP = { ok: true, name: "alice-shop.dusk", account: ACCOUNT, address: ADDRESS };
@@ -46,9 +44,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // Renders Contacts as the popup does, its list loaded with `items`.
 function mount(addressBook = {}, ov = { nodeUrl: NODE, accounts: [OWN], selectedAccountIndex: 0, txs: [] }) {
@@ -127,8 +123,7 @@ describe("contacts", () => {
     // Both addresses of the name, to pick from, as Send shows them.
     expect(dom.document.body.querySelectorAll("[role=radio]").length).toBe(2);
     dom.document.body.querySelectorAll("[role=radio]")[1].click();
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(upsertAddressBookEntry).toHaveBeenCalledWith(
       expect.objectContaining({ name: "Shop", address: ADDRESS, type: "address", duskName: "alice-shop.dusk", checkedAt: expect.any(Number) }),
       expect.anything()
@@ -140,8 +135,7 @@ describe("contacts", () => {
     typeInto(view.field("Name"), "Typo");
     typeInto(view.field("Address"), MISTYPED);
     expect(view.error("Address")).not.toBe("");
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(view.error("Address")).not.toBe("");
     expect(upsertAddressBookEntry).not.toHaveBeenCalled();
   });
@@ -152,8 +146,7 @@ describe("contacts", () => {
     // Marek's: a .dusk name in small capitals, or after a fullwidth point, passed too; then after a middle dot.
     for (const name of ["alice.dusk", "ALICE.Dusk", " alice.dusk ", "alice.dusk.", "alice.\u1d05\u1d1c\ua731\u1d0b", "alice\uff0edusk", "alice\u00b7dusk", "alice\u3002dusk", "alice\u2022dusk"]) {
       typeInto(view.field("Name"), name);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(view.error("Name"), name).not.toBe("");
     }
     expect(upsertAddressBookEntry).not.toHaveBeenCalled();
@@ -163,8 +156,7 @@ describe("contacts", () => {
     const view = mount({ view: "edit", editId: null, editReturnView: "list", items: [{ id: "2", name: "Shop", address: ACCOUNT, type: "account" }] });
     typeInto(view.field("Name"), "Spaarpotje");
     typeInto(view.field("Address"), ACCOUNT);
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(view.error("Address")).toMatch(/\bShop\b/);
     expect(upsertAddressBookEntry).not.toHaveBeenCalled();
   });
@@ -173,15 +165,13 @@ describe("contacts", () => {
     const view = mount({ view: "edit", editId: null, editReturnView: "list" });
     typeInto(view.field("Name"), "Shop");
     typeInto(view.field("Address"), `${ACCOUNT.slice(0, 50)} ${ACCOUNT.slice(50)}`);
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ address: ACCOUNT }), expect.anything());
   });
 
   it("says under the field what can't be saved: no name, an unknown name, this profile's own account", async () => {
     const view = mount({ view: "edit", editId: null, editReturnView: "list" });
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(view.error("Name")).not.toBe("");
 
     typeInto(view.field("Name"), "Typo");
@@ -190,13 +180,11 @@ describe("contacts", () => {
     expect(view.error("Address")).toMatch(/(?<![\w.-])alcie-shop\.dusk(?![\w-])/);
     expect(view.error("Address")).toMatch(/isn.t registered/i);
     expect(view.error("Address")).toContain(duskNameErrorText({ name: "alcie-shop.dusk", reason: "not_registered" }));
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(upsertAddressBookEntry).not.toHaveBeenCalled();
 
     typeInto(view.field("Address"), OWN);
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(view.error("Address")).not.toBe("");
     expect(upsertAddressBookEntry).not.toHaveBeenCalled();
   });
@@ -237,11 +225,9 @@ describe("contacts", () => {
       expect(shownNote()).toEqual([naming("Alice", "26FCH7…Tck927")]);
       expect(yes()).toBeUndefined();
       // A question, not a refusal: two people can have one name. Saved once it's answered.
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
-      yes().click();
-      await settle();
+      await click(yes());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Alice", address: BOB }), expect.anything());
     });
 
@@ -250,15 +236,13 @@ describe("contacts", () => {
       const view = edit({ items: [ALICE, { id: "3", name: "Lucas (petit-fils)", address: ADDRESS, type: "address" }] });
       typeInto(view.field("Name"), "Lucas");
       typeInto(view.field("Address"), BOB);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(shownNote()).toEqual([naming("Lucas (petit-fils)", "2Ana1p…RbFj4T")]);
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
       // Changed after the question: the question goes, and Yes is for none.
       typeInto(view.field("Name"), "Lucas Martin");
       expect([shownNote(), yes()]).toEqual([[], undefined]);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Lucas Martin", address: BOB }), expect.anything());
     });
 
@@ -277,11 +261,9 @@ describe("contacts", () => {
       }
       typeInto(name, "\u0410lice");
       typeInto(view.field("Address"), BOB);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
-      yes().click();
-      await settle();
+      await click(yes());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "\u0410lice", address: BOB }), expect.anything());
     });
 
@@ -318,16 +300,14 @@ describe("contacts", () => {
         expect(shownNote(), typed).toEqual([]);
       }
       typeInto(view.field("Address"), BOB);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(view.error("Name")).toMatch(/hidden characters/i);
       expect(view.error("Name")).toBe(NAME_HIDES);
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
 
       typeInto(name, "Alicia");
       expect(view.error("Name")).toBe("");
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Alicia", address: BOB }), expect.anything());
     });
 
@@ -354,8 +334,7 @@ describe("contacts", () => {
       expect(shownNote()).toEqual([naming("Savings")]);
       typeInto(view.field("Address"), CAROL);
       expect(shownNote()).toEqual([naming("Wallet 2", "Profile 1")]);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Rainy day", address: CAROL }), expect.anything());
     });
 
@@ -368,16 +347,14 @@ describe("contacts", () => {
       expect(view.error("Name")).toMatch(/\bProfile 2\b/);
       typeInto(view.field("Name"), "ProfiIe  2");
       expect(view.error("Name")).toMatch(/\bProfile 2\b/);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
 
       // Profile 2's own account may be saved by its name.
       typeInto(view.field("Name"), "Profile 2");
       typeInto(view.field("Address"), BOB);
       expect(view.error("Name")).toBe("");
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Profile 2", address: BOB }), expect.anything());
     });
 
@@ -395,11 +372,9 @@ describe("contacts", () => {
       typeInto(view.field("Name"), "Lucastor");
       expect(shownNote()).toEqual([]);
       typeInto(view.field("Name"), "Lucas (petit-fils)");
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
-      yes().click();
-      await settle();
+      await click(yes());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Lucas (petit-fils)", address: CAROL }), expect.anything());
     });
 
@@ -411,8 +386,7 @@ describe("contacts", () => {
       expect(view.error("Address")).not.toBe("");
       typeInto(view.field("Address"), ADDRESS_OWN);
       expect(view.error("Address")).not.toBe("");
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
     });
 
@@ -420,8 +394,7 @@ describe("contacts", () => {
       const ov = { nodeUrl: NODE, accounts: [OWN, ACCOUNT], addresses: [ADDRESS_OWN], selectedAccountIndex: 0, accountNames: { 1: "Savings" }, txs: [] };
       const view = edit({}, ov);
       typeInto(view.field("Name"), "Shop");
-      typeInto(view.field("Address"), "alice-shop.dusk");
-      await settle();
+      await type(view.field("Address"), "alice-shop.dusk");
       expect(shownNote()).toEqual([naming("Savings")]);
     });
   });
@@ -450,8 +423,7 @@ describe("contacts", () => {
     expect(view.error("Name")).toBe(NAME_HIDES);
     vi.stubGlobal("confirm", () => true);
     removeAddressBookEntry.mockClear();
-    dom.document.body.querySelector(".contacts-delete").click();
-    await settle();
+    await click(dom.document.body.querySelector(".contacts-delete"));
     expect(removeAddressBookEntry).toHaveBeenCalledWith("9", expect.anything());
   });
 
@@ -459,8 +431,7 @@ describe("contacts", () => {
     const view = mount({ view: "edit", editId: null, items: [{ id: "9", name: "\u202eecilA", address: ACCOUNT, type: "account" }] });
     typeInto(view.field("Name"), "Alice");
     typeInto(view.field("Address"), ACCOUNT);
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(view.error("Address")).toContain("\\u202eecilA");
     expect(view.error("Address")).not.toContain("\u202e");
   });
@@ -502,8 +473,7 @@ describe("contacts", () => {
     const view = mount({ view: "edit", editId: null, editReturnView: "list" }, { isUnlocked: true, nodeUrl: NODE, accounts: [OWN], selectedAccountIndex: 0, txs: [] });
     typeInto(view.field("Name"), "Shop");
     typeInto(view.field("Address"), ADDRESS);
-    view.save().click();
-    await settle();
+    await click(view.save());
     expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Shop", address: ADDRESS }), shown);
   });
 
@@ -520,22 +490,18 @@ describe("contacts", () => {
     it("says whose word it is on the contact form, and leaves it due for a check", async () => {
       const view = mount({ view: "edit" }, onCustom);
       typeInto(view.field("Name"), "Shop");
-      typeInto(view.field("Address"), "alice-shop.dusk");
-      await settle();
+      await type(view.field("Address"), "alice-shop.dusk");
       expect(notes()).toContainEqual(expect.stringMatching(NODE_SAID));
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ duskName: "alice-shop.dusk", checkedAt: 0 }), expect.anything());
     });
 
     it("says nothing on a network's own node, where saving counts as a check", async () => {
       const view = mount({ view: "edit" });
       typeInto(view.field("Name"), "Shop");
-      typeInto(view.field("Address"), "alice-shop.dusk");
-      await settle();
+      await type(view.field("Address"), "alice-shop.dusk");
       expect(notes()).toEqual([]);
-      view.save().click();
-      await settle();
+      await click(view.save());
       expect(upsertAddressBookEntry.mock.lastCall[0].checkedAt).toBeGreaterThan(0);
     });
 
@@ -607,8 +573,7 @@ describe("contacts", () => {
       "alice-shop.dusk",
       "26FCH7…Tck927",
     ]);
-    hero.querySelector(".tx-hero-addr button").click();
-    await settle();
+    await click(hero.querySelector(".tx-hero-addr button"));
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(ACCOUNT);
   });
 });
@@ -621,8 +586,7 @@ describe("a contact saved from Review", () => {
     view.state.draft = { ...draft };
     typeInto(view.field("Name"), "Landlord");
     typeInto(view.field("Address"), address);
-    view.save().click();
-    await settle();
+    await click(view.save());
     const { route, draft: d } = view.state;
     return [route, d.to, d.amountDusk, d.amountLux, d.memo, d.filledIn ?? ""];
   };

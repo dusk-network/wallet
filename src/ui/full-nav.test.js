@@ -1,6 +1,9 @@
+import { mountPopupApp } from "./test-helpers/popup.js";
+import { flush } from "./test-helpers/dom.js";
+import { ACCOUNT, SECOND } from "./test-helpers/wallet.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { installPopupDom, settle } from "./testing/fakeDom.js";
+import { installPopupDom } from "./testing/fakeDom.js";
 
 vi.mock("../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../shared/duskNames.js", async (importOriginal) => ({
@@ -25,44 +28,28 @@ vi.mock("../background/engineHost.js", () => {
   };
 });
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const SECOND =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-
 afterEach(() => vi.unstubAllGlobals());
-
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await settle();
-};
 
 // The popup on Home, unlocked with two profiles. The wallet's own state is `wallet`: what its overview says, and what
 // it answers a page that still shows it unlocked. `hears` gives the page a message of the background's.
 async function popupUnlocked() {
   const dom = installPopupDom({ pill: false });
-  let hears = null;
-  vi.stubGlobal("browser", { runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (hears = fn) } } });
-  vi.resetModules();
-  const { send } = await import("../wallet/bus.js");
   const wallet = { unlocked: true };
-  send.mockReset();
-  send.mockImplementation(async (message) => {
+  const answer = async (message) => {
     const open = { accounts: [ACCOUNT, SECOND], accountCount: 2, selectedAccountIndex: 0, balance: { value: "1047700000" }, activeOrigin: "https://app.example", activeConnected: true };
     if (message.type === "DUSK_UI_OVERVIEW") {
       return { hasVault: true, isUnlocked: wallet.unlocked, networkName: "Testnet", nodeUrl: "https://testnet.nodes.dusk.network", ...(wallet.unlocked ? open : { accounts: [], balance: null }) };
     }
     const needsUnlock = message.type === "DUSK_UI_SET_ACCOUNT_INDEX" || message.type === "DUSK_UI_DISCONNECT_ORIGIN";
     return wallet.unlocked || !needsUnlock ? {} : { error: { message: "Wallet locked" } };
-  });
-  const { render } = await import("./popup/app.js");
-  await render();
-  await flush();
+  };
+  const { deliver } = await mountPopupApp(dom, { browser: {}, answer });
   const { body } = dom.document;
   return {
     body,
     wallet,
     hears: async (message) => {
-      hears(message);
+      deliver(message);
       await flush();
     },
     balance: () => body.querySelector("#app .balance-amount")?.textContent ?? null,
@@ -112,7 +99,7 @@ describe("the pages' lock state", () => {
       runtime: {
         id: "dusk-wallet",
         getManifest: () => ({ version: "0.0.0" }),
-        getURL: (path) => path,
+        getURL: (path) => `chrome-extension://dusk-wallet/${path ?? ""}`,
         sendMessage: async (message) => void told.push(message),
         onMessage: { addListener: (fn) => (listener = fn) },
         onInstalled: event,
@@ -121,7 +108,9 @@ describe("the pages' lock state", () => {
     });
     vi.resetModules();
     await import("../background/index.js");
-    const answer = await new Promise((resolve) => listener({ type: "DUSK_UI_UNLOCK", password: "pw" }, {}, resolve));
+    const answer = await new Promise((resolve) =>
+      listener({ type: "DUSK_UI_UNLOCK", password: "pw" }, { id: "dusk-wallet", url: "chrome-extension://dusk-wallet/popup.html" }, resolve)
+    );
     await flush();
     expect(answer).toMatchObject({ ok: true });
     expect(told.filter(({ type }) => type === "DUSK_UI_LOCK_STATE")).toEqual([{ type: "DUSK_UI_LOCK_STATE", isUnlocked: true, reason: "unlock" }]);

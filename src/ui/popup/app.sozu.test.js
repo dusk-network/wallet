@@ -1,14 +1,13 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { poolSnapshot } from "../test-helpers/sozu.js";
+import { flush, restoreDom } from "../test-helpers/dom.js";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT, SECOND as OTHER, makeOverview } from "../test-helpers/wallet.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, installPopupDom, settle, typeInto, visibleText } from "../testing/fakeDom.js";
+import { accessibleName, installPopupDom, typeInto, visibleText } from "../testing/fakeDom.js";
 import { WALLET_MESSAGE_EVENT } from "../../shared/constants.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -16,39 +15,10 @@ vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
   lookupPrimaryName: vi.fn(async () => null),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const OTHER =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const TESTNET = {
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: "https://testnet.nodes.dusk.network",
-  accounts: [ACCOUNT, OTHER],
-  accountCount: 2,
-  selectedAccountIndex: 0,
-  balance: { value: "0" },
-};
-// Testnet's Sozu, as Staking read it, and as it still is.
-const SOZU = {
-  configured: true,
-  networkKey: "testnet",
-  contracts: { pool: "72".repeat(32), "staked-dusk": "5d".repeat(32) },
-  publicBalance: { value: "1482938300000" },
-  fees: { deposit: { numerator: "25", denominator: "10000" }, reward: { numerator: "10", denominator: "100" } },
-  features: { maintenance: false, synchronization: false },
-  pool: { totalStakeLux: "3071932000000", tokenTotalSupply: "1000000000000" },
-  position: { poolBalanceLux: "0", stDuskBalanceLux: "0" },
-};
+const TESTNET = makeOverview({ accounts: [ACCOUNT, OTHER], accountCount: 2, balance: { value: "0" } });
+const SOZU = poolSnapshot();
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await settle();
-};
+afterEach(restoreDom);
 
 const menuItem = (dom, menu, text) =>
   dom.document.body
@@ -256,53 +226,26 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
     await flush();
   });
 
-  it("draws again from a fresh overview when the wallet reads the chain ID a custom node didn't give when chosen", async () => {
-    installPopupDom();
-    let onMessage = null;
-    vi.stubGlobal("browser", {
-      runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
+  it.each(["extension", "desktop"])("refreshes a custom node's chain ID on a %s network change", async (platform) => {
+    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
+    const t = await mountPopupApp(installPopupDom(), {
+      browser: platform === "extension" ? {} : undefined,
+      answer: async ({ type }) => type === "DUSK_UI_OVERVIEW" ? custom : {},
     });
-    vi.resetModules();
-    const { send } = await import("../../wallet/bus.js");
-    send.mockReset();
-    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
-    send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? custom : {}));
-    const { state } = await import("./state.js");
-    const { render } = await import("./app.js");
-    await render();
-    await flush();
-    const overviews = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_OVERVIEW").length;
+    const overviews = () => t.asked("DUSK_UI_OVERVIEW").length;
     const before = overviews();
-
     custom.chainId = 2;
-    onMessage({ type: "DUSK_UI_NETWORK_CHANGED" });
+    const message = { type: "DUSK_UI_NETWORK_CHANGED" };
+    if (platform === "extension") t.deliver(message);
+    else {
+      const told = t.dom.window._listeners.filter((l) => l.type === WALLET_MESSAGE_EVENT);
+      expect(told).toHaveLength(1);
+      t.dom.window.dispatchEvent(new CustomEvent(WALLET_MESSAGE_EVENT, { detail: message }));
+    }
     await flush();
     expect(overviews()).toBe(before + 1);
-    expect(state.overview.chainId).toBe(2);
+    expect(t.state.overview.chainId).toBe(2);
     const { networkForNode } = await import("../../shared/nodeNetwork.js");
-    expect(networkForNode("https://my-node.example")?.name).toBe("testnet");
-  });
-
-  it("draws again, too, when the desktop app's wallet in this page says it read that chain ID", async () => {
-    const dom = installPopupDom();
-    vi.resetModules();
-    const { send } = await import("../../wallet/bus.js");
-    send.mockReset();
-    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
-    send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? custom : {}));
-    const { state } = await import("./state.js");
-    const { render } = await import("./app.js");
-    await render();
-    await flush();
-    const overviews = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_OVERVIEW").length;
-    const before = overviews();
-
-    custom.chainId = 2;
-    const told = dom.window._listeners.filter((l) => l.type === "dusk-wallet-message");
-    expect(told).toHaveLength(1);
-    told[0].fn({ type: "dusk-wallet-message", detail: { type: "DUSK_UI_NETWORK_CHANGED" } });
-    await flush();
-    expect(overviews()).toBe(before + 1);
-    expect(state.overview.chainId).toBe(2);
+    expect(networkForNode(custom.nodeUrl)?.name).toBe("testnet");
   });
 });

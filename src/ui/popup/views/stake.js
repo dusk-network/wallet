@@ -1,3 +1,4 @@
+import { listRow } from "../../components/ListRow.js";
 import { sozuRate } from "@dusk-network/app-core/sozu";
 import { feePercent } from "@dusk-network/networks/sozu";
 
@@ -12,7 +13,6 @@ import {
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { readInto, resultOf } from "../../lib/resource.js";
@@ -20,18 +20,17 @@ import { waiting } from "../../components/Waiting.js";
 import { ratePercent, shortAddress } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
 import { kv } from "../../components/KvRow.js";
-import { iconSvg } from "../../components/ActionIcon.js";
 import { amountField } from "../../components/AmountField.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
-import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
-import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { profileNameEl } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
-import { contactNames, describeTx, lastReadText, stampText, txRowEl, whenText } from "./txRow.js";
-import { activityRows } from "../activity.js";
-import { isDesktopShell, railFolded, setRailFolded } from "../../lib/layout.js";
+import { lastReadText } from "./txRow.js";
+import { activityRail } from "./activityView.js";
+import { isDesktopShell } from "../../lib/layout.js";
 import { keepBalances, keptBalancesOf } from "../../../shared/keptBalances.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
 import { keptRatesOf, nativeRewardsOf, rewardYearsOf, sozuGrowthOf } from "../activity.js";
@@ -39,7 +38,7 @@ import { currencyName, priced } from "../activityExport.js";
 import { duskPrices } from "../duskPrice.js";
 import { defaultCurrency } from "@dusk-network/app-core/amounts";
 import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/app-core/export";
-import { txReview } from "../txReview.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 const FUNDING_PUBLIC = "account";
 const FUNDING_SHIELDED = "address";
@@ -109,12 +108,7 @@ function positionKey(pos) {
 
 // The fee Review starts from (startingGas): the draft's gas or custom gas
 // from Settings (`feeGas`) included, so Max and the balance checks match it.
-function reviewFeeLux(kind, payment = FUNDING_PUBLIC, { customGas = null, gas = null } = {}) {
-  const privacy = payment === FUNDING_SHIELDED ? "shielded" : "public";
-  return gasFeeLux(
-    startingGas({ defaultGas: getDefaultGas(kind, { privacy }), minLimit: getMinimumGas(kind, { privacy })?.limit, customGas, gas })
-  );
-}
+const reviewFeeLux = (kind, feeGas) => gasFeeLux(transactionGas(kind, { ...feeGas, privacy: "public" }));
 
 // "1,000 DUSK", hidden with Hide balances.
 function amountParts(hidden, lux) {
@@ -325,7 +319,7 @@ function fundingOptionsForPosition(pos) {
 function actionState(pos, actionKind, amountLux, minLux, { hidden = false, feeGas } = {}) {
   const kind = actionToKind(actionKind);
   const { publicLux } = fundingOptionsForPosition(pos);
-  const feeLux = reviewFeeLux(kind, FUNDING_PUBLIC, feeGas);
+  const feeLux = reviewFeeLux(kind, feeGas);
   const needsAmount = actionKind === ACTION_TOPUP;
   const spendLux = needsAmount ? safeBigInt(amountLux ?? 0, 0n) : 0n;
   const requiredLux = spendLux + feeLux;
@@ -445,30 +439,7 @@ function stakeWithSozu(state, st, actions) {
   setScreen(st, SCREEN_LIQUID, actions);
 }
 
-function listRow({ icon, title, subs = [], onClick, chevron = true, extra = null }) {
-  const children = [
-    h("span", { class: "row-icon", html: iconSvg(icon) }),
-    h("span", { class: "row-main" }, [
-      h("span", { class: "row-title" }, [].concat(title)),
-      ...subs.filter(Boolean).map((sub) => h("span", { class: "row-sub" }, [].concat(sub))),
-      extra,
-    ].filter(Boolean)),
-    chevron ? h("span", { class: "row-chev", html: iconSvg("chev-r") }) : null,
-  ].filter(Boolean);
-  return onClick
-    ? h("button", { class: "list-row", type: "button", onclick: onClick }, children)
-    : h("div", { class: "list-row" }, children);
-}
-
-function infoRow(icon, title, sub) {
-  return h("div", { class: "list-row" }, [
-    h("span", { class: "row-icon", html: iconSvg(icon) }),
-    h("span", { class: "row-main" }, [
-      h("span", { class: "row-title" }, [].concat(title)),
-      sub ? h("span", { class: "row-sub" }, [].concat(sub)) : null,
-    ].filter(Boolean)),
-  ]);
-}
+const infoRow = (icon, title, sub) => listRow({ icon, title, subs: [sub], hideIcons: false });
 
 // Native staking's node: the fact, and Run a node, which opens Dusk's docs on it.
 function nodeRow(actions) {
@@ -831,12 +802,14 @@ function stakingOverview(ov, ctx, { state, actions }) {
   const rates = rewardRates(ov, { state, actions });
   const choices = h("div", { class: "group stake-choices" }, [
     listRow({
+      hideIcons: false,
       icon: "server",
       title: "Native staking",
       subs: [pos.hasStake ? "Add to your stake · needs your own node" : `From ${fmtLux(minLux)} DUSK · needs your own node`, rates.native],
       onClick: () => setScreen(st, SCREEN_NATIVE, actions),
     }),
     listRow({
+      hideIcons: false,
       icon: "drop",
       title: ["Liquid staking", h("span", { class: "tag", text: "Sozu, third party" })],
       subs: ["Any amount · no node needed", rates.sozu],
@@ -945,58 +918,8 @@ function stakingOverview(ov, ctx, { state, actions }) {
     ]);
 
     // What staking did lately, in a rail that folds away.
-    const folded = railFolded("stake");
-    const fold = h(
-      "button",
-      {
-        class: "rail-fold",
-        type: "button",
-        "aria-expanded": String(!folded),
-        "aria-controls": "stake-rail-body",
-        "aria-label": folded ? "Show staking activity" : "Hide staking activity",
-        title: folded ? "Show staking activity" : "Hide staking activity",
-        onclick: () => {
-          setRailFolded("stake", !folded);
-          // Drawn again folded or not: the focus stays on its toggle, never dropped to the page.
-          actions
-            ?.render?.()
-            ?.then?.(() => document.querySelector(".stake-side .rail-fold")?.focus?.())
-            ?.catch?.(() => {});
-        },
-      },
-      [h("span", { class: "rail-fold__ico", "aria-hidden": "true", html: iconSvg("panel") })]
-    );
-    let rail;
-    if (folded) rail = h("aside", { class: "stake-side is-folded", "aria-label": "Staking activity" }, [fold]);
-    else {
-      const contactName = contactNames(state, actions, ov);
-      const nodeUrl = String(ov?.nodeUrl ?? "");
-      const now = Date.now();
-      const rows = activityRows(ov, state)
-        .filter((tx) => describeTx(tx, { contactName, nodeUrl }).category === "staking")
-        .slice(0, 8);
-      rail = h("aside", { class: "stake-side", "aria-labelledby": "stake-rail-title" }, [
-        h("div", { class: "home-side__head" }, [h("div", { id: "stake-rail-title", class: "home-side__title" }, [bracketTitle({ text: "Staking activity" })]), fold]),
-        h("div", { class: "home-side__body", id: "stake-rail-body" }, [
-          rows.length
-            ? h("ul", { class: "group tx-list tx-list--rail" }, rows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when: (row) => whenText(row, (t) => stampText(t, now)), columns: "rail" })))
-            : h("div", { class: "group" }, [h("p", { class: "tx-empty", text: "No staking yet." })]),
-          h(
-            "button",
-            {
-              class: "see-all chain-link",
-              type: "button",
-              onclick: () => {
-                state.route = "activity";
-                state.activityFilter = "staking";
-                actions?.render?.()?.catch?.(() => {});
-              },
-            },
-            [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
-          ),
-        ]),
-      ]);
-    }
+    const rail = activityRail(ov, { state, actions, staking: true });
+    const folded = rail.classList.contains("is-folded");
 
     return [
       h("div", { class: folded ? "desk-wide stake-desk is-folded" : "desk-wide stake-desk" }, [
@@ -1049,9 +972,9 @@ function nativeStakeView(ov, ctx, { state, actions }) {
   const { st, minLux, pos, feeGas } = ctx;
   const back = () => setScreen(st, SCREEN_OVERVIEW, actions);
   const kind = TX_KIND.STAKE;
-  const feeLux = reviewFeeLux(kind, FUNDING_PUBLIC, feeGas);
+  const feeLux = reviewFeeLux(kind, feeGas);
   // Max keeps the fee to unstake later too, at the gas Settings may set.
-  const unstakeFeeLux = reviewFeeLux(TX_KIND.UNSTAKE, FUNDING_PUBLIC, { customGas: feeGas?.customGas ?? null });
+  const unstakeFeeLux = reviewFeeLux(TX_KIND.UNSTAKE, { customGas: feeGas?.customGas ?? null });
   const { publicLux } = fundingOptionsForPosition(pos);
   const maxTopupLux = maxAmountLux(publicLux, feeLux + unstakeFeeLux);
   const isNew = !pos.hasStake;
@@ -1328,17 +1251,11 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row" }, [
-      h("div", { class: "review-head" }, [
-        h("div", { class: "review-kind", text: kindLabel }),
-        h("div", { class: "balance-amount" }, [counted ? `${formatDuskExact(shownLux)} DUSK` : allText]),
-        h("div", { class: "review-line", text: line }),
-      ]),
+      reviewHead(kindLabel, counted ? `${formatDuskExact(shownLux)} DUSK` : allText, null, h("div", { class: "review-line", text: line })),
       h("div", { class: "group" }, [
         // One line, "alice.dusk · Public", as on Send's Review, after the
         // wallet's name with more than one wallet.
-        kv(kind === TX_KIND.STAKE ? "From" : "To", [
-          h("span", {}, [withReviewWallet(stakeName, actions?.review), h("span", { class: "kv-muted", text: d.payment === FUNDING_SHIELDED ? " · Shielded" : " · Public" })]),
-        ]),
+        reviewProfile(kind === TX_KIND.STAKE ? "From" : "To", stakeName, actions?.review, d.payment === FUNDING_SHIELDED ? "Shielded" : "Public"),
         severalProfiles ? kv("Owner", profileName(ov, d.ownerProfileIndex)) : null,
         kind === TX_KIND.STAKE && !severalProfiles && !d.hasStake ? kv("Rewards start", "In about 6 to 12 hours") : null,
       ].filter(Boolean)),

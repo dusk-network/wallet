@@ -26,22 +26,13 @@ describe("amount constants", () => {
 });
 
 describe("safeBigInt", () => {
-  it("converts valid integer string", () => {
-    expect(safeBigInt("123")).toBe(123n);
-  });
-
-  it("converts number", () => {
-    expect(safeBigInt(456)).toBe(456n);
-  });
-
-  it("converts bigint passthrough", () => {
-    expect(safeBigInt(789n)).toBe(789n);
-  });
-
-  it("returns fallback on invalid input", () => {
-    expect(safeBigInt("not a number")).toBe(0n);
-    expect(safeBigInt(null)).toBe(0n);
-    expect(safeBigInt(undefined)).toBe(0n);
+  it.each([
+    ["converts valid integer string", [["123", 123n]]],
+    ["converts number", [[456, 456n]]],
+    ["converts bigint passthrough", [[789n, 789n]]],
+    ["returns fallback on invalid input", [["not a number", 0n], [null, 0n], [undefined, 0n]]],
+  ])("%s", (_scenario, cases) => {
+    for (const [input, expected] of cases) expect(safeBigInt(input)).toBe(expected);
   });
 
   it("uses custom fallback", () => {
@@ -50,58 +41,27 @@ describe("safeBigInt", () => {
 });
 
 describe("formatLuxToDusk", () => {
-  it("formats zero", () => {
-    expect(formatLuxToDusk("0")).toBe("0");
-    expect(formatLuxToDusk(0n)).toBe("0");
-  });
-
-  it("formats whole DUSK amounts", () => {
-    expect(formatLuxToDusk("1000000000")).toBe("1");
-    expect(formatLuxToDusk("5000000000")).toBe("5");
-    expect(formatLuxToDusk(10n * LUX_SCALE)).toBe("10");
-  });
-
-  it("formats fractional amounts", () => {
-    expect(formatLuxToDusk("1500000000")).toBe("1.5");
-    expect(formatLuxToDusk("1234567890")).toBe("1.23456789");
-  });
-
-  it("strips trailing zeros from decimals", () => {
-    expect(formatLuxToDusk("1100000000")).toBe("1.1");
-    expect(formatLuxToDusk("1010000000")).toBe("1.01");
-  });
-
-  it("handles sub-1 DUSK amounts", () => {
-    expect(formatLuxToDusk("500000000")).toBe("0.5");
-    expect(formatLuxToDusk("1")).toBe("0.000000001");
-  });
-
-  it("handles large amounts", () => {
-    expect(formatLuxToDusk("1000000000000000000")).toBe("1000000000");
-  });
-
-  it("returns input string on invalid lux values", () => {
-    expect(formatLuxToDusk("not-a-number")).toBe("not-a-number");
+  it.each([
+    ["formats zero", [["0", "0"], [0n, "0"]]],
+    ["formats whole DUSK amounts", [["1000000000", "1"], ["5000000000", "5"], [10n * LUX_SCALE, "10"]]],
+    ["formats fractional amounts", [["1500000000", "1.5"], ["1234567890", "1.23456789"]]],
+    ["strips trailing zeros from decimals", [["1100000000", "1.1"], ["1010000000", "1.01"]]],
+    ["handles sub-1 DUSK amounts", [["500000000", "0.5"], ["1", "0.000000001"]]],
+    ["handles large amounts", [["1000000000000000000", "1000000000"]]],
+    ["returns input string on invalid lux values", [["not-a-number", "not-a-number"]]],
+  ])("%s", (_scenario, cases) => {
+    for (const [input, expected] of cases) expect(formatLuxToDusk(input)).toBe(expected);
   });
 });
 
 describe("parseDuskToLux", () => {
-  it("parses whole numbers", () => {
-    expect(parseDuskToLux("1")).toBe("1000000000");
-    expect(parseDuskToLux("10")).toBe("10000000000");
-  });
-
-  it("parses decimals", () => {
-    expect(parseDuskToLux("1.5")).toBe("1500000000");
-    expect(parseDuskToLux("0.5")).toBe("500000000");
-  });
-
-  it("parses full precision", () => {
-    expect(parseDuskToLux("1.234567890")).toBe("1234567890");
-  });
-
-  it("pads short decimals", () => {
-    expect(parseDuskToLux("1.1")).toBe("1100000000");
+  it.each([
+    ["parses whole numbers", [["1", "1000000000"], ["10", "10000000000"]]],
+    ["parses decimals", [["1.5", "1500000000"], ["0.5", "500000000"]]],
+    ["parses full precision", [["1.234567890", "1234567890"]]],
+    ["pads short decimals", [["1.1", "1100000000"]]],
+  ])("%s", (_scenario, cases) => {
+    for (const [input, expected] of cases) expect(parseDuskToLux(input)).toBe(expected);
   });
 
   it("refuses more decimals than DUSK has", () => {

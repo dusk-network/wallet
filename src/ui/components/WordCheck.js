@@ -15,10 +15,8 @@
 
 import { RECOVERY_WORDS_MISMATCH, RECOVERY_WORDS_SHOW, isRecoveryWord } from "@dusk-network/app-core/recovery-words";
 import { wordlist } from "@scure/bip39/wordlists/english";
-import { isTauriRuntime } from "../../platform/runtime.js";
 import { h } from "../lib/dom.js";
-import { isFirefoxAndroid, isPhone } from "../lib/device.js";
-import { HOLD_TO_SHOW_TEXT, holdToShow, onPageAway } from "../lib/pageAway.js";
+import { wordGrid } from "./WordGrid.js";
 import { createWordSuggestions, underBox } from "./WordSuggestions.js";
 
 /** What a check that matched says, in setup's toast and in Settings. */
@@ -48,27 +46,9 @@ export function wordsMismatch({ tryAgain, showWords }) {
  * @param {{ places: number[], masked?: boolean, passwordBoxes?: boolean, onDone?: () => void, onReady?: (ready: boolean) => void }} opts
  *   `onReady`: told as the words change whether every box holds a recovery word, for Check
  */
-export function createWordCheck({ places, masked = isPhone(), passwordBoxes = masked && isTauriRuntime(), onDone, onReady }) {
-  const inputs = places.map((place, i) =>
-    h("input", {
-      type: passwordBoxes ? "password" : "text",
-      inputmode: "text",
-      autocomplete: passwordBoxes ? "one-time-code" : "off",
-      autocorrect: "off",
-      autocapitalize: "none",
-      spellcheck: "false",
-      enterkeyhint: i === places.length - 1 ? "done" : "next",
-      "aria-label": `Word ${place}`,
-    })
-  );
-  const cells = places.map((place, i) => h("div", { class: "srp-word" }, [h("div", { class: "srp-word-index", text: String(place) }), h("div", { class: "srp-word-input" }, [inputs[i]])]));
+export function createWordCheck({ places, masked, passwordBoxes, onDone, onReady }) {
+  const { inputs, cells, mark, box, showBtn } = wordGrid(places, { masked, passwordBoxes });
   const last = inputs.length - 1;
-  // Box `i` marked as holding no recovery word (`on`), for screen readers too.
-  const mark = (i, on) => {
-    cells[i].classList.toggle("is-invalid", on);
-    if (on) inputs[i].setAttribute("aria-invalid", "true");
-    else inputs[i].removeAttribute("aria-invalid");
-  };
   // Whether box `i` holds a recovery word, and the first that doesn't (-1 for none).
   const holds = (i) => isRecoveryWord(inputs[i].value.trim(), wordlist);
   const firstEmpty = () => inputs.findIndex((_, i) => !holds(i));
@@ -112,27 +92,8 @@ export function createWordCheck({ places, masked = isPhone(), passwordBoxes = ma
       mark(i, Boolean(typed) && !isRecoveryWord(typed, wordlist));
     });
   });
-  const grid = h("div", { class: ["srp-grid srp-grid--input", masked ? "srp-grid--masked is-hidden" : ""].filter(Boolean).join(" ") }, cells);
-  let shown = false;
-  const hold = masked && isFirefoxAndroid();
-  const setShown = (next) => {
-    shown = next;
-    grid.classList.toggle("is-hidden", !shown);
-    if (passwordBoxes) for (const input of inputs) input.setAttribute("type", shown ? "text" : "password");
-    if (!hold) showBtn.textContent = shown ? "Hide words" : "Show words";
-    showBtn.setAttribute("aria-pressed", String(shown));
-  };
-  const showBtn = masked ? h("button", { class: "text-btn srp-show", type: "button", text: hold ? HOLD_TO_SHOW_TEXT : "Show words", "aria-pressed": "false" }) : null;
-  if (showBtn && hold) holdToShow(showBtn, setShown);
-  else if (showBtn) showBtn.onclick = () => setShown(!shown);
-  const el = h("form", { class: "mnemonic-input", novalidate: "", role: "group", "aria-label": CHECK_TITLE }, [h("div", { class: "box srp-box" }, [grid]), showBtn].filter(Boolean));
+  const el = h("form", { class: "mnemonic-input", novalidate: "", role: "group", "aria-label": CHECK_TITLE }, [box, showBtn]);
   el.addEventListener("submit", (e) => e.preventDefault?.());
-  // Shown words hide again the moment the page is out of sight, till Show words again.
-  if (masked) {
-    onPageAway(() => {
-      if (shown) setShown(false);
-    }, el);
-  }
   return {
     el,
     /** Each word typed, by its place. */

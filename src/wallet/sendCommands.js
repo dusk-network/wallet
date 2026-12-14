@@ -13,8 +13,18 @@ import { forgetTxs, getTxEpoch, getTxMeta, patchTxMeta, putTxMeta } from "../sha
 import { cancelWaitingSend, checkedOnNode, dropUnsent, reviewedParams, sendHeld, sendWhenReachable, waitingRecordOf } from "../shared/waitingSends.js";
 import { sendParams } from "./uiCommands.js";
 
-export function waitingEngine(engineCall) {
+export function waitingEngine(engineCall, { recovery, found }) {
   return {
+    async follow({ record, hash, unclear = false, txEpoch, session }) {
+      const owner = recovery?.(session);
+      if (recovery && !owner) return false;
+      const epoch = txEpoch === undefined || (!recovery && txEpoch === null) ? await getTxEpoch() : txEpoch;
+      const meta = recoveredPayment(record, unclear);
+      if (!await putTxMeta(hash, meta, { epoch, fence: owner?.fence })) return false;
+      owner?.seed?.(record, { ...meta, hash });
+      if (!unclear && (!owner?.fence || owner.fence())) found(hash, owner?.fence);
+      return true;
+    },
     answers: async () => (await checkNode((await getSettings()).nodeUrl))?.nodeStatus === "online",
     cancelInEngine: sendId => engineCall("dusk_cancelSend", { sendId }),
     release: sendId => engineCall("dusk_forgetHandedOver", { sendId }),
@@ -28,7 +38,7 @@ export function waitingEngine(engineCall) {
   };
 }
 
-export function recoveredPayment(record, unclear) {
+function recoveredPayment(record, unclear) {
   const params = { kind: TX_KIND.TRANSFER, privacy: record.privacy, to: record.to, amount: record.lux, memo: record.memo };
   const sent = { walletId: record.walletId, origin: "Wallet", nodeUrl: record.nodeUrl, profileIndex: Number(record.profileIndex) || 0, nonce: record.nonce };
   const extras = { toName: typedRecipientName(record.toName) };

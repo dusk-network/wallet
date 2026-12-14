@@ -1,7 +1,6 @@
 import { formatDuskExact, formatFee, safeBigInt } from "../../../shared/amount.js";
 import { explorerTxUrl } from "../../../shared/explorer.js";
 import { isNodeReply, nodeRefusalText } from "../../../shared/nodeRefusal.js";
-import { openUrl } from "../../../platform/index.js";
 import { isExtensionRuntime, isTauriRuntime } from "../../../platform/runtime.js";
 import { isPhone } from "../../lib/device.js";
 import { h } from "../../lib/dom.js";
@@ -19,7 +18,7 @@ import { connectionLost, sendRefused, sentOf } from "../../../shared/sendOutcome
 import { MEANWHILE_READ_MS, SEND_CANCELLED_TEXT } from "../../../shared/waitingSends.js";
 import { CHECKING_MEANWHILE_TEXT, againDraft, checksMeanwhile, sameSentMeanwhile, sentMeanwhileText } from "../../lib/waiting.js";
 import { ownProfileName } from "../../components/ProfileName.js";
-import { whenAtText } from "./txRow.js";
+import { explorerButton, whenAtText } from "./txRow.js";
 
 // After Confirm the popup shows the transaction's steps rather than going home
 // with a toast: Sending while the wallet signs it and hands it to the network,
@@ -777,22 +776,23 @@ export function sentView(ov, { state, actions, sozu } = {}) {
   (notSent ? back : done).setAttribute("data-back", "");
   // A payment waiting for the network: called off from here with Don't send,
   // until it's handed over.
+  const cancelSend = async (event) => {
+    const button = event?.currentTarget;
+    if (button) button.disabled = true;
+    const res = await Promise.resolve(actions?.send?.({ type: "DUSK_UI_CANCEL_SEND", sendId: sent.sendId })).catch(() => null);
+    // Called off, it says Not sent as the send's answer comes; gone out, it goes on.
+    if (!res?.result?.cancelled) {
+      if (button) button.disabled = false;
+      actions?.showToast?.(res?.error ? CANCEL_FAILED_TEXT : WENT_ALREADY_TEXT);
+    }
+  };
   const cancel =
     phase === "sending" && sent.sendId && (sent.waits || offline()) && !sent.handedOver
       ? h("button", {
           class: "btn-outline sent-secondary sent-cancel",
           type: "button",
           text: "Don't send",
-          onclick: async (event) => {
-            const button = event?.currentTarget;
-            if (button) button.disabled = true;
-            const res = await Promise.resolve(actions?.send?.({ type: "DUSK_UI_CANCEL_SEND", sendId: sent.sendId })).catch(() => null);
-            // Called off, it says Not sent as the send's answer comes; gone out, it goes on.
-            if (!res?.result?.cancelled) {
-              if (button) button.disabled = false;
-              actions?.showToast?.(res?.error ? CANCEL_FAILED_TEXT : WENT_ALREADY_TEXT);
-            }
-          },
+          onclick: cancelSend,
         })
       : null;
   // Held, its account having sent something else while it waited: the two
@@ -825,33 +825,11 @@ export function sentView(ov, { state, actions, sozu } = {}) {
           type: "button",
           text: "Don't send",
           disabled: checking,
-          onclick: async (event) => {
-            const button = event?.currentTarget;
-            if (button) button.disabled = true;
-            const res = await Promise.resolve(actions?.send?.({ type: "DUSK_UI_CANCEL_SEND", sendId: sent.sendId })).catch(() => null);
-            // Called off, it says Not sent as the send's answer comes.
-            if (!res?.result?.cancelled) {
-              if (button) button.disabled = false;
-              actions?.showToast?.(res?.error ? CANCEL_FAILED_TEXT : WENT_ALREADY_TEXT);
-            }
-          },
+          onclick: cancelSend,
         }),
       ]
     : null;
-  const explorer = explorerUrl
-    ? h(
-        "button",
-        {
-          class: "btn-outline sent-secondary",
-          type: "button",
-          onclick: async () => {
-            const ok = await openUrl(explorerUrl);
-            if (!ok) actions?.showToast?.("Couldn't open the explorer");
-          },
-        },
-        [h("span", { text: "View in explorer" }), h("span", { class: "btn-ico", html: iconSvg("ext") })]
-      )
-    : null;
+  const explorer = explorerButton(explorerUrl, actions, { className: "btn-outline sent-secondary", titled: false, hideIcon: false });
 
   // That it goes on: in Firefox on a phone with what's said of its notice
   // (noticeOffer). In the app on a phone, one waiting for the network goes

@@ -1,3 +1,6 @@
+import { mountView } from "./test-helpers/view.js";
+import { ACCOUNT, SECOND as OTHER, dusk } from "./test-helpers/wallet.js";
+import { FIREFOX_ANDROID, click, exactly, messages, restoreDom } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
@@ -8,7 +11,7 @@ import { screenShown } from "./lib/clickGuard.js";
 import { CHECKING_MEANWHILE_TEXT } from "./lib/waiting.js";
 import { convertConfirmView } from "./popup/views/convert.js";
 import { sendConfirmView } from "./popup/views/send.js";
-import { FIREFOX_NOTICE_COMES_TEXT, KEEP_OPEN_TEXT, UNCLEAR_TEXT, WEB_OFFLINE_LEAVE_TEXT, noteTxStatus, reasonText, reviewOf, sentAnnouncement, sentSteps, sentView } from "./popup/views/sent.js";
+import { FIREFOX_NOTICE_COMES_TEXT, KEEP_OPEN_TEXT, UNCLEAR_TEXT, WEB_OFFLINE_LEAVE_TEXT, noteTxStatus, reasonText, sentAnnouncement, sentSteps, sentView } from "./popup/views/sent.js";
 import { txErrorText } from "./popup/views/txDisplay.js";
 import { switchContext } from "./popup/context.js";
 
@@ -18,13 +21,8 @@ vi.mock("../platform/runtime.js", async (importOriginal) => ({
   isExtensionRuntime: vi.fn(() => true),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const OTHER =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const HASH = "3e6a0ec6" + "0".repeat(48) + "7eae84ba";
 const NODE = "https://testnet.nodes.dusk.network";
-const dusk = (n) => (BigInt(n) * 1_000_000_000n).toString();
 
 const overview = (over = {}) => ({
   hasVault: true,
@@ -47,45 +45,22 @@ beforeEach(() => {
   dom.window.open = vi.fn();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // Draws the route as app.js does, for the views here: Review, then Sent.
 function popup(state, ov = overview(), reviewView = sendConfirmView) {
-  const reviewRoute = state.route;
-  let sendReply = null;
-  const actions = {
-    send: vi.fn(async (message) => {
-      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
-      if (message.type === "DUSK_UI_SEND_TX") return sendReply.promise;
-      return {};
-    }),
-    render: vi.fn(async () => draw()),
-    showToast: vi.fn(),
-    announce: vi.fn(),
-  };
-  // Other routes (home) draw nothing here. Each screen gets what it's drawn
-  // for, as render() gives it (reviewOf).
-  const draw = () => {
-    const screen = { state, actions: { ...actions, review: reviewOf(ov, state) } };
-    const nodes =
-      state.route === "sent"
-        ? sentView(ov, screen)
-        : state.route === reviewRoute
-          ? reviewView(ov, screen)
-          : [];
-    body.replaceChildren(...nodes);
-  };
-  draw();
+  let sendReply;
+  const screens = { [state.route]: reviewView, sent: sentView };
+  const mounted = mountView(state, ov, screens, async (message) => {
+    if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+    if (message.type === "DUSK_UI_SEND_TX") return sendReply.promise;
+    return {};
+  });
   return {
-    actions,
-    draw,
+    ...mounted,
     confirm: async () => {
       sendReply = Promise.withResolvers();
-      confirmButton().click();
-      await settle();
+      await click(confirmButton());
       return sendReply;
     },
   };
@@ -105,9 +80,6 @@ const stepTitle = (i) => {
   return title ? visibleText(title) : "";
 };
 const screen = () => visibleText(body);
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // When it was sent, and from which balance: the line that gives its time.
 const sentLine = () => body.querySelectorAll(".step-sub, .kv-value").map(visibleText).find((text) => /\d\d:\d\d/.test(text)) ?? "";
 // A row's value, by its label: the fee's, whatever its row is called, and the memo's.
@@ -124,6 +96,7 @@ const button = (text) => body.querySelectorAll("button").find((b) => isShown(b) 
 const confirmButton = () => body.querySelector(".review-actions .btnrow > button");
 const cancelButton = () => body.querySelector(".sent-cancel");
 const explorerButton = () => body.querySelectorAll("button").find((b) => isShown(b) && /explorer/i.test(visibleText(b)));
+const expectNotSent = () => expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
 const note = () => body.querySelector(".sent-note")?.textContent ?? null;
 
 const reviewState = () => ({
@@ -154,10 +127,16 @@ describe("a stake or an unstake with Sozu, completed", () => {
 });
 
 describe("after Confirm", () => {
-  it("shows Sending at once, then Confirming with the transaction ID, Copy and the Dusk explorer", async () => {
+  async function readyReview() {
     const state = reviewState();
-    const app = popup(state);
+    const ov = overview();
+    const app = popup(state, ov);
     await settle();
+    return { state, ov, app };
+  }
+
+  it("shows Sending at once, then Confirming with the transaction ID, Copy and the Dusk explorer", async () => {
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
 
     // Straight to the Sent screen, with what goes and to whom, each as written.
@@ -177,13 +156,11 @@ describe("after Confirm", () => {
     expect(state.draft).toBeNull();
 
     // Copy gives the whole ID.
-    txId().closest(".kv").querySelector("button").click();
-    await settle();
+    await click(txId().closest(".kv").querySelector("button"));
     expect(dom.clipboard.writeText).toHaveBeenCalledWith(HASH);
 
     // Dusk's explorer, never DuskScan.
-    explorerButton().click();
-    await settle();
+    await click(explorerButton());
     expect(dom.window.open).toHaveBeenCalledWith(
       `https://explorer.testnet.dusk.network/transactions/transaction/?id=${HASH}`,
       "_blank",
@@ -192,9 +169,7 @@ describe("after Confirm", () => {
   });
 
   it("follows the watcher to Completed, with the fee paid, and Done goes home", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
 
@@ -210,15 +185,12 @@ describe("after Confirm", () => {
     // Finished: no note about closing the wallet.
     expect(note()).toBeNull();
 
-    button("Done").click();
-    await settle();
+    await click(button("Done"));
     expect([state.route, state.sent]).toEqual(["home", null]);
   });
 
   it("says why it failed and what fee was charged", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
 
@@ -241,12 +213,10 @@ describe("after Confirm", () => {
     ["Failed to deserialize the buffer", /couldn't read the address/i],
     ["Unknown error code: 251", /couldn't build/i],
   ])("says plainly that nothing went out when the wallet can't build it: %s", async (message, why) => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     (await app.confirm()).resolve({ error: { message } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     // In words, not the engine's.
     expect(stepSub(0)).toMatch(why);
     expect(stepSub(0)).toContain(reasonText(message));
@@ -254,9 +224,7 @@ describe("after Confirm", () => {
   });
 
   it("doesn't claim nothing went out when the reply was lost, and keeps the review to go back to", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "The message port closed before a response was received." } });
     await settle();
     // Not confirmed: it may have gone out, so Activity is to be checked before it's sent again.
@@ -271,13 +239,11 @@ describe("after Confirm", () => {
   });
 
   it("says a send that couldn't reach the network wasn't sent, in words, not the socket's, as Chen's offline Confirm showed it", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const socket = "WebSocket connection failed to wss://testnet.nodes.dusk.network/on (readyState=3)";
     (await app.confirm()).resolve({ error: { message: socket } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toMatch(/couldn't reach the network/i);
     expect(stepSub(0)).toContain(reasonText(socket));
     // No fee charged, and none of the socket's words.
@@ -288,14 +254,11 @@ describe("after Confirm", () => {
     await settle();
     (await second.confirm()).resolve({ error: { message: "Engine call timed out", data: { sent: false } } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
   });
 
   it("keeps a send handed over without a clear answer by its ID, and says Completed with its fee once the node has it", async () => {
-    const state = reviewState();
-    const ov = overview();
-    const app = popup(state, ov);
-    await settle();
+    const { state, ov, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "Failed to fetch", data: { sent: "unknown", hash: HASH } } });
     await settle();
     expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["unconfirmed", "unknown", "Not confirmed"]);
@@ -314,9 +277,7 @@ describe("after Confirm", () => {
   // Amélie's: offline while Sending, nothing said a word of the connection; and later, the Wi-Fi off at Confirm said
   // "until you're back online", then "Not sent" a second on, and never waited as the web wallet does.
   it("says a payment from Send waits for the network while it's offline, nothing gone out yet, with Don't send", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const sending = await app.confirm();
     expect([phase(), stepStates()[0], cancelButton()]).toEqual(["sending", "current", null]);
     vi.stubGlobal("navigator", { ...globalThis.navigator, onLine: false });
@@ -331,15 +292,13 @@ describe("after Confirm", () => {
     // Where the wallet couldn't wait for it, it says it wasn't sent.
     sending.resolve({ error: { message: "NetworkError when attempting to fetch resource." } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
   });
 
   // Chen's: the Wi-Fi went just as a payment was handed over; the screen said "Nothing has left your wallet yet" of a
   // payment that had reached the node, and offered Cancel.
   it("says a payment handed over may have gone out already, offline or waiting, never that nothing left, without Don't send", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     await app.confirm();
     // The wallet says it's being handed over (DUSK_UI_SEND_WAITING, handedOver).
     state.sent.handedOver = true;
@@ -361,9 +320,7 @@ describe("after Confirm", () => {
   });
 
   it("says a payment that waits for the network does, and Don't send calls it off: not sent, no fee", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const sending = await app.confirm();
     // Sent with its own ID, by which it's called off, and the most its fee costs.
     const [asked] = app.actions.send.mock.calls.find(([m]) => m.type === "DUSK_UI_SEND_TX");
@@ -380,8 +337,7 @@ describe("after Confirm", () => {
     expect(cancelButton()).toBeTruthy();
 
     app.actions.send.mockImplementation(async (message) => (message.type === "DUSK_UI_CANCEL_SEND" ? { ok: true, result: { cancelled: true } } : {}));
-    cancelButton().click();
-    await settle();
+    await click(cancelButton());
     expect(app.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_CANCEL_SEND", sendId: state.sent.sendId });
     sending.resolve({ error: { message: SEND_CANCELLED_TEXT, data: { sent: false, cancelled: true } } });
     await settle();
@@ -392,15 +348,12 @@ describe("after Confirm", () => {
   });
 
   it("says a payment that went out already can't be cancelled, and follows it as it goes", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const sending = await app.confirm();
     state.sent.waits = true;
     app.draw();
     app.actions.send.mockImplementation(async (message) => (message.type === "DUSK_UI_CANCEL_SEND" ? { ok: true, result: { cancelled: false } } : {}));
-    cancelButton().click();
-    await settle();
+    await click(cancelButton());
     // Said: it went out already; and nothing called off.
     expect(app.actions.showToast).toHaveBeenCalledTimes(1);
     expect(app.actions.showToast).toHaveBeenCalledWith(expect.stringMatching(/went out already/i));
@@ -448,8 +401,7 @@ describe("after Confirm", () => {
 
     // Send it too: its Review, in its place; nothing goes before Confirm there.
     const sent = state.sent;
-    button("Send it too").click();
-    await settle();
+    await click(button("Send it too"));
     expect([state.route, state.sent]).toEqual(["confirm", null]);
     expect(state.draft).toMatchObject({ to: OTHER, amountLux: dusk(1500), memo: "Lunch", replaces: sent.sendId });
     expect(app.actions.send.mock.calls.map(([m]) => m.type)).not.toContain("DUSK_UI_SEND_HELD");
@@ -458,8 +410,7 @@ describe("after Confirm", () => {
     Object.assign(state, { route: "sent", sent });
     app.draw();
     app.actions.send.mockImplementation(async (message) => (message.type === "DUSK_UI_CANCEL_SEND" ? { ok: true, result: { cancelled: true } } : {}));
-    button("Don't send").click();
-    await settle();
+    await click(button("Don't send"));
     expect(app.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_CANCEL_SEND", sendId: state.sent.sendId });
     sending.resolve({ error: { message: SEND_CANCELLED_TEXT, data: { sent: false, cancelled: true } } });
     await settle();
@@ -498,9 +449,7 @@ describe("after Confirm", () => {
   });
 
   it("keeps a send the network didn't take on the Sent screen, with Back to the review as it was", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "Insufficient balance" } });
     await settle();
 
@@ -511,21 +460,18 @@ describe("after Confirm", () => {
     expect(screen()).not.toMatch(/0\.0025/);
     expect([note(), explorerButton()]).toEqual([null, undefined]);
 
-    button("Back to review").click();
-    await settle();
+    await click(button("Back to review"));
     expect(state.route).toBe("confirm");
     expect(state.draft).toMatchObject({ to: OTHER, amountLux: dusk(1500), memo: "Lunch" });
     expect(confirmButton()).toBeTruthy();
   });
 
   it("never shows a node's reply as raw JSON, cut off or whole", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const reply = JSON.stringify({ error: "Invalid input: Tx 7abc0686 not accepted: this transaction is invalid Value spent larger than account holds" });
     (await app.confirm()).resolve({ error: { message: reply } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     // The node's refusal in words: the balance doesn't cover it.
     expect(stepSub(0)).toMatch(/doesn't cover/i);
     expect(stepSub(0)).toContain(reasonText(reply));
@@ -534,13 +480,11 @@ describe("after Confirm", () => {
   });
 
   it("says whole why a node it won't sign for got nothing", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const refusal = "hostile-node.example now says it's on Mainnet (chain 1), not Testnet (chain 2). Nothing was signed, because a signature here could count on the other network.";
     (await app.confirm()).resolve({ error: { message: refusal } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toContain(refusal);
   });
 
@@ -551,7 +495,7 @@ describe("after Confirm", () => {
       await settle();
       (await app.confirm()).resolve({ error: { message: error } });
       await settle();
-      expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+      expectNotSent();
       expect(stepSub(0)).toContain(error);
     }
   );
@@ -565,7 +509,7 @@ describe("after Confirm", () => {
     expect(app.actions.send).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_SEND_TX", walletId: ACCOUNT }));
     reply.resolve({ error: { message: "The wallet changed while you reviewed it." } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toContain("The wallet changed while you reviewed it.");
   });
 
@@ -586,12 +530,12 @@ describe("after Confirm", () => {
         return draw();
       });
       await app.confirm();
-      return app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+      return messages(app.actions.send, "DUSK_UI_SEND_TX");
     }
 
     it("sends nothing once the switch has begun, and says so", async () => {
       await expect(confirmWhile(true)).resolves.toEqual([]);
-      expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+      expectNotSent();
     });
 
     it("sends only from the wallet reviewed, which the wallet refuses once another is open", async () => {
@@ -606,13 +550,10 @@ describe("after Confirm", () => {
   });
 
   it("leaves a newer review's draft alone when an earlier send finishes", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
     // Done while Sending, then a new send drafted.
-    button("Done").click();
-    await settle();
+    await click(button("Done"));
     const newer = { to: OTHER, privacy: "public", amountDusk: "2", amountLux: dusk(2), memo: "" };
     state.draft = newer;
     reply.resolve({ ok: true, result: { hash: HASH } });
@@ -623,12 +564,9 @@ describe("after Confirm", () => {
   });
 
   it("still says a refusal that comes after Done", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
-    button("Done").click();
-    await settle();
+    await click(button("Done"));
     expect(state.route).toBe("home");
     reply.resolve({ error: { message: "Insufficient balance" } });
     await settle();
@@ -666,8 +604,7 @@ describe("after Confirm", () => {
     // Half the gas set: said above Confirm, nothing sent.
     const editor = body.querySelector("dusk-gas-editor");
     editor.setGas({ limit: "30000000", price: "" });
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     expect(state.route).toBe("convert_confirm");
     expect(body.querySelector(".review-actions > .field-error").textContent).toMatch(/gas limit[\s\S]*gas price/i);
     expect(app.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
@@ -713,7 +650,7 @@ describe("a Review's Confirm, the moment the Review is up", () => {
 
 // Hein's: arrival notices on a phone, asked for by the person, never by the wallet.
 describe("Tell me when it arrives, on a phone", () => {
-  const ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0";
+  const ANDROID = FIREFOX_ANDROID;
   // Sent in Firefox on a phone, its send on its way, the wallet answering where notices stand as `states` say, in
   // turn: what was asked of the wallet, and with what; what Sent says; whether it says notices are off; and the
   // button that asks for them, whatever it says.
@@ -752,8 +689,7 @@ describe("Tell me when it arrives, on a phone", () => {
     expect([shown.asked, shown.said(), Boolean(shown.ask())]).toEqual([["DUSK_UI_NOTICES"], [expect.stringMatching(/keep open tab/i)], true]);
     expect(shown.said().join(" ")).not.toMatch(/notice comes/i);
     expect(shown.said()).toEqual([KEEP_OPEN_TEXT]);
-    shown.ask().click();
-    await settle();
+    await click(shown.ask());
     expect(shown.asked).toEqual(["DUSK_UI_NOTICES", "DUSK_UI_NOTICES_ASK"]);
     // For the send on screen, which the app's Android looks for once the wallet's left.
     expect(shown.messages.at(-1)).toMatchObject({ type: "DUSK_UI_NOTICES_ASK", hash: HASH });
@@ -771,8 +707,7 @@ describe("Tell me when it arrives, on a phone", () => {
       expect(shown.said()).toContainEqual(expect.stringMatching(/notices are off/i));
       expect(shown.said().join(" ")).not.toMatch(/notices are on|notice comes/i);
     };
-    shown.ask().click();
-    await settle();
+    await click(shown.ask());
     // Off, said so; and the wallet told it was said.
     saysOff();
     expect(shown.asked).toContain("DUSK_UI_NOTICES_SAID");
@@ -781,8 +716,7 @@ describe("Tell me when it arrives, on a phone", () => {
     saysOff();
     expect(shown.asked.filter((type) => type === "DUSK_UI_NOTICES_ASK")).toHaveLength(1);
     // Asked again on its tap alone, for this send: then the notice comes, and nothing says they're off.
-    shown.ask().click();
-    await settle();
+    await click(shown.ask());
     expect(shown.messages.at(-1)).toMatchObject({ type: "DUSK_UI_NOTICES_ASK", again: true, hash: HASH });
     expect([shown.off(), shown.said()]).toEqual([false, [expect.stringMatching(/notice comes/i)]]);
     expect(shown.said().join(" ")).not.toMatch(/notices are off/i);
@@ -790,8 +724,7 @@ describe("Tell me when it arrives, on a phone", () => {
     // A new window's, where the wallet says it was said: the tap, and nothing asked by itself.
     const later = await draw(["off-said"]);
     expect([later.off(), Boolean(later.ask()), later.asked]).toEqual([false, true, ["DUSK_UI_NOTICES"]]);
-    later.ask().click();
-    await settle();
+    await click(later.ask());
     expect(later.messages.at(-1)).toMatchObject({ type: "DUSK_UI_NOTICES_ASK", again: true, hash: HASH });
   });
 

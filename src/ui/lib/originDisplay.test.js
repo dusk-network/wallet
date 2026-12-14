@@ -1,11 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreDom } from "../test-helpers/dom.js";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { installFakeDom } from "../testing/fakeDom.js";
 import { hasPunycodeHost, siteHostNodes, splitSiteHost } from "./originDisplay.js";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("originDisplay", () => {
   it("splits registrable domain (eTLD+1) across standard, multi-part, private, port, IP, localhost, and non-LDH subdomain hosts", () => {

@@ -1,3 +1,5 @@
+import { holdStorageLock } from "../shared/fixtures/host.js";
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_KEYS } from "../shared/storage.js";
@@ -141,20 +143,31 @@ vi.mock("../shared/settings.js", async () => {
   };
 });
 
+const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const PASSWORD = "Password123!";
+const createWallet = () => ({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: PASSWORD });
+const unlockWallet = () => ({ type: "DUSK_UI_UNLOCK", password: PASSWORD });
+
+function waitingPayment(walletId) {
+  return {
+    walletId,
+    nodeUrl: "https://nodes.dusk.network",
+    profileIndex: 0,
+    account: walletId,
+    privacy: "public",
+    to: "alice.dusk",
+    lux: "1000000000",
+    feeLux: "10000000",
+    memo: "",
+    at: Date.now(),
+  };
+}
+
 function installWebGlobals() {
-  const store = new Map();
   const storageListeners = new Set();
   const windowListeners = new Map();
-  const localStorage = {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => store.set(k, String(v)),
-    removeItem: (k) => store.delete(k),
-    clear: () => store.clear(),
-  };
+  const localStorage = memoryStorage();
   const lockQueues = new Map();
   const navigator = {
     locks: {
@@ -260,11 +273,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("rejects stale DUSK_UI_RESTORE_WALLET when vaultRevision changed in another tab, preserving the newer vault", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     expect(created.ok).toBe(true);
     const rev1 = currentWebVaultRevision();
 
@@ -280,7 +289,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // Missing expectedVaultRevision MUST also fail closed on web!
     const missingRev = await localSend({
       type: "DUSK_UI_RESTORE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      mnemonic: mnemonicA,
       password: "NewPassword123!",
     });
     expect(missingRev.error?.message).toMatch(/changed in another tab/i);
@@ -288,7 +297,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     const res = await localSend({
       type: "DUSK_UI_RESTORE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      mnemonic: mnemonicA,
       password: "NewPassword123!",
       expectedVaultRevision: rev1,
     });
@@ -299,11 +308,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("blocks DUSK_UI_SEND_TX and prePropagateFence immediately when ownership is taken by another tab, and preserves existing owner on wrong password", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     expect(created.ok).toBe(true);
     const leaseBefore = readWebSessionRecord();
     expect(leaseBefore.ownerTabId).toBeTruthy();
@@ -354,8 +359,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       { type: "DUSK_UI_SET_NODE_URL", nodeUrl: "https://testnet.nodes.dusk.network" },
       { type: "DUSK_UI_DROP_TX", hash: "0xabc" },
       { type: "DUSK_UI_RECHECK_TX", hash: "0xabc" },
-      { type: "DUSK_UI_SET_SEND_PASSWORD", password: "Password123!", limitLux: "100" },
-      { type: "DUSK_UI_SEND_PASSWORD_PROVE", password: "Password123!", params: { kind: "transfer", amount: "100" } },
+      { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "100" },
+      { type: "DUSK_UI_SEND_PASSWORD_PROVE", password: PASSWORD, params: { kind: "transfer", amount: "100" } },
       { type: "DUSK_UI_CONTACTS", op: "list" },
     ]) {
       const r = await localSend(fencedMsg);
@@ -371,11 +376,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("requires non-empty matching walletId on DUSK_UI_SET_ACCOUNT_NAME and DUSK_UI_REMEMBER_REQUEST", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     expect(created.ok).toBe(true);
     const walletId = created.accounts[0];
 
@@ -389,11 +390,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("locks synchronously on DUSK_UI_WEB_PAGEHIDE without touching WEB_SESSION and aborts in-flight unlock before ending other tabs' waiting sends", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     const rawBefore = env.localStorage.getItem(STORAGE_KEYS.WEB_SESSION);
 
@@ -430,23 +427,14 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       JSON.stringify({
         "send-live-other": {
           sendId: "send-live-other",
-          walletId,
-          nodeUrl: "https://nodes.dusk.network",
-          profileIndex: 0,
-          account: walletId,
-          privacy: "public",
-          to: "alice.dusk",
-          lux: "1000000000",
-          feeLux: "10000000",
-          memo: "",
-          at: Date.now(),
+          ...waitingPayment(walletId),
         },
       })
     );
 
     // Page hides while a subsequent unlock is in flight: unlock MUST fail closed, NOT claim WEB_SESSION,
     // and NOT mark another tab's live WAITING_SENDS record as ended ("claim" runs before endAbandonedWaitingSends)!
-    const unlockPromise = localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const unlockPromise = localSend(unlockWallet());
     await localSend({ type: "DUSK_UI_WEB_PAGEHIDE" });
     const unlockRes = await unlockPromise;
     expect(unlockRes.error?.message).toMatch(/wallet locked/i);
@@ -456,7 +444,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // Once a real unlock succeeds and claims ownership, waitingSendsOf surfaces the inactive
     // no-hash record as ended ("closed") without mutating/mislabeling shared storage.
-    const realUnlock = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const realUnlock = await localSend(unlockWallet());
     expect(realUnlock.ok).toBe(true);
     const { waitingSendsOf } = await import("../shared/waitingSends.js");
     const listed = await waitingSendsOf({ walletId, nodeUrl: "https://nodes.dusk.network" });
@@ -465,11 +453,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("seeds pending Moonlight nonces from BOTH TXS and handed-over WAITING_SENDS on unlock", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     const settings = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.SETTINGS) || "{}");
     const nodeUrl = settings.nodeUrl || "https://nodes.dusk.network";
@@ -503,7 +487,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     );
 
     engine.seedMoonlightNonces.mockClear();
-    const unlocked = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const unlocked = await localSend(unlockWallet());
     expect(unlocked.ok).toBe(true);
     expect(engine.seedMoonlightNonces).toHaveBeenCalled();
     const seeded = engine.seedMoonlightNonces.mock.calls[0][0];
@@ -513,11 +497,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("rejects stale or missing expectedVaultRevision on DUSK_UI_RESET_WALLET, preserving replacement vault with same password", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    await localSend(createWallet());
     const rev1 = currentWebVaultRevision();
 
     // Simulate another tab restoring a different wallet using the SAME password.
@@ -528,14 +508,14 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(rev2).not.toBe(rev1);
 
     // Missing expectedVaultRevision fails closed.
-    const missing = await localSend({ type: "DUSK_UI_RESET_WALLET", password: "Password123!" });
+    const missing = await localSend({ type: "DUSK_UI_RESET_WALLET", password: PASSWORD });
     expect(missing.error?.message).toMatch(/changed in another tab/i);
     expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(replacedVault);
 
     // Stale rev1 fails closed even with matching password!
     const stale = await localSend({
       type: "DUSK_UI_RESET_WALLET",
-      password: "Password123!",
+      password: PASSWORD,
       expectedVaultRevision: rev1,
     });
     expect(stale.error?.message).toMatch(/changed in another tab/i);
@@ -544,7 +524,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // Matching rev2 succeeds cleanly.
     const ok = await localSend({
       type: "DUSK_UI_RESET_WALLET",
-      password: "Password123!",
+      password: PASSWORD,
       expectedVaultRevision: rev2,
     });
     expect(ok.ok).toBe(true);
@@ -553,11 +533,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("fences slow DUSK_UI_RECHECK_TX writes so a tab revoked mid-lookup cannot overwrite the new owner's TXS status", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     const hash = "0xslowrecheck";
     env.localStorage.setItem(
@@ -597,11 +573,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
   it("enforces fail-closed default txStore write guard so direct forgetTxs/patchTxMeta (e.g. Activity settle) from a revoked tab cannot write tombstones", async () => {
     const { localSend } = await import("../wallet/localBus.js");
     const { forgetTxs, patchTxMeta } = await import("../shared/txStore.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     const hash = "0xactivitysettle";
     env.localStorage.setItem(
@@ -630,7 +602,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // operation holds it (never skips lock via shared depth!) and adoptLegacyTxs fails closed when revoked!
     const { adoptLegacyTxs } = await import("../shared/txStore.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
-    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    await localSend(unlockWallet());
     const legacyHash = "0xlegacytx";
     env.localStorage.setItem(
       STORAGE_KEYS.TXS,
@@ -693,11 +665,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const { send } = await import("../wallet/bus.js");
     const { render } = await import("../ui/popup/app.js");
 
-    const created = await send({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await send(createWallet());
     expect(created.ok).toBe(true);
     expect(engine.unlocked).toBe(true);
     expect(engine.prePropagateFence()).toBe(true);
@@ -720,11 +688,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("preserves shared WAITING_SENDS record when ownership is lost before followHandedOver persists TXS", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     await localSend({ type: "DUSK_UI_LOCK" });
 
@@ -735,16 +699,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       JSON.stringify({
         [sendId]: {
           sendId,
-          walletId,
-          nodeUrl: "https://nodes.dusk.network",
-          profileIndex: 0,
-          account: walletId,
-          privacy: "public",
-          to: "alice.dusk",
-          lux: "1000000000",
-          feeLux: "10000000",
-          memo: "",
-          at: Date.now(),
+          ...waitingPayment(walletId),
           hash: "0xhandedrace",
           nonce: "11",
         },
@@ -761,7 +716,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
         })
     );
 
-    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    await localSend(unlockWallet());
     await vi.waitFor(() => expect(handedOverStateMock).toHaveBeenCalledTimes(1));
 
     let finishSend;
@@ -799,11 +754,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("does NOT deadlock when followHandedOver queues a guarded WAITING_SENDS write while DUSK_UI_RESET_WALLET holds WALLET_LIFECYCLE_LOCK", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     await localSend({ type: "DUSK_UI_LOCK" });
 
@@ -813,16 +764,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       JSON.stringify({
         [sendId]: {
           sendId,
-          walletId,
-          nodeUrl: "https://nodes.dusk.network",
-          profileIndex: 0,
-          account: walletId,
-          privacy: "public",
-          to: "alice.dusk",
-          lux: "1000000000",
-          feeLux: "10000000",
-          memo: "",
-          at: Date.now(),
+          ...waitingPayment(walletId),
           hash: "0xdeadlockcheck",
           nonce: "15",
         },
@@ -838,7 +780,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
           finishCheck = () => resolve({ state: "absent" });
         })
     );
-    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    await localSend(unlockWallet());
     await vi.waitFor(() => expect(handedOverStateMock).toHaveBeenCalledTimes(1));
 
     const rev = currentWebVaultRevision();
@@ -854,7 +796,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // DUSK_UI_RESET_WALLET acquires WALLET_LIFECYCLE_LOCK and pauses in checkResetPassword.
     const resetPromise = localSend({
       type: "DUSK_UI_RESET_WALLET",
-      password: "Password123!",
+      password: PASSWORD,
       expectedVaultRevision: rev,
     });
     await atResetCheck;
@@ -876,11 +818,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("aborts DUSK_UI_RESET_WALLET when pagehide fires DURING checkResetPassword (after first gen check), preserving resetEpoch and vault", async () => {
     const { send, teardownWebPageSync } = await import("../wallet/bus.js");
-    await send({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    await send(createWallet());
     const rev = currentWebVaultRevision();
     const epochBefore = readWebResetEpoch();
     const vaultBefore = env.localStorage.getItem(STORAGE_KEYS.VAULT_V2);
@@ -897,7 +835,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     const resetPromise = send({
       type: "DUSK_UI_RESET_WALLET",
-      password: "Password123!",
+      password: PASSWORD,
       expectedVaultRevision: rev,
     });
     await atPasswordCheck;
@@ -913,8 +851,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("aborts DUSK_UI_RESTORE_WALLET when pagehide fires DURING getSettings (after post-walletIdOf gen check), preserving resetEpoch and vault", async () => {
     const { send, teardownWebPageSync } = await import("../wallet/bus.js");
-    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    await send({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
+    const mnemonic = mnemonicA;
+    await send({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: PASSWORD });
     await send({ type: "DUSK_UI_LOCK" });
     const rev = currentWebVaultRevision();
     const epochBefore = readWebResetEpoch();
@@ -957,8 +895,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("refuses DUSK_UI_UNLOCK if localStorage is cleared mid-decrypt (never claims ownership on empty vault)", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
+    const mnemonic = mnemonicA;
+    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: PASSWORD });
     await localSend({ type: "DUSK_UI_LOCK" });
 
     // Simulate external localStorage.clear() right after unlockVault() decrypts the vault.
@@ -966,7 +904,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.clear();
     };
     try {
-      const res = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+      const res = await localSend(unlockWallet());
       expect(res.error?.message).toMatch(/vault is missing|cleared/i);
       expect(engine.unlocked).toBe(false);
       expect(readWebSessionRecord()).toBeNull();
@@ -1010,7 +948,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     state.route = "onboard_create_phrase";
     state.onboard = {
       mode: "create",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      mnemonic: mnemonicA,
       password: "SuperSecretPassword1!",
       reveal: true,
     };
@@ -1030,11 +968,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("preserves WAITING_SENDS with hash/nonce if putTxMeta fails (e.g. quota error) after a successful send handover", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     const sendId = "send-quota-preserve";
     let handOverFn = null;
@@ -1075,11 +1009,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
   it("blocks revoked tab DUSK_UI_DROP_UNSENT from deleting WAITING_SENDS while queued on WALLET_LIFECYCLE_LOCK", async () => {
     const { localSend } = await import("../wallet/localBus.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     const walletId = created.accounts[0];
     env.localStorage.setItem(
       STORAGE_KEYS.WAITING_SENDS,
@@ -1161,12 +1091,11 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("awaits waiting-send settlement before completing DUSK_UI_LOCK or DUSK_UI_SWITCH_WALLET (even while WAITING_SENDS lock is held)", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const { withStorageLock } = await import("../shared/storageLock.js");
-    const m1 = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const m2 = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: m1, password: "Password123!" });
+    const m1 = mnemonicA;
+    const m2 = mnemonicB;
+    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: m1, password: PASSWORD });
     const wallet1 = created.accounts[0];
-    const added = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: m2, password: "Password123!" });
+    const added = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: m2, password: PASSWORD });
     expect(added.ok).toBe(true);
     const wallets = JSON.parse(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).wallets;
     const key1 = wallets[0].id;
@@ -1174,84 +1103,40 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // Switch back to wallet 1 (adding wallet 2 made wallet 2 active).
     await localSend({ type: "DUSK_UI_SWITCH_WALLET", walletKey: key1, index: 0 });
 
-    // Queue a waiting send on wallet 1 by rejecting first attempt with unreachableBeforeSent error.
-    const offlineErr = () => Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
-    engine.sendTransaction.mockRejectedValueOnce(offlineErr());
-    const send1 = localSend({
-      type: "DUSK_UI_SEND_TX",
-      sendId: "send-lock-settle",
-      walletId: wallet1,
-      params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
-    });
-    await new Promise((r) => setTimeout(r, 25));
+    // A lock and a switch must both wait for settlement while the journal is busy.
+    async function settleBefore(sendId, command, ended) {
+      engine.sendTransaction.mockRejectedValueOnce(Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } }));
+      const sending = localSend({
+        type: "DUSK_UI_SEND_TX", sendId, walletId: wallet1,
+        params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      const release = await holdStorageLock(STORAGE_KEYS.WAITING_SENDS);
+      let completed = false;
+      const changing = localSend(command).then(result => {
+        completed = true;
+        return result;
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(completed).toBe(false);
+      await release();
+      const result = await changing;
+      await sending.catch(() => {});
+      expect(result.ok).toBe(true);
+      expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))[sendId].ended).toBe(ended);
+    }
 
-    // Hold STORAGE_KEYS.WAITING_SENDS lock, then trigger DUSK_UI_LOCK.
-    let releaseLock1;
-    let enteredLock1;
-    const atLock1 = new Promise((r) => (enteredLock1 = r));
-    const hold1 = withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
-      enteredLock1();
-      await new Promise((r) => (releaseLock1 = r));
-    });
-    await atLock1;
-
-    let lockCompleted = false;
-    const lockPromise = localSend({ type: "DUSK_UI_LOCK" }).then((r) => {
-      lockCompleted = true;
-      return r;
-    });
-    await new Promise((r) => setTimeout(r, 25));
-    expect(lockCompleted).toBe(false);
-
-    releaseLock1();
-    await hold1;
-    const lockRes = await lockPromise;
-    await send1.catch(() => {});
-    expect(lockRes.ok).toBe(true);
-    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-lock-settle"].ended).toBe("locked");
-
-    // Re-unlock, queue a second waiting send, hold WAITING_SENDS lock, then trigger DUSK_UI_SWITCH_WALLET.
-    await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
-    engine.sendTransaction.mockRejectedValueOnce(offlineErr());
-    const send2 = localSend({
-      type: "DUSK_UI_SEND_TX",
-      sendId: "send-switch-settle",
-      walletId: wallet1,
-      params: { kind: "transfer", privacy: "public", to: "alice.dusk", amount: "1000000000" },
-    });
-    await new Promise((r) => setTimeout(r, 25));
-
-    let releaseLock2;
-    let enteredLock2;
-    const atLock2 = new Promise((r) => (enteredLock2 = r));
-    const hold2 = withStorageLock(STORAGE_KEYS.WAITING_SENDS, async () => {
-      enteredLock2();
-      await new Promise((r) => (releaseLock2 = r));
-    });
-    await atLock2;
-
-    let switchCompleted = false;
-    const switchPromise = localSend({ type: "DUSK_UI_SWITCH_WALLET", walletKey: key2, index: 0 }).then((r) => {
-      switchCompleted = true;
-      return r;
-    });
-    await new Promise((r) => setTimeout(r, 25));
-    expect(switchCompleted).toBe(false);
-
-    releaseLock2();
-    await hold2;
-    const switchRes = await switchPromise;
-    await send2.catch(() => {});
-    expect(switchRes.ok).toBe(true);
-    expect(JSON.parse(env.localStorage.getItem(STORAGE_KEYS.WAITING_SENDS))["send-switch-settle"].ended).toBe("switched");
+    await settleBefore("send-lock-settle", { type: "DUSK_UI_LOCK" }, "locked");
+    await localSend(unlockWallet());
+    await settleBefore("send-switch-settle", { type: "DUSK_UI_SWITCH_WALLET", walletKey: key2, index: 0 }, "switched");
   });
 
   it("registers a web pending-nullifier fence that survives pagehide and cross-tab takeover but aborts on reset or storage clear", async () => {
     const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
     const { createWebSessionController } = await import("./session.js");
 
-    const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: "Password123!" });
+    const mnemonic = mnemonicA;
+    await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic, password: PASSWORD });
 
     expect(typeof engine.pendingNullifierFence).toBe("function");
     const fence = engine.pendingNullifierFence();
@@ -1282,7 +1167,6 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("refuses Create and Restore session claim when VAULT_V2 is replaced during post-creation ensureEngineConfigured()", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const vaultB = JSON.stringify({ version: 2, wallets: [{ id: "vault-b", n: 1, data: "b", iv: "b", salt: "b", iterations: 900000 }] });
 
     // 1) DUSK_UI_CREATE_WALLET: replace VAULT_V2 during post-createVault ensureEngineConfigured().
@@ -1290,7 +1174,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, vaultB);
       settingsHooks.beforeGetSettings = null;
     };
-    const createRes = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    const createRes = await localSend(createWallet());
     expect(createRes.error?.message).toMatch(/changed in another tab/i);
     expect(engine.unlocked).toBe(false);
     expect(readWebSessionRecord()).toBeNull();
@@ -1298,7 +1182,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // 2) DUSK_UI_RESTORE_WALLET: seed clean vault, lock, then replace VAULT_V2 during post-createVault ensureEngineConfigured().
     env.localStorage.clear();
-    const seeded = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    const seeded = await localSend(createWallet());
     expect(seeded.ok).toBe(true);
     const rev = currentWebVaultRevision();
     await localSend({ type: "DUSK_UI_LOCK" });
@@ -1326,10 +1210,8 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("blocks Change password and Add wallet from recreating a cleared vault or clobbering a replacement vault during seal()", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-    const created = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    const created = await localSend(createWallet());
     expect(created.ok).toBe(true);
 
     // 1) External localStorage.clear() + storage event while DUSK_UI_CHANGE_PASSWORD awaits seal().
@@ -1347,7 +1229,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     try {
       const res = await localSend({
         type: "DUSK_UI_CHANGE_PASSWORD",
-        password: "Password123!",
+        password: PASSWORD,
         newPassword: "NewPassword123!",
       });
       expect(res.error?.message).toMatch(/wallet locked/i);
@@ -1362,7 +1244,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect(engine.unlocked).toBe(false);
 
     // 2) Silent external VAULT_V2 replacement (no storage event) during DUSK_UI_ADD_WALLET seal().
-    const created2 = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+    const created2 = await localSend(createWallet());
     expect(created2.ok).toBe(true);
     const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign", n: 1, data: "x", iv: "x", salt: "x", iterations: 900000 }] });
     let replacedOnce = false;
@@ -1378,7 +1260,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       const addRes = await localSend({
         type: "DUSK_UI_ADD_WALLET",
         mnemonic: mnemonicB,
-        password: "Password123!",
+        password: PASSWORD,
       });
       expect(addRes.error?.code).toBe(4100);
       expect(addRes.error?.message).toMatch(/wallet locked/i);
@@ -1392,7 +1274,6 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
   it("refuses Create and Restore when a foreign vault appears during seal() or before Restore clearVault()", async () => {
     const { localSend } = await import("../wallet/localBus.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign-seal", n: 1, data: "f", iv: "f", salt: "f", iterations: 900000 }] });
     const realEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
 
@@ -1407,7 +1288,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       return out;
     });
     try {
-      const res = await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" });
+      const res = await localSend(createWallet());
       expect(res.error?.message).toMatch(/already exists/i);
       expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBe(foreignVault);
       expect(engine.unlocked).toBe(false);
@@ -1417,7 +1298,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // 2) DUSK_UI_RESTORE_WALLET: foreign vault appears while createVault() awaits seal() -> requireEmpty rejects & keeps foreign vault.
     env.localStorage.clear();
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    expect((await localSend(createWallet())).ok).toBe(true);
     const rev1 = currentWebVaultRevision();
     await localSend({ type: "DUSK_UI_LOCK" });
     let plantedRestore = false;
@@ -1446,7 +1327,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     // 3) DUSK_UI_RESTORE_WALLET: silent replacement while clearVault() is queued on vaultLock is NOT deleted.
     const { withStorageLock } = await import("../shared/storageLock.js");
     env.localStorage.clear();
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    expect((await localSend(createWallet())).ok).toBe(true);
     const rev2 = currentWebVaultRevision();
     await localSend({ type: "DUSK_UI_LOCK" });
     let releaseVaultLock;
@@ -1485,21 +1366,19 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const { localSend, teardownWebPageSync } = await import("../wallet/localBus.js");
     const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
     const { serializeEncryptInfo } = await import("../shared/crypto.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
     // 1) DUSK_UI_REMOVE_WALLET happy path keeps ownership and updates vaultRevision; fenced clear blocks recreate.
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
-    const add1 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: "Password123!" });
+    expect((await localSend(createWallet())).ok).toBe(true);
+    const add1 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: PASSWORD });
     expect(add1.ok).toBe(true);
     const revBeforeRemove = currentWebVaultRevision();
-    const removed = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add1.result.walletKey, password: "Password123!" });
+    const removed = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add1.result.walletKey, password: PASSWORD });
     expect(removed.ok).toBe(true);
     expect(engine.unlocked).toBe(true);
     expect(currentWebVaultRevision()).not.toBe(revBeforeRemove);
 
     // Re-add second wallet, then wipe storage during resetUnlockFailures() (after openVault read `record`, right before writeV2).
-    const add2 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: "Password123!" });
+    const add2 = await localSend({ type: "DUSK_UI_ADD_WALLET", mnemonic: mnemonicB, password: PASSWORD });
     expect(add2.ok).toBe(true);
     const origRemoveItem = env.localStorage.removeItem.bind(env.localStorage);
     let clearedRemove = false;
@@ -1511,7 +1390,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       }
     };
     try {
-      const failRemove = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add2.result.walletKey, password: "Password123!" });
+      const failRemove = await localSend({ type: "DUSK_UI_REMOVE_WALLET", walletKey: add2.result.walletKey, password: PASSWORD });
       expect(failRemove.error?.code).toBe(4100);
       expect(failRemove.error?.message).toMatch(/wallet locked/i);
       expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
@@ -1525,7 +1404,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const realDecrypt = crypto.subtle.decrypt.bind(crypto.subtle);
     const seedPendingV1Unlock = async () => {
       env.localStorage.clear();
-      const v1Record = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
+      const v1Record = serializeEncryptInfo(await encryptMnemonic(mnemonicA, PASSWORD));
       env.localStorage.setItem(STORAGE_KEYS.VAULT, JSON.stringify(v1Record));
       // Fail the first VAULT_V2 write during unlock so unlock succeeds with v1Left = true.
       const origSet = env.localStorage.setItem.bind(env.localStorage);
@@ -1538,7 +1417,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
         origSet(k, v);
       };
       try {
-        const u = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+        const u = await localSend(unlockWallet());
         expect(u.ok).toBe(true);
       } finally {
         env.localStorage.setItem = origSet;
@@ -1549,7 +1428,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     };
 
     await seedPendingV1Unlock();
-    const movedChange = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+    const movedChange = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: PASSWORD, newPassword: "NewPassword123!" });
     expect(movedChange.ok).toBe(true);
     expect(env.localStorage.getItem(STORAGE_KEYS.VAULT)).toBeNull();
     expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeTruthy();
@@ -1567,7 +1446,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       return out;
     });
     try {
-      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: PASSWORD, newPassword: "NewPassword123!" });
       expect(res.error?.code).toBe(4100);
       expect(res.error?.message).toMatch(/wallet locked/i);
       expect(env.localStorage.getItem(STORAGE_KEYS.VAULT_V2)).toBeNull();
@@ -1578,7 +1457,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // 4) writeV2 verification failure after pagehide revocation does NOT perform a stale rollback write.
     env.localStorage.clear();
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    expect((await localSend(createWallet())).ok).toBe(true);
     const beforeRollbackRaw = env.localStorage.getItem(STORAGE_KEYS.VAULT_V2);
     let afterWriteRaw = null;
     let decryptCalls = 0;
@@ -1593,7 +1472,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       return realDecrypt(...args);
     });
     try {
-      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: "Password123!", newPassword: "NewPassword123!" });
+      const res = await localSend({ type: "DUSK_UI_CHANGE_PASSWORD", password: PASSWORD, newPassword: "NewPassword123!" });
       expect(res.error?.message).toMatch(/couldn't be saved/i);
       expect(afterWriteRaw).toBeTruthy();
       expect(afterWriteRaw).not.toBe(beforeRollbackRaw);
@@ -1609,14 +1488,12 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
     const { serializeEncryptInfo } = await import("../shared/crypto.js");
     const { withStorageLock } = await import("../shared/storageLock.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     const mnemonicV1 = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
 
     // 1) v1 + v2 coexist: replace v2 wallet with DIFFERENT mnemonic retaining the SAME id during unlock decryption.
-    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
-    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, "Password123!"));
-    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, "Password123!"));
+    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, PASSWORD));
+    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, PASSWORD));
+    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, PASSWORD));
     const initialV2 = { version: 2, wallets: [{ id: "shared-id", n: 1, ...sealedA }] };
     const replacedV2 = JSON.stringify({ version: 2, wallets: [{ id: "shared-id", n: 1, ...sealedB }] });
     env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(initialV2));
@@ -1633,7 +1510,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       return out;
     });
     try {
-      const unlockRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+      const unlockRes = await localSend(unlockWallet());
       expect(unlockRes.ok).toBeUndefined();
       expect(engine.unlocked).toBe(false);
       expect(readWebSessionRecord()).toBeNull();
@@ -1644,7 +1521,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // 2) Reset: replacing VAULT_V2 during checkResetPassword() aborts BEFORE beginDestructiveReset or clearVault().
     env.localStorage.clear();
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    expect((await localSend(createWallet())).ok).toBe(true);
     const revBeforeReset = currentWebVaultRevision();
     const epochBeforeReset = readWebResetEpoch();
     const foreignVault = JSON.stringify({ version: 2, wallets: [{ id: "foreign-reset", n: 1, ...sealedB }] });
@@ -1660,7 +1537,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     try {
       const res = await localSend({
         type: "DUSK_UI_RESET_WALLET",
-        password: "Password123!",
+        password: PASSWORD,
         expectedVaultRevision: revBeforeReset,
       });
       expect(res.error?.message).toMatch(/changed in another tab/i);
@@ -1672,7 +1549,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
 
     // 3) Reset: replacing VAULT_V2 while clearVault() is queued on vaultLock does NOT delete the replacement vault.
     env.localStorage.clear();
-    expect((await localSend({ type: "DUSK_UI_CREATE_WALLET", mnemonic: mnemonicA, password: "Password123!" })).ok).toBe(true);
+    expect((await localSend(createWallet())).ok).toBe(true);
     const revQueued = currentWebVaultRevision();
     const origClearPermissions = env.localStorage.removeItem.bind(env.localStorage);
     let releaseResetVaultLock;
@@ -1697,7 +1574,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     try {
       const resetPromise = localSend({
         type: "DUSK_UI_RESET_WALLET",
-        password: "Password123!",
+        password: PASSWORD,
         expectedVaultRevision: revQueued,
       });
       await clearVaultWaiting;
@@ -1719,7 +1596,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const revV1 = currentWebVaultRevision();
     const v1ResetRes = await localSend({
       type: "DUSK_UI_RESET_WALLET",
-      password: "Password123!",
+      password: PASSWORD,
       expectedVaultRevision: revV1,
     });
     expect(v1ResetRes.ok).toBe(true);
@@ -1732,13 +1609,11 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const { encryptMnemonic } = await import("../shared/fixtures/sealedPhrase.js");
     const { serializeEncryptInfo, utf8ToBytes } = await import("../shared/crypto.js");
     const { sha256Hex } = await import("../shared/bytes.js");
-    const mnemonicA = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const mnemonicB = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     const mnemonicV1 = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
 
-    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, "Password123!"));
-    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, "Password123!"));
-    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, "Password123!"));
+    const sealedA = serializeEncryptInfo(await encryptMnemonic(mnemonicA, PASSWORD));
+    const sealedB = serializeEncryptInfo(await encryptMnemonic(mnemonicB, PASSWORD));
+    const sealedV1 = serializeEncryptInfo(await encryptMnemonic(mnemonicV1, PASSWORD));
     const v1DeterministicId = `v1-${(await sha256Hex(utf8ToBytes(String(sealedV1.salt)))).slice(0, 32)}`;
 
     // 1) Coexisting live decryptable v2 wallet colliding with v1's deterministic ID (different phrase):
@@ -1747,7 +1622,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     const rawV1 = JSON.stringify(sealedV1);
     env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, collidingV2);
     env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
-    const collideRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const collideRes = await localSend(unlockWallet());
     expect(collideRes.ok).toBeUndefined();
     expect(engine.unlocked).toBe(false);
     expect(readWebSessionRecord()).toBeNull();
@@ -1768,7 +1643,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.setItem(STORAGE_KEYS.VAULT_V2, JSON.stringify(swapped));
       vaultHooks.afterUnlockVault = null;
     };
-    const postSwapRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const postSwapRes = await localSend(unlockWallet());
     expect(postSwapRes.error?.message).toMatch(/changed in another tab/i);
     expect(engine.unlocked).toBe(false);
     expect(readWebSessionRecord()).toBeNull();
@@ -1780,7 +1655,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.setItem(STORAGE_KEYS.RESET_PENDING, JSON.stringify({ at: Date.now() }));
       vaultHooks.afterUnlockVault = null;
     };
-    const postRpRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const postRpRes = await localSend(unlockWallet());
     expect(postRpRes.error?.message).toMatch(/changed in another tab/i);
     expect(engine.unlocked).toBe(false);
     expect(readWebSessionRecord()).toBeNull();
@@ -1796,7 +1671,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       env.localStorage.setItem(STORAGE_KEYS.VAULT, rawV1);
       vaultHooks.afterUnlockVault = null;
     };
-    const revertedMigRes = await localSend({ type: "DUSK_UI_UNLOCK", password: "Password123!" });
+    const revertedMigRes = await localSend(unlockWallet());
     expect(revertedMigRes.error?.message).toMatch(/changed in another tab/i);
     expect(engine.unlocked).toBe(false);
     expect(readWebSessionRecord()).toBeNull();
@@ -1852,11 +1727,7 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     );
     const { localSend } = await import("../wallet/localBus.js");
     const { approveOrigin, getPermissions } = await import("../shared/permissions.js");
-    const created = await localSend({
-      type: "DUSK_UI_CREATE_WALLET",
-      mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      password: "Password123!",
-    });
+    const created = await localSend(createWallet());
     expect(created.ok).toBe(true);
     const walletId = created.accounts[0];
     const account = created.accounts[0];

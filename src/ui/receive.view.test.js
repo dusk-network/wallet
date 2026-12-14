@@ -1,3 +1,6 @@
+import { coingecko } from "./test-helpers/prices.js";
+import { ACCOUNT, SECOND as SENDER } from "./test-helpers/wallet.js";
+import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
 import { requestMessage } from "@dusk-network/app-core/payment-links";
 import { inCurrency } from "@dusk-network/app-core/prices";
@@ -37,8 +40,6 @@ vi.mock("@duskdomains/sdk/lens-reader", async (importOriginal) => ({
   createLensReader: vi.fn(),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 
@@ -48,14 +49,6 @@ const overview = {
   addresses: [ADDRESS],
   selectedAccountIndex: 0,
 };
-
-// DUSK's price now as CoinGecko gives it, the one place a mainnet screen reads it from (app-core's /prices):
-// nothing in these tests leaves the machine.
-const coingecko = vi.fn(async (url) => {
-  if (!String(url).startsWith("https://api.coingecko.com/api/v3/coins/dusk-network?")) throw new TypeError("Nothing else answers in this test");
-  const market_data = { current_price: { eur: 0.060722, gbp: 0.0529, usd: 0.0703 }, last_updated: new Date().toISOString() };
-  return { ok: true, status: 200, text: async () => JSON.stringify({ market_data }) };
-});
 
 let dom;
 
@@ -68,10 +61,7 @@ beforeEach(() => {
   lookupShieldedName.mockResolvedValue(null);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // Renders Receive as the popup does, and finds the parts the tests read.
 async function receive(tab, { state = { receive: { tab } }, ov = overview } = {}) {
@@ -93,8 +83,7 @@ async function receive(tab, { state = { receive: { tab } }, ov = overview } = {}
 // Presses a copy button: what it put on the clipboard, if anything.
 async function copiedBy(button) {
   dom.clipboard.writeText.mockClear();
-  button.click();
-  await settle();
+  await click(button);
   return dom.clipboard.writeText.mock.calls.at(-1)?.[0];
 }
 
@@ -103,10 +92,6 @@ async function copiedBy(button) {
 const requestCopy = () => dom.document.body.querySelector(".receive-request button[data-label]");
 const addressShare = () => dom.document.body.querySelectorAll(".receive-address-actions button").find((b) => !b.hasAttribute("data-label"));
 const qrDownload = () => dom.document.body.querySelectorAll(".receive-address-actions button").at(-1);
-
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 
 // What Copy and Share give for a request, each value written here: the line a person reads, first, led by who asks,
 // holding the amount asked, exactly (none where any amount will do), the test network and the memo; then the exact
@@ -120,6 +105,15 @@ function expectRequest(text, { amount = "", lux = null, name = null, network = "
   if (name) expect(line.slice(0, name.length + 1)).toBe(`${name} `);
   for (const value of [network, memo].filter(Boolean)) expect(line).toMatch(exactly(value));
   expect(text).toBe(requestMessage({ lux, memo, link, name, network }));
+}
+
+function androidApp() {
+  dom.document.body.dataset.runtime = "tauri";
+  dom.window.matchMedia = () => ({ matches: true });
+  const invoke = vi.fn(async () => null);
+  dom.window.__TAURI_INTERNALS__ = { invoke };
+  vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+  return invoke;
 }
 
 describe("receive", () => {
@@ -179,8 +173,7 @@ describe("receive", () => {
     state.receive.amountDusk = "1.5";
     await receive("public", { state });
     expect(requestCopy().disabled).toBe(false);
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // A line a person reads, then the web wallet's Send on the network it's for, which survives email and chat.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1.5 DUSK",
@@ -194,8 +187,7 @@ describe("receive", () => {
   it("copies a shielded request with its memo, and the dusk: link where the network has no web wallet", async () => {
     const state = { receive: { tab: "shielded", requestOpen: true, amountDusk: "", memo: "Factura 33" } };
     await receive("shielded", { state });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // Its memo, and no amount: any will do.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       memo: "Factura 33",
@@ -205,8 +197,7 @@ describe("receive", () => {
     // A chain there's no file for: nothing to open, so the link a wallet reads.
     state.receive.tab = "public";
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://node.example", chainId: 42 } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], { memo: "Factura 33", link: `dusk:public-${ACCOUNT}@dusk:42?memo=Factura+33` });
   });
 
@@ -214,8 +205,7 @@ describe("receive", () => {
   it("copies a request with the name given the profile here, where it has no .dusk name", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.02", memo: "chicken rice" } };
     await receive("public", { state, ov: { ...overview, networkName: "Testnet", accountNames: { 0: "Chen" } } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // Who asks, for what, on which test network, and its memo.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "0.02 DUSK",
@@ -230,8 +220,7 @@ describe("receive", () => {
   it("asks for a network by the chain a custom node signs for", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "1", memo: "" } };
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://node.example", chainId: 1 } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1 DUSK",
       lux: 1_000_000_000n,
@@ -243,8 +232,7 @@ describe("receive", () => {
   it("says what a request asks comes to in your currency on mainnet, with the price's time, the link still in DUSK, and nothing on testnet", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "es-ES" });
     // DUSK's price as the stub above gives it, read now: its time is this.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-10T09:30:00Z"));
+    freezeDate(new Date("2026-11-10T09:30:00Z"));
     const quote = { at: Date.now(), currency: "EUR", price: 0.060722 };
     const shown = (selector) => {
       const el = dom.document.body.querySelector(selector);
@@ -261,8 +249,7 @@ describe("receive", () => {
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://nodes.dusk.network" } });
     await vi.waitFor(() => expect(shown(".receive-in-currency")).not.toBe(""));
     inEuros(shown(".receive-in-currency"));
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // What's asked stays in DUSK.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "30 DUSK",
@@ -283,8 +270,7 @@ describe("receive", () => {
   it("asks for the amount a decimal comma writes", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "1,5", memo: "" } };
     await receive("public", { state });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1.5 DUSK",
       lux: 1_500_000_000n,
@@ -329,8 +315,7 @@ describe("receive", () => {
       expect(readings().map(visibleText)).toEqual(["1.2340 DUSK", "1234 DUSK"]);
       expect(requestCopy().disabled).toBe(true);
       // A reading tapped: in the field, which asks nothing, and the request can go.
-      readings()[0].click();
-      await settle();
+      await click(readings()[0]);
       expect([dom.document.body.querySelector(".receive-request input").value, amountError(), requestCopy().disabled]).toEqual(["1.2340", "", false]);
     });
 
@@ -338,8 +323,7 @@ describe("receive", () => {
       inLanguage("en-US");
       await receive("public", { state: open({ amountDusk: "1." }) });
       expect(amountError()).toBe("");
-      requestCopy().click();
-      await settle();
+      await click(requestCopy());
       expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
         amount: "1 DUSK",
         lux: 1_000_000_000n,
@@ -393,10 +377,7 @@ describe("receive", () => {
 
   // Lena's: the app offered no dusk: link, which opens the app's own Send.
   it("copies the app's dusk: link in the app, of the account or of the request", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    dom.window.__TAURI_INTERNALS__ = { invoke: vi.fn(async () => null) };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    androidApp();
     // The copy by the address that isn't the address's own.
     const appLink = () => dom.document.body.querySelectorAll(".receive-address-actions button[data-label]").find((b) => !b.classList.contains("receive-copy-address"));
     await receive("public");
@@ -407,8 +388,7 @@ describe("receive", () => {
 
   // Sofía's, Chen's and Lena's: every QR named alike, without a label, and the message naming an older file.
   it("saves a request's QR in the app named by what it asks and when, its code the request's, the lines under it what it asks and whom it pays, and says the name Android gave it", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 10, 4, 12));
+    freezeDate(new Date(2026, 10, 10, 4, 12));
     // A canvas that keeps what's written on it, a picture that loads, and the code each picture is drawn from.
     const written = [];
     const drawn = [];
@@ -457,11 +437,7 @@ describe("receive", () => {
 
   // Sofía's: Share sent one bare long web link; and then the client got only a ~270-character link, no sentence.
   it("shares a request in the app as a line of who asks for what, and its link", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.03", memo: "Invoice 2026-115" } };
     const actions = { render: vi.fn(async () => {}), showToast: vi.fn() };
     lookupPrimaryName.mockResolvedValue("sofiadesign.dusk");
@@ -514,7 +490,7 @@ describe("the requests made here", () => {
   const HOUR = 3_600_000;
   // What came in, as the archive's history gives it.
   const paidIn = (hash, value, memo, at, blockHeight = 4_687_000) =>
-    entryOf({ blockHeight, counterparty: "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz", direction: "in", hash, memo, timestamp: at, value });
+    entryOf({ blockHeight, counterparty: SENDER, direction: "in", hash, memo, timestamp: at, value });
   const kept = (fields) => ({ at: T0, id: fields.id, lux: null, memo: "", network: "testnet", to: ACCOUNT, ...fields });
   const link = (lux, memo) => `https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ACCOUNT}&amount=${lux}&memo=${memo.replaceAll(" ", "+")}&network=testnet`;
   const rows = () => dom.document.body.querySelectorAll(".request-row");
@@ -554,8 +530,14 @@ describe("the requests made here", () => {
   };
   // A payment's Send back: its button that isn't See payment.
   const sendBack = (payment) => payment.querySelectorAll("button").find((b) => !b.classList.contains("chain-link"));
+  function requestActions(state, ov) {
+    const render = vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions })));
+    const actions = { render, showToast: vi.fn() };
+    return actions;
+  }
+
   const draw = async (state) => {
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(unlocked, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, unlocked);
     await actions.render();
     await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
     await actions.render();
@@ -601,16 +583,14 @@ describe("the requests made here", () => {
     expect(items[KEY][ACCOUNT]).toEqual([expect.objectContaining({ lux: "1250000000", memo: "Factura 33", network: "testnet", to: ACCOUNT })]);
 
     // The same one copied again is the same request.
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expect(items[KEY][ACCOUNT]).toHaveLength(1);
 
     // Sofía's and Chen's: the list's Copy link gave the bare link. Its Copy request gives what the form's gave.
     const fromForm = dom.clipboard.writeText.mock.lastCall?.[0];
     expectRequest(fromForm, { amount: "1.25 DUSK", lux: 1_250_000_000n, memo: "Factura 33", link: link("1.25", "Factura 33") });
     dom.clipboard.writeText.mockClear();
-    copyOf(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
     expect(dom.clipboard.writeText.mock.calls).toEqual([[fromForm]]);
   });
 
@@ -630,8 +610,7 @@ describe("the requests made here", () => {
 
     // Nothing copied yet: asked first, on the form itself.
     dom.clipboard.writeText.mockClear();
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectAskedPaid(askedIn(form()));
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     // Kept through a redraw; Cancel, and nothing is copied.
@@ -641,8 +620,7 @@ describe("the requests made here", () => {
     expect(askedIn(form())).toBe("");
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     // Copy anyway: the request it was asked with, as before, and no second request.
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     answer(0);
     await settle();
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.01 DUSK", lux: 10_000_000n, memo: "Factura 2026-151", link: link("0.01", "Factura 2026-151") });
@@ -650,8 +628,7 @@ describe("the requests made here", () => {
     expect(items[KEY][ACCOUNT].map((r) => r.id)).toEqual(["a"]);
     expect(shown().map((row) => row.state)).toEqual(["Paid"]);
     // Its QR too: asked first.
-    qrDownload().click();
-    await settle();
+    await click(qrDownload());
     const asks = dom.document.body.querySelectorAll(".request-paid-ask").filter(isShown);
     expect(asks).toHaveLength(1);
     expectAskedPaid(asks[0].querySelector(".request-paid-ask__text").textContent);
@@ -660,11 +637,7 @@ describe("the requests made here", () => {
   // Sofía's, Nandini's, Marek's and Chen's: a request in the list paid already said only "Copied" as its Copy link
   // gave it out again, and its Share sent a fresh "asks you to pay".
   it("says on a paid request's card that it was paid, and when, beside its Copy and Share, which ask first there", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" }), kept({ id: "b", lux: "20000000", memo: "Factura 118", at: T0 + 30_000 })] };
     const entries = [paidIn("a2".repeat(32), "16000000", "Factura 117", T0 + 2 * HOUR, 4_687_100), paidIn("a1".repeat(32), "16000000", "Factura 117", T0 + HOUR, 4_687_000)];
     const state = { route: "receive", receive: { tab: "public" }, activity: { key: activityKey(unlocked), entries, names: new Map() } };
@@ -677,8 +650,7 @@ describe("the requests made here", () => {
     expect(paidLine).toContain(whenAtText(T0 + HOUR));
     expect(waiting.querySelector(".request-row__paid")).toBeNull();
 
-    actionsOf(paid).at(-2).click();
-    await settle();
+    await click(actionsOf(paid).at(-2));
     expectAskedPaid(askedIn(rows()[0]));
     expect(invoke.mock.calls.some(([cmd]) => cmd === "share_text")).toBe(false);
     anywayIn(rows()[0]).click();
@@ -686,29 +658,22 @@ describe("the requests made here", () => {
     const [, shared] = invoke.mock.calls.find(([cmd]) => cmd === "share_text");
 
     dom.clipboard.writeText.mockClear();
-    copyOf(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     await actions.render();
     expectAskedPaid(askedIn(rows()[0]));
-    anywayIn(rows()[0]).click();
-    await settle();
+    await click(anywayIn(rows()[0]));
     // Sofía's and Chen's: Copy link gave the bare link, Share the whole message. Copy request gives what Share gives.
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(shared.text);
     expectRequest(shared.text, { amount: "0.016 DUSK", lux: 16_000_000n, memo: "Factura 117", link: link("0.016", "Factura 117") });
     // One not paid gives its request at once.
-    copyOf(rows()[1]).click();
-    await settle();
+    await click(copyOf(rows()[1]));
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.02 DUSK", lux: 20_000_000n, memo: "Factura 118", link: link("0.02", "Factura 118") });
   });
 
   // Chen's and Sofía's: the requests in the list had Copy link and Remove, and their Share was up by the address.
   it("shares each request in the list in the app from beside its Copy request, as it was asked, and copies the same", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     // Two waiting: the one picked gives its own request, not the other's.
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" }), kept({ id: "b", lux: "20000000", memo: "Factura 118", at: T0 + 30_000 })] };
     await draw({ receive: { tab: "public" } });
@@ -719,8 +684,7 @@ describe("the requests made here", () => {
     expectRequest(args.text, { amount: "0.02 DUSK", lux: 20_000_000n, memo: "Factura 118", link: link("0.02", "Factura 118") });
     // Sofía's and Chen's: its copy gave the bare link. It gives what Share gives.
     dom.clipboard.writeText.mockClear();
-    copyOf(card()).click();
-    await settle();
+    await click(copyOf(card()));
     expect(dom.clipboard.writeText.mock.calls).toEqual([[args.text]]);
   });
 
@@ -815,7 +779,7 @@ describe("the requests made here", () => {
 
     // With balances hidden, what came in is too.
     const hiddenState = { receive: { tab: "public" }, activity: state.activity };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView({ ...unlocked, hideBalances: true }, { state: hiddenState, actions }))), showToast: vi.fn() };
+    const actions = requestActions(hiddenState, { ...unlocked, hideBalances: true });
     await actions.render();
     await vi.waitFor(() => expect(hiddenState.requests?.loaded).toBe(true));
     await actions.render();
@@ -833,7 +797,6 @@ describe("the requests made here", () => {
   // Sofía's: after Send back, the request still offered it, and said nothing of it.
   it("says when a payment was sent back, and offers no Send back for it again; and copies the request", async () => {
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" })] };
-    const SENDER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
     const entries = [
       // The refund, after the second payment, in a later block.
       entryOf({ blockHeight: 4_687_200, counterparty: SENDER, direction: "out", hash: "b1".repeat(32), memo: "Refund: Factura 117", timestamp: T0 + 3 * HOUR, value: "16000000" }),
@@ -851,17 +814,14 @@ describe("the requests made here", () => {
     expect(sentBack).toContain(whenAtText(T0 + 3 * HOUR, Date.now(), { seconds: true }));
 
     // The request, its words and link, to copy again (the web wallet's list has it), once it's said it was paid already.
-    copyOf(rows()[0]).click();
-    await settle();
-    anywayIn(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
+    await click(anywayIn(rows()[0]));
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.016 DUSK", lux: 16_000_000n, memo: "Factura 117", link: link("0.016", "Factura 117") });
   });
 
   it("sends back a payment that paid a request again: to whoever sent it, what it brought, with the request's memo", async () => {
     // Sofia's: paid twice, and no way to refund but filling Send in by hand.
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 2026-074 Ilustración" })] };
-    const SENDER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
     const entries = [paidIn("a1".repeat(32), "16000000", "Factura 2026-074 Ilustración", T0 + HOUR), paidIn("a2".repeat(32), "16000000", "Factura 2026-074 Ilustración", T0 + 2 * HOUR)];
     const state = { route: "receive", receive: { tab: "public" }, activity: { key: activityKey(unlocked), entries, names: new Map() } };
     await draw(state);
@@ -873,7 +833,7 @@ describe("the requests made here", () => {
 
     // With balances hidden, the same: Send and its Review show the amount, as every flow does.
     const hiddenState = { route: "receive", receive: { tab: "public" }, activity: state.activity };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView({ ...unlocked, hideBalances: true }, { state: hiddenState, actions }))), showToast: vi.fn() };
+    const actions = requestActions(hiddenState, { ...unlocked, hideBalances: true });
     await actions.render();
     await vi.waitFor(() => expect(hiddenState.requests?.loaded).toBe(true));
     await actions.render();
@@ -924,7 +884,7 @@ describe("the requests made here", () => {
     const on = (nodeUrl, chainId) => ({ ...unlocked, nodeUrl, chainId });
     const drawOn = async (ov) => {
       const state = { receive: { tab: "public" }, activity: { key: activityKey(ov), entries: entries.map((entry) => ({ ...entry })), names: new Map() } };
-      const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+      const actions = requestActions(state, ov);
       await actions.render();
       await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
       await actions.render();
@@ -952,7 +912,7 @@ describe("the requests made here", () => {
     const on = (chainId) => ({ ...unlocked, nodeUrl: `https://node-${chainId}.example`, chainId });
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.5", memo: "r17" } };
     const drawOn = async (chainId) => {
-      const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(on(chainId), { state, actions }))), showToast: vi.fn() };
+      const actions = requestActions(state, on(chainId));
       await actions.render();
       await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
       await actions.render();
@@ -983,7 +943,7 @@ describe("the requests made here", () => {
       receive: { tab: "public" },
       activity: { key: activityKey(ov), walletId: ACCOUNT, nodeUrl: ov.nodeUrl, profileIndex: 0, account: ACCOUNT, entries: [first], loaded: true, limit: 50, history, names: new Map(), checked: new Set(), shielded: [], shieldedAsked: true, shieldedReadAt: Date.now(), send: vi.fn(async () => ({})), epoch: Promise.resolve(1), txEpoch: Promise.resolve(1) },
     };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, ov);
     await actions.render();
     await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Paid"]));
 
@@ -1007,7 +967,7 @@ describe("the requests made here", () => {
       receive: { tab: "shielded" },
       activity: { key: activityKey(ov), walletId: ACCOUNT, nodeUrl: ov.nodeUrl, profileIndex: 0, account: ACCOUNT, entries: [], loaded: true, limit: 50, history, names: new Map(), checked: new Set(), shielded: [], shieldedAsked: true, shieldedReadAt: Date.now(), send, epoch: Promise.resolve(1), txEpoch: Promise.resolve(1) },
     };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, ov);
     await actions.render();
     await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Waiting"]));
 

@@ -1,3 +1,4 @@
+import { restoreDom, visibility } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CLICK_GUARD_MS, guarded, screenShown } from "./clickGuard.js";
@@ -11,251 +12,167 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("clickGuard", () => {
-  it("ignores clicks within CLICK_GUARD_MS of screenShown and allows clicks after", () => {
-    const onClick = vi.fn(() => "ok");
+  const advance = (ms) => vi.setSystemTime(Date.now() + ms);
+  const press = (type, props) => dom.document.dispatchEvent(fakeEvent(type, props));
+  const resize = () => dom.window.dispatchEvent(fakeEvent("resize"));
+
+  function guard(isTrusted = true) {
+    const onClick = vi.fn(() => "approved");
     const handler = guarded(onClick);
-
-    screenShown();
-    const early = fakeEvent("click", { isTrusted: true });
-    expect(handler(early)).toBeUndefined();
-    expect(early.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
-
-    pastClickGuard();
-    const ok = fakeEvent("click", { isTrusted: true });
-    expect(handler(ok)).toBe("ok");
-    expect(ok.defaultPrevented).toBe(false);
-    expect(onClick).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves programmatic Enter-to-submit clicks (isTrusted: false) after CLICK_GUARD_MS while blocking them during cooldown", () => {
-    const onClick = vi.fn(() => "submitted");
-    const handler = guarded(onClick);
-
-    // Mirrors send-password Enter, Type MAX Enter, and submitOnGasEnter calling approveBtn.click()
-    screenShown();
-    const earlyEnterClick = fakeEvent("click", { isTrusted: false });
-    expect(handler(earlyEnterClick)).toBeUndefined();
-    expect(earlyEnterClick.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
-
-    pastClickGuard();
-    const afterCooldown = fakeEvent("click", { isTrusted: false });
-    expect(handler(afterCooldown)).toBe("submitted");
-    expect(afterCooldown.defaultPrevented).toBe(false);
-    expect(onClick).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["focus", "pageshow", "resize"])(
-    "re-arms the guard when window receives %s",
-    (eventName) => {
-      const onClick = vi.fn();
-      const handler = guarded(onClick);
-
-      screenShown();
-      pastClickGuard();
-
-      dom.window.dispatchEvent(fakeEvent(eventName));
-      const blocked = fakeEvent("click", { isTrusted: true });
-      handler(blocked);
-      expect(blocked.defaultPrevented).toBe(true);
-      expect(onClick).not.toHaveBeenCalled();
-
-      vi.setSystemTime(Date.now() + CLICK_GUARD_MS);
-      handler(fakeEvent("click", { isTrusted: true }));
-      expect(onClick).toHaveBeenCalledTimes(1);
+    let approvals = 0;
+    function check(allowed) {
+      const event = fakeEvent("click", { isTrusted });
+      expect(handler(event)).toBe(allowed ? "approved" : undefined);
+      expect(event.defaultPrevented).toBe(!allowed);
+      if (allowed) approvals++;
+      expect(onClick).toHaveBeenCalledTimes(approvals);
     }
-  );
+    return { blocked: () => check(false), approved: () => check(true) };
+  }
 
-  it("re-arms the guard when visualViewport resizes (mobile virtual keyboard layout shift)", () => {
-    const vvListeners = [];
-    dom.window.visualViewport = {
-      addEventListener(type, fn) {
-        vvListeners.push({ type, fn });
-      },
-    };
-    const onClick = vi.fn();
-    const handler = guarded(onClick);
-
+  // Enter in Send password, Type MAX and the gas editor all call button.click().
+  it.each([true, false])("holds both pointer and programmatic clicks until the boundary (trusted %s)", (trusted) => {
+    const { blocked, approved } = guard(trusted);
     screenShown();
-    pastClickGuard();
-
-    for (const l of vvListeners) {
-      if (l.type === "resize") l.fn(fakeEvent("resize"));
-    }
-    const blocked = fakeEvent("click", { isTrusted: true });
-    handler(blocked);
-    expect(blocked.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
-
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS);
-    handler(fakeEvent("click", { isTrusted: true }));
-    expect(onClick).toHaveBeenCalledTimes(1);
+    blocked();
+    advance(CLICK_GUARD_MS - 1);
+    blocked();
+    advance(1);
+    approved();
   });
 
-  it("re-arms on visibilitychange when returning to visible, but not when going hidden", () => {
-    const onClick = vi.fn();
-    const handler = guarded(onClick);
+  function viewport() {
+    const listeners = [];
+    dom.window.visualViewport = { addEventListener: (type, fn) => listeners.push({ type, fn }) };
+    return listeners;
+  }
 
+  it.each(["focus", "pageshow", "resize", "visualViewport"])("re-arms on %s", (source) => {
+    const listeners = viewport();
+    const { blocked, approved } = guard();
     screenShown();
     pastClickGuard();
+    if (source === "visualViewport") {
+      for (const { type, fn } of listeners) if (type === "resize") fn(fakeEvent(type));
+    } else dom.window.dispatchEvent(fakeEvent(source));
+    blocked();
+    pastClickGuard();
+    approved();
+  });
 
+  it("re-arms on returning to visible, but not when going hidden", () => {
+    const { blocked, approved } = guard();
+    screenShown();
+    pastClickGuard();
     dom.document.hidden = true;
-    dom.document.visibilityState = "hidden";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-    handler(fakeEvent("click", { isTrusted: true }));
-    expect(onClick).toHaveBeenCalledTimes(1);
-
+    visibility(dom.document, "hidden");
+    approved();
     dom.document.hidden = false;
-    dom.document.visibilityState = "visible";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-
-    const blocked = fakeEvent("click", { isTrusted: true });
-    handler(blocked);
-    expect(blocked.defaultPrevented).toBe(true);
-    expect(onClick).toHaveBeenCalledTimes(1);
-
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS);
-    handler(fakeEvent("click", { isTrusted: true }));
-    expect(onClick).toHaveBeenCalledTimes(2);
+    visibility(dom.document, "visible");
+    blocked();
+    pastClickGuard();
+    approved();
   });
 
   it("attaches window/document/visualViewport listeners only once per document", () => {
-    const vvListeners = [];
-    dom.window.visualViewport = {
-      addEventListener(type, fn) {
-        vvListeners.push({ type, fn });
-      },
-    };
+    const listeners = viewport();
+    const counts = () => [dom.window._listeners.length, dom.document._listeners.length, listeners.length];
     screenShown();
-    const windowCount = dom.window._listeners.length;
-    const docCount = dom.document._listeners.length;
-    const vvCount = vvListeners.length;
-
+    const first = counts();
+    expect(first.every(Boolean)).toBe(true);
     screenShown();
     screenShown();
-
-    expect(dom.window._listeners.length).toBe(windowCount);
-    expect(dom.document._listeners.length).toBe(docCount);
-    expect(vvListeners.length).toBe(vvCount);
+    expect(counts()).toEqual(first);
   });
 
   it("rejects press-and-hold clicks (mousedown or Space) started inside the cooldown and released after", () => {
-    const onClick = vi.fn(() => "approved");
-    const handler = guarded(onClick);
+    const { blocked, approved } = guard();
 
     screenShown();
-    vi.setSystemTime(Date.now() + 20);
-    dom.document.dispatchEvent(fakeEvent("mousedown"));
+    advance(20);
+    press("mousedown");
 
     // Released well past CLICK_GUARD_MS: still rejected because press began during cooldown.
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 200);
-    const heldMouse = fakeEvent("click", { isTrusted: true });
-    expect(handler(heldMouse)).toBeUndefined();
-    expect(heldMouse.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    advance(CLICK_GUARD_MS + 200);
+    blocked();
 
     // Same for Space press-and-hold starting during cooldown.
     screenShown();
-    vi.setSystemTime(Date.now() + 10);
-    dom.document.dispatchEvent(fakeEvent("keydown", { key: " ", repeat: false }));
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 200);
-    const heldSpace = fakeEvent("click", { isTrusted: true });
-    expect(handler(heldSpace)).toBeUndefined();
-    expect(heldSpace.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    advance(10);
+    press("keydown", { key: " ", repeat: false });
+    advance(CLICK_GUARD_MS + 200);
+    blocked();
 
     // Fresh press after cooldown succeeds.
-    dom.document.dispatchEvent(fakeEvent("mousedown"));
-    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
-    expect(onClick).toHaveBeenCalledTimes(1);
+    press("mousedown");
+    approved();
   });
 
   it("rejects press-and-hold started before a focus/resize re-arm and held-Enter auto-repeat", () => {
-    const onClick = vi.fn(() => "approved");
-    const handler = guarded(onClick);
+    const { blocked, approved } = guard();
 
     screenShown();
     pastClickGuard();
 
     // Pointer press begins before resize re-arms the guard, then releases after cooldown.
-    dom.document.dispatchEvent(fakeEvent("pointerdown"));
-    vi.setSystemTime(Date.now() + 30);
-    dom.window.dispatchEvent(fakeEvent("resize"));
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 100);
-    const acrossRearm = fakeEvent("click", { isTrusted: true });
-    expect(handler(acrossRearm)).toBeUndefined();
-    expect(acrossRearm.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    press("pointerdown");
+    advance(30);
+    resize();
+    advance(CLICK_GUARD_MS + 100);
+    blocked();
 
     // Held Enter auto-repeat crossing the cooldown boundary must never approve.
     screenShown();
-    vi.setSystemTime(Date.now() + 10);
-    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: false }));
-    expect(handler(fakeEvent("click", { isTrusted: true }))).toBeUndefined();
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 10);
-    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: true }));
-    const repeatClick = fakeEvent("click", { isTrusted: true });
-    expect(handler(repeatClick)).toBeUndefined();
-    expect(repeatClick.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    advance(10);
+    press("keydown", { key: "Enter", repeat: false });
+    blocked();
+    advance(CLICK_GUARD_MS + 10);
+    press("keydown", { key: "Enter", repeat: true });
+    blocked();
 
     // Releasing Enter and pressing freshly after cooldown succeeds.
-    dom.document.dispatchEvent(fakeEvent("keyup", { key: "Enter" }));
-    dom.document.dispatchEvent(fakeEvent("keydown", { key: "Enter", repeat: false }));
-    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
-    expect(onClick).toHaveBeenCalledTimes(1);
+    press("keyup", { key: "Enter" });
+    press("keydown", { key: "Enter", repeat: false });
+    approved();
   });
 
   it("rejects mobile touch press-and-hold even when compatibility mousedown fires on touchend", () => {
-    const onClick = vi.fn(() => "approved");
-    const handler = guarded(onClick);
+    const { blocked, approved } = guard();
 
     // 1. Touch press starts inside cooldown (150ms), lifts at 615ms; browser fires
     //    compatibility mousedown right before click (with sourceCapabilities.firesTouchEvents).
     screenShown();
-    vi.setSystemTime(Date.now() + 150);
-    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
-    dom.document.dispatchEvent(fakeEvent("touchstart"));
+    advance(150);
+    press("pointerdown", { pointerType: "touch" });
+    press("touchstart");
 
-    vi.setSystemTime(Date.now() + 465);
-    dom.document.dispatchEvent(fakeEvent("mousedown", { sourceCapabilities: { firesTouchEvents: true } }));
-    const touchHoldClick = fakeEvent("click", { isTrusted: true });
-    expect(handler(touchHoldClick)).toBeUndefined();
-    expect(touchHoldClick.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    advance(465);
+    press("mousedown", { sourceCapabilities: { firesTouchEvents: true } });
+    blocked();
 
     // 2. Touch press starts before a resize re-arm, lifts >500ms after re-arm, and
     //    compatibility mousedown arrives WITHOUT sourceCapabilities (Safari/Firefox Mobile).
     screenShown();
     pastClickGuard();
-    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
-    vi.setSystemTime(Date.now() + 50);
-    dom.window.dispatchEvent(fakeEvent("resize"));
-    vi.setSystemTime(Date.now() + CLICK_GUARD_MS + 150);
-    dom.document.dispatchEvent(fakeEvent("mousedown"));
-    const acrossRearmTouch = fakeEvent("click", { isTrusted: true });
-    expect(handler(acrossRearmTouch)).toBeUndefined();
-    expect(acrossRearmTouch.defaultPrevented).toBe(true);
-    expect(onClick).not.toHaveBeenCalled();
+    press("pointerdown", { pointerType: "touch" });
+    advance(50);
+    resize();
+    advance(CLICK_GUARD_MS + 150);
+    press("mousedown");
+    blocked();
 
     // 3. Fresh touch tap after cooldown succeeds, and a subsequent mouse click also succeeds.
-    dom.document.dispatchEvent(fakeEvent("click")); // clears previous rejected press on bubble
-    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "touch" }));
-    dom.document.dispatchEvent(fakeEvent("touchstart"));
-    dom.document.dispatchEvent(fakeEvent("mousedown", { sourceCapabilities: { firesTouchEvents: true } }));
-    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
-    expect(onClick).toHaveBeenCalledTimes(1);
+    press("click"); // clears previous rejected press on bubble
+    press("pointerdown", { pointerType: "touch" });
+    press("touchstart");
+    press("mousedown", { sourceCapabilities: { firesTouchEvents: true } });
+    approved();
 
-    dom.document.dispatchEvent(fakeEvent("pointerdown", { pointerType: "mouse" }));
-    dom.document.dispatchEvent(fakeEvent("mousedown"));
-    expect(handler(fakeEvent("click", { isTrusted: true }))).toBe("approved");
-    expect(onClick).toHaveBeenCalledTimes(2);
+    press("pointerdown", { pointerType: "mouse" });
+    press("mousedown");
+    approved();
   });
 });

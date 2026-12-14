@@ -96,6 +96,7 @@ test("moves the release's vault, adds a wallet, switches both ways without a pas
   await expect(page.getByText("This recovery phrase is already in your wallet.")).toBeVisible({ timeout: 60_000 });
   expect((await stored(page, "dusk_vault_v2")).wallets).toHaveLength(2);
   await page.getByRole("button", { name: "← Back" }).click();
+  await page.getByRole("button", { name: "Go back" }).click();
   await page.getByRole("button", { name: "← Back" }).click();
 
   // Wallet 1 removed with the password: wallet 2 as it was.

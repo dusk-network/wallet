@@ -1,23 +1,11 @@
-import { keyedStore } from "./keyedStore.js";
+import { keyedStore, normalizeProfileIndex, normalizeWalletId } from "./keyedStore.js";
 import { bytesToHex, hexToBytes } from "./bytes.js";
 import { STORAGE_KEYS } from "./storage.js";
-
-function normalizeWalletId(walletId) {
-  const id = String(walletId ?? "").trim();
-  if (!id) throw new Error("walletId is required");
-  return id;
-}
 
 function normalizeNetworkKey(networkKey) {
   const k = String(networkKey ?? "").trim();
   if (!k) throw new Error("networkKey is required");
   return k;
-}
-
-function normalizeProfileIndex(profileIndex) {
-  const n = Number(profileIndex);
-  if (!Number.isFinite(n) || n < 0) throw new Error("profileIndex must be a non-negative number");
-  return Math.floor(n);
 }
 
 export function normalizeContractId(contractId) {

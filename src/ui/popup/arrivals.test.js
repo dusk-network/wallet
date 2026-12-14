@@ -1,3 +1,4 @@
+import { restoreDom } from "../test-helpers/dom.js";
 import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
 import { networks } from "@dusk-network/networks";
 import { encodeDepositArgs, evmAddressOf } from "@dusk-network/networks/duskevm";
@@ -115,9 +116,7 @@ beforeEach(async () => {
   kept = await import("../../shared/bridgeArrival.js");
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("a deposit to DuskEVM on its way", () => {
   it("is found on DuskEVM by the bridge's event from the account's DuskEVM address, and kept: nothing is asked for it again, here or in another page", async () => {

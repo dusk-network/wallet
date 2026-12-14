@@ -1,16 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { expectReviewPrices, mountView } from "../../test-helpers/view.js";
+import { ACCOUNT } from "../../test-helpers/wallet.js";
+import { click, exactly, flush, messages, restoreDom } from "../../test-helpers/dom.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { installFakeDom, pastClickGuard, settle, visibleText } from "../../testing/fakeDom.js";
+import { screenShown } from "../../lib/clickGuard.js";
+import { assetTokenConfirmView } from "./assets.js";
 
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
+afterEach(restoreDom);
+
+const TOKEN = `0x${"cd".repeat(32)}`;
+const settleAll = () => flush(6);
 
 describe("tokens and NFTs after a switch to another wallet, on the same network and profile", () => {
   it("shows none of the last wallet's, and what was being read for it lands nowhere", async () => {
-    const { installFakeDom, settle, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
     const { document } = installFakeDom();
     const { assetsSectionsView } = await import("./assets.js");
-    const TOKEN = `0x${"cd".repeat(32)}`;
     const walletA = { tokens: [{ contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2 }], nfts: [] };
     // The watched assets each read answers, when the test says.
     const reads = [];
@@ -52,7 +56,6 @@ describe("tokens and NFTs after a switch to another wallet, on the same network 
 });
 
 describe("a read of the watched tokens that fails", () => {
-  const TOKEN = `0x${"cd".repeat(32)}`;
   const NODE = "https://testnet.nodes.dusk.network";
   const ov = ({ wallet = "wallet-a", nodeUrl = NODE, profile = 0 } = {}) => ({ isUnlocked: true, nodeUrl, accounts: [wallet, "other"], selectedAccountIndex: profile });
 
@@ -65,8 +68,6 @@ describe("a read of the watched tokens that fails", () => {
   // is the watched list a read gives (`answer.held`, a promise, holds the next one), `answer.balance` a token
   // balance's answer (a promise holds it).
   async function homeTokens() {
-    const { installFakeDom, settle, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
     const { document } = installFakeDom();
     const views = await import("./assets.js");
     const answer = { fail: true, list: TOKENS, balance: { result: "12345" } };
@@ -89,40 +90,35 @@ describe("a read of the watched tokens that fails", () => {
     };
     const asked = (type) => actions.send.mock.calls.filter(([m]) => m.type === type).length;
     const reads = () => asked("DUSK_UI_ASSETS_GET");
-    const settleAll = async () => {
-      for (let i = 0; i < 6; i++) await settle();
-    };
     const press = async (text) => {
       document.body.querySelectorAll("button").find((b) => b.textContent === text).click();
       await settleAll();
     };
-    return { answer, state, draw, reads, asked, settleAll, press, text: () => visibleText(document.body), rows: () => document.body.querySelectorAll(".asset-row"), vi };
+    const redraw = async (next) => {
+      draw(next);
+      await settleAll();
+    };
+    return { answer, state, draw, redraw, reads, asked, settleAll, press, text: () => visibleText(document.body), rows: () => document.body.querySelectorAll(".asset-row") };
   }
 
   it("is said on the screen and asked for once, not again each time the screen is drawn, and read again later", async () => {
     const page = await homeTokens();
-    try {
-      page.draw();
-      await page.settleAll();
-      expect(page.reads()).toBe(1);
-      expect(page.text()).toContain("Watched tokens can't be read now.");
-      // Drawn again and again, as the popup does: still the one read, the error still shown.
-      for (let i = 0; i < 5; i++) page.draw();
-      await page.settleAll();
-      expect(page.reads()).toBe(1);
-      expect(page.text()).toContain("Watched tokens can't be read now.");
+    await page.redraw();
+    expect(page.reads()).toBe(1);
+    expect(page.text()).toContain("Watched tokens can't be read now.");
+    // Drawn again and again, as the popup does: still the one read, the error still shown.
+    for (let i = 0; i < 5; i++) page.draw();
+    await page.settleAll();
+    expect(page.reads()).toBe(1);
+    expect(page.text()).toContain("Watched tokens can't be read now.");
 
-      // Later, as a list read in full would be read again: asked once more, and it's there.
-      page.vi.setSystemTime(Date.now() + 30_001);
-      page.answer.fail = false;
-      page.draw();
-      await page.settleAll();
-      expect(page.reads()).toBe(2);
-      expect(page.rows().length).toBe(1);
-      expect(page.text()).not.toContain("Watched tokens can't be read now.");
-    } finally {
-      page.vi.useRealTimers();
-    }
+    // Later, as a list read in full would be read again: asked once more, and it's there.
+    vi.setSystemTime(Date.now() + 30_001);
+    page.answer.fail = false;
+    await page.redraw();
+    expect(page.reads()).toBe(2);
+    expect(page.rows().length).toBe(1);
+    expect(page.text()).not.toContain("Watched tokens can't be read now.");
   });
 
   it.each([
@@ -131,12 +127,10 @@ describe("a read of the watched tokens that fails", () => {
     ["profile", { profile: 1 }],
   ])("is asked for again at once on a switch of %s", async (_, to) => {
     const page = await homeTokens();
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.reads()).toBe(1);
     page.answer.fail = false;
-    page.draw(ov(to));
-    await page.settleAll();
+    await page.redraw(ov(to));
     expect(page.reads()).toBe(2);
     expect(page.rows().length).toBe(1);
   });
@@ -144,8 +138,7 @@ describe("a read of the watched tokens that fails", () => {
   it("is read again at once when the list changes, as a token added changes it, and the new token shows", async () => {
     const page = await homeTokens();
     page.answer.list = { tokens: [], nfts: [] };
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.reads()).toBe(1);
     expect(page.text()).toContain("Watched tokens can't be read now.");
 
@@ -165,8 +158,7 @@ describe("a read of the watched tokens that fails", () => {
 
   it("says only its error on Home with nothing read before, never that there are none", async () => {
     const page = await homeTokens();
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.text()).toContain("Watched tokens can't be read now.");
     expect(page.text()).not.toMatch(/No tokens/);
   });
@@ -176,34 +168,27 @@ describe("a read of the watched tokens that fails", () => {
     ["an NFT's page", "asset_nft", (state) => (state.assetNft = { contractId: NFT, tokenId: "7" }), /not found/],
   ])("says its error on %s after a switch of profile, and reads again after the pause", async (_, route, open, untrue) => {
     const page = await homeTokens();
-    try {
-      page.answer.fail = false;
-      page.answer.list = LISTED;
-      page.draw();
-      await page.settleAll();
-      expect(page.reads()).toBe(1);
+    page.answer.fail = false;
+    page.answer.list = LISTED;
+    await page.redraw();
+    expect(page.reads()).toBe(1);
 
-      // The page open, and another profile whose read fails.
-      page.state.route = route;
-      open(page.state);
-      page.answer.fail = true;
-      page.draw(ov({ profile: 1 }));
-      await page.settleAll();
-      expect(page.reads()).toBe(2);
-      expect(page.text()).toContain("Watched tokens can't be read now.");
-      expect(page.text()).not.toMatch(untrue);
+    // The page open, and another profile whose read fails.
+    page.state.route = route;
+    open(page.state);
+    page.answer.fail = true;
+    await page.redraw(ov({ profile: 1 }));
+    expect(page.reads()).toBe(2);
+    expect(page.text()).toContain("Watched tokens can't be read now.");
+    expect(page.text()).not.toMatch(untrue);
 
-      // After the pause, drawn again: asked again, and the page shows what it's for.
-      page.vi.setSystemTime(Date.now() + 30_001);
-      page.answer.fail = false;
-      page.draw();
-      await page.settleAll();
-      expect(page.reads()).toBe(3);
-      expect(page.text()).not.toContain("Watched tokens can't be read now.");
-      expect(page.text()).toContain(route === "asset_token" ? "TKN" : "ART #7");
-    } finally {
-      page.vi.useRealTimers();
-    }
+    // After the pause, drawn again: asked again, and the page shows what it's for.
+    vi.setSystemTime(Date.now() + 30_001);
+    page.answer.fail = false;
+    await page.redraw();
+    expect(page.reads()).toBe(3);
+    expect(page.text()).not.toContain("Watched tokens can't be read now.");
+    expect(page.text()).toContain(route === "asset_token" ? "TKN" : "ART #7");
   });
 
   it("asks for a token's balance once while it's being read, however often the screen is drawn", async () => {
@@ -211,8 +196,7 @@ describe("a read of the watched tokens that fails", () => {
     page.answer.fail = false;
     const balance = Promise.withResolvers();
     page.answer.balance = balance.promise;
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     for (let i = 0; i < 6; i++) page.draw();
     await page.settleAll();
     expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
@@ -220,81 +204,64 @@ describe("a read of the watched tokens that fails", () => {
     // Its answer comes: shown, and not asked for again.
     balance.resolve({ result: "12345" });
     await page.settleAll();
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
     expect(page.text()).toMatch(exactly("123.45"));
   });
 
   it("asks for a balance that couldn't be read once a read's pause is over, not at each draw", async () => {
     const page = await homeTokens();
-    try {
-      page.answer.fail = false;
-      page.answer.balance = { error: { message: "The node didn't answer." } };
-      page.draw();
-      await page.settleAll();
-      expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
-      // Drawn again and again, each draw after the last answer: still the one read.
-      for (let i = 0; i < 6; i++) {
-        page.draw();
-        await page.settleAll();
-      }
-      expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
-      // As old as a read is let be: asked once more, and it's there.
-      page.vi.setSystemTime(Date.now() + 25_001);
-      page.answer.balance = { result: "12345" };
-      page.draw();
-      await page.settleAll();
-      expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
-      expect(page.text()).toMatch(exactly("123.45"));
-    } finally {
-      page.vi.useRealTimers();
+    page.answer.fail = false;
+    page.answer.balance = { error: { message: "The node didn't answer." } };
+    await page.redraw();
+    expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
+    // Drawn again and again, each draw after the last answer: still the one read.
+    for (let i = 0; i < 6; i++) {
+      await page.redraw();
     }
+    expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
+    // As old as a read is let be: asked once more, and it's there.
+    vi.setSystemTime(Date.now() + 25_001);
+    page.answer.balance = { result: "12345" };
+    await page.redraw();
+    expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
+    expect(page.text()).toMatch(exactly("123.45"));
   });
 
   it("reads a balance again after a send, the watched list read again first, and lets the answer from before the send count for nothing", async () => {
     const page = await homeTokens();
-    try {
-      page.answer.fail = false;
-      page.draw();
-      await page.settleAll();
-      expect(page.text()).toMatch(exactly("123.45"));
-      // Read again once it's due, its answer on its way as the token is sent: marked stale, as a send does, the
-      // watched list as old as a read in full by then, so it's read again first, its answer on its way too.
-      page.vi.setSystemTime(Date.now() + 25_001);
-      const before = Promise.withResolvers();
-      page.answer.balance = before.promise;
-      page.draw();
-      await page.settleAll();
-      expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
-      page.vi.setSystemTime(Date.now() + 5_000);
-      const [cid] = Object.keys(page.state.assets.balancesAt);
-      page.state.assets.balancesAt[cid] = 0;
-      const list = Promise.withResolvers();
-      page.answer.held = list.promise;
-      page.draw();
-      await page.settleAll();
-      // The answer from before the send comes first, unlike what's shown: it counts for nothing, shown or kept.
-      before.resolve({ result: "9999" });
-      await page.settleAll();
-      page.draw();
-      await page.settleAll();
-      expect(page.text()).toMatch(exactly("123.45"));
-      expect(page.text()).not.toMatch(exactly("99.99"));
-      // Then the list: the balance is read again, and its answer shows.
-      page.answer.held = null;
-      page.answer.balance = { result: "2345" };
-      list.resolve({ result: TOKENS });
-      await page.settleAll();
-      page.draw();
-      await page.settleAll();
-      expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(3);
-      expect(page.text()).toMatch(exactly("23.45"));
-      expect(page.text()).not.toMatch(exactly("123.45"));
-      expect(page.text()).not.toMatch(exactly("99.99"));
-    } finally {
-      page.vi.useRealTimers();
-    }
+    page.answer.fail = false;
+    await page.redraw();
+    expect(page.text()).toMatch(exactly("123.45"));
+    // Read again once it's due, its answer on its way as the token is sent: marked stale, as a send does, the
+    // watched list as old as a read in full by then, so it's read again first, its answer on its way too.
+    vi.setSystemTime(Date.now() + 25_001);
+    const before = Promise.withResolvers();
+    page.answer.balance = before.promise;
+    await page.redraw();
+    expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
+    vi.setSystemTime(Date.now() + 5_000);
+    const [cid] = Object.keys(page.state.assets.balancesAt);
+    page.state.assets.balancesAt[cid] = 0;
+    const list = Promise.withResolvers();
+    page.answer.held = list.promise;
+    await page.redraw();
+    // The answer from before the send comes first, unlike what's shown: it counts for nothing, shown or kept.
+    before.resolve({ result: "9999" });
+    await page.settleAll();
+    await page.redraw();
+    expect(page.text()).toMatch(exactly("123.45"));
+    expect(page.text()).not.toMatch(exactly("99.99"));
+    // Then the list: the balance is read again, and its answer shows.
+    page.answer.held = null;
+    page.answer.balance = { result: "2345" };
+    list.resolve({ result: TOKENS });
+    await page.settleAll();
+    await page.redraw();
+    expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(3);
+    expect(page.text()).toMatch(exactly("23.45"));
+    expect(page.text()).not.toMatch(exactly("123.45"));
+    expect(page.text()).not.toMatch(exactly("99.99"));
   });
 
   it("reads a balance again once a send marks it stale, even with a read on its way, and lets no older answer put back the balance from before", async () => {
@@ -302,8 +269,7 @@ describe("a read of the watched tokens that fails", () => {
     page.answer.fail = false;
     const before = Promise.withResolvers();
     page.answer.balance = before.promise;
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(1);
 
     // The token is sent while its balance is being read: marked stale, as a send does.
@@ -311,8 +277,7 @@ describe("a read of the watched tokens that fails", () => {
     page.answer.balance = after.promise;
     const [cid] = Object.keys(page.state.assets.balancesAt);
     page.state.assets.balancesAt[cid] = 0;
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
 
     // The newer answer comes first, then the one from before the send: it's ignored.
@@ -320,8 +285,7 @@ describe("a read of the watched tokens that fails", () => {
     await page.settleAll();
     before.resolve({ result: "12345" });
     await page.settleAll();
-    page.draw();
-    await page.settleAll();
+    await page.redraw();
     expect(page.text()).toMatch(exactly("23.45"));
     expect(page.text()).not.toMatch(exactly("123.45"));
     expect(page.asked("DUSK_UI_DRC20_GET_BALANCE")).toBe(2);
@@ -329,7 +293,6 @@ describe("a read of the watched tokens that fails", () => {
 });
 
 describe("a profile with no DUSK and no activity yet, on Home", () => {
-  const TOKEN = `0x${"cd".repeat(32)}`;
   const NFT = `${"ef".repeat(32)}`;
   // Nothing public or shielded, nothing staked, nothing sent or received: Home says how to get DUSK, unless the
   // profile holds tokens or NFTs.
@@ -347,8 +310,6 @@ describe("a profile with no DUSK and no activity yet, on Home", () => {
   // Home as the popup draws it, drawn again whenever it asks, each draw's words kept; the watched list's answer
   // `answer` (an error or the list), as late as `answered` lets it come; a balance 123.45 TKN.
   async function home(answer, answered = null) {
-    const { installFakeDom, settle, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
     const { document } = installFakeDom();
     const { homeView } = await import("./home.js");
     const state = { route: "home", addressBook: { loaded: true, items: [] } };
@@ -368,9 +329,6 @@ describe("a profile with no DUSK and no activity yet, on Home", () => {
       showToast: vi.fn(),
     };
     draw();
-    const settleAll = async () => {
-      for (let i = 0; i < 6; i++) await settle();
-    };
     await settleAll();
     return {
       draws,
@@ -415,14 +373,10 @@ describe("a profile with no DUSK and no activity yet, on Home", () => {
 });
 
 describe("sending a token from its page", () => {
-  const TOKEN = `0x${"cd".repeat(32)}`;
   const TO = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nF";
 
   async function open(form, held = "12345", language = "en-US", over = {}) {
-    const { installFakeDom, settle } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
-    const { document } = installFakeDom();
-    vi.stubGlobal("navigator", { ...globalThis.navigator, language });
+    const { document } = installFakeDom({ language });
     const { assetTokenView, assetsOwner } = await import("./assets.js");
     const ov = { isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0 };
     const send = vi.fn(async (message) => (message.type === "DUSK_UI_DRC20_ENCODE_INPUT" ? { result: [1, 2, 3] } : {}));
@@ -434,18 +388,12 @@ describe("sending a token from its page", () => {
     };
     const actions = { send, render: vi.fn(async () => {}), showToast: vi.fn() };
     document.body.replaceChildren(...assetTokenView(ov, { state, actions }));
-    const press = async (text) => {
-      document.body.querySelectorAll("button").find((b) => b.textContent === text).click();
-      await settle();
-    };
+    const press = (text) => click(document.body.querySelectorAll("button").find((b) => b.textContent === text));
     return { press, send, state };
   }
 
   it("says on Review when the public balance can't pay its fee, and keeps Confirm off", async () => {
-    const { installFakeDom, settle } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
     const { document } = installFakeDom();
-    const { assetTokenConfirmView } = await import("./assets.js");
     const ov = { isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0, balance: { value: "1000" } };
     const state = {
       route: "asset_token_confirm",
@@ -468,12 +416,9 @@ describe("sending a token from its page", () => {
 
   it("writes the token's balance and how much is missing in the browser's number format", async () => {
     const { press } = await open({ to: TO, amount: "2000", spender: "", approveAmount: "" }, "123456", "de-DE");
-    const { document } = globalThis;
     expect(document.body.querySelector(".asset-token-balance-value").textContent).toBe("1.234,56 TKN");
     await press("Review transfer");
     expect(document.body.querySelector(".asset-action-section .field-error").textContent).toMatch(exactly("765,44 TKN"));
-    const { vi } = await import("vitest");
-    vi.unstubAllGlobals();
   });
 
   it("says how much a transfer is over what the profile holds, and asks nothing", async () => {
@@ -481,7 +426,6 @@ describe("sending a token from its page", () => {
     await press("Review transfer");
     expect(state.route).toBe("asset_token");
     expect(send.mock.calls.map(([m]) => m.type)).not.toContain("DUSK_UI_DRC20_ENCODE_INPUT");
-    const { document } = globalThis;
     expect(document.body.querySelector(".asset-action-section .field-error").textContent).toMatch(exactly("76.55 TKN"));
   });
 
@@ -530,10 +474,7 @@ describe("sending a token from its page", () => {
     ["de-DE", "1234567891", "1,234567891"],
     ["de-DE", "1234000000000", "1.234"],
   ])("reviews a token's amount to its last decimal, as it will go, the same on Confirm (%s, %s)", async (language, valueUnits, shown) => {
-    const { installFakeDom, settle } = await import("../../testing/fakeDom.js");
     const { document } = installFakeDom({ language });
-    const { vi } = await import("vitest");
-    const { assetTokenConfirmView } = await import("./assets.js");
     const state = {
       route: "asset_token_confirm",
       assetTxDraft: {
@@ -549,15 +490,12 @@ describe("sending a token from its page", () => {
     await settle();
     expect(document.body.querySelector(".review-head .balance-amount").textContent).toBe(`${shown} TKN`);
     expect(document.body.querySelector(".review-actions button").textContent).toMatch(exactly(`${shown} TKN`));
-    vi.unstubAllGlobals();
   });
 
   it("reads a token's amount as French writes it", async () => {
     const { press, send } = await open({ to: TO, amount: "1\u202f000,5", spender: "", approveAmount: "" }, "12345678", "fr-FR");
     await press("Review transfer");
     expect(send.mock.calls.find(([m]) => m.type === "DUSK_UI_DRC20_ENCODE_INPUT")[0].args.value).toBe("100050");
-    const { vi } = await import("vitest");
-    vi.unstubAllGlobals();
   });
 
   it("reads a decimal comma, and refuses what isn't an amount instead of cutting it short", async () => {
@@ -584,27 +522,30 @@ describe("sending a token from its page", () => {
 });
 
 describe("a token send's Review", () => {
-  it("names the wallet and profile it goes from with more than one wallet, and adds nothing with one", async () => {
-    const { installFakeDom, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
-    const { document } = installFakeDom();
-    const { assetTokenConfirmView } = await import("./assets.js");
-    const { reviewOf } = await import("./sent.js");
-    const TOKEN = `0x${"cd".repeat(32)}`;
-    const TO = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-    const draft = () => ({
+  const ov = (wallets) => ({ isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0, wallets });
+
+  function review(overview, stats) {
+    const assetTxDraft = {
       op: "transfer",
       token: { contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2 },
       params: { kind: "contract_call", privacy: "public", contractId: TOKEN, fnName: "transfer", fnArgs: "0x00", amount: "0", deposit: "0" },
-      asset: { type: "DRC20", op: "transfer", symbol: "TKN", name: "Token", decimals: 2, valueUnits: "150", to: TO },
-    });
-    // A local node: no .dusk names, so the profile shows by its label.
-    const ov = (wallets) => ({ isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0, wallets });
+      asset: { type: "DRC20", op: "transfer", symbol: "TKN", name: "Token", decimals: 2, valueUnits: "150", to: ACCOUNT },
+    };
+    const state = { route: "asset_token_confirm", assetTxDraft };
+    const answer = async ({ type }) => {
+      if (type === "DUSK_UI_GET_CACHED_GAS_PRICE" && stats) return stats;
+      if (type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ab".repeat(32) } };
+      return {};
+    };
+    const { actions } = mountView(state, overview, { asset_token_confirm: assetTokenConfirmView }, answer, { redraw: false });
+    return { state, send: actions.send, sends: () => messages(actions.send, "DUSK_UI_SEND_TX"), confirm: document.body.querySelector(".review-actions button") };
+  }
+
+  it("names the wallet and profile it goes from with more than one wallet, and adds nothing with one", () => {
+    installFakeDom();
     // What the Review's From row says, or null where it has none.
     const from = (o) => {
-      const state = { route: "asset_token_confirm", assetTxDraft: draft() };
-      const actions = { send: vi.fn(async () => ({})), render: vi.fn(async () => {}), showToast: vi.fn(), review: reviewOf(o, state) };
-      document.body.replaceChildren(...assetTokenConfirmView(o, { state, actions }));
+      review(o);
       const row = document.body.querySelectorAll(".asset-review .kv").find((kv) => visibleText(kv.querySelector(".kv-label")) === "From");
       return row ? visibleText(row.querySelector(".kv-value")) : null;
     };
@@ -612,101 +553,27 @@ describe("a token send's Review", () => {
     expect(from(ov([{ key: "w1", n: 1, active: true }]))).toBeNull();
   });
 
-  // Lena's, three rounds: the default followed the mempool's median, which one transaction waiting alone at 2 made
-  // everyone's price. What waits fits in a block: a token's transfer starts from the minimum too.
   it("starts a token's transfer from the minimum with one transaction waiting at 2, and the capped median with a full mempool", async () => {
-    const { installFakeDom, pastClickGuard, settle, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
-    const { document } = installFakeDom();
-    const { assetTokenConfirmView } = await import("./assets.js");
-    const { reviewOf } = await import("./sent.js");
-    const TOKEN = `0x${"cd".repeat(32)}`;
-    const TO = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-    const ov = { isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0 };
-    const priceSent = async (stats) => {
-      const state = {
-        route: "asset_token_confirm",
-        assetTxDraft: {
-          op: "transfer",
-          token: { contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2 },
-          params: { kind: "contract_call", privacy: "public", contractId: TOKEN, fnName: "transfer", fnArgs: "0x00", amount: "0", deposit: "0" },
-          asset: { type: "DRC20", op: "transfer", symbol: "TKN", name: "Token", decimals: 2, valueUnits: "150", to: TO },
-        },
-      };
-      const sent = [];
-      const send = vi.fn(async (message) => {
-        if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-        return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? stats : { ok: true, result: { hash: "ab".repeat(32) } };
-      });
-      document.body.replaceChildren(...assetTokenConfirmView(ov, { state, actions: { send, render: vi.fn(async () => {}), showToast: vi.fn(), announce: vi.fn(), review: reviewOf(ov, state) } }));
-      await settle();
-      // Whether it says the network is busy.
-      const busy = visibleText(document.body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" }) !== "";
-      pastClickGuard();
-      // Its Confirm, whatever it says: the one button at the Review's end.
-      document.body.querySelector(".review-actions button").click();
-      await settle();
-      return [sent[0]?.params.gas?.price, busy];
-    };
-    try {
-      expect(await priceSent({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toEqual(["1", false]);
-      const full = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
-      expect(await priceSent(full)).toEqual(["5", true]);
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-    }
+    installFakeDom();
+    await expectReviewPrices((stats) => ({ ...review(ov(), stats), confirm: () => document.body.querySelector(".review-actions button") }));
   });
 
   it("ignores a click on Confirm the moment it's up, and sends one a moment later", async () => {
-    const { installFakeDom, pastClickGuard, settle } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
-    const { document } = installFakeDom();
-    const { assetTokenConfirmView } = await import("./assets.js");
-    const { reviewOf } = await import("./sent.js");
-    const { screenShown } = await import("../../lib/clickGuard.js");
-    const TOKEN = `0x${"cd".repeat(32)}`;
-    const TO = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-    const ov = { isUnlocked: true, nodeUrl: "http://127.0.0.1:8080", accounts: ["acct"], selectedAccountIndex: 0 };
-    const state = {
-      route: "asset_token_confirm",
-      assetTxDraft: {
-        op: "transfer",
-        token: { contractId: TOKEN, symbol: "TKN", name: "Token", decimals: 2 },
-        params: { kind: "contract_call", privacy: "public", contractId: TOKEN, fnName: "transfer", fnArgs: "0x00", amount: "0", deposit: "0" },
-        asset: { type: "DRC20", op: "transfer", symbol: "TKN", name: "Token", decimals: 2, valueUnits: "150", to: TO },
-      },
-    };
-    const send = vi.fn(async (message) => (message.type === "DUSK_UI_SEND_TX" ? { ok: true, result: { hash: "ab".repeat(32) } } : {}));
-    const actions = { send, render: vi.fn(async () => {}), showToast: vi.fn(), announce: vi.fn(), review: reviewOf(ov, state) };
-    try {
-      document.body.replaceChildren(...assetTokenConfirmView(ov, { state, actions }));
-      // Up, as app.js marks a new screen.
-      screenShown();
-      // Its Confirm, whatever it says: the one button at the Review's end.
-      const confirm = document.body.querySelector(".review-actions button");
-      const sends = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX");
+    installFakeDom();
+    const { state, sends, confirm } = review(ov());
+    screenShown();
+    await click(confirm);
+    expect([sends(), state.route, confirm.disabled]).toEqual([[], "asset_token_confirm", false]);
 
-      confirm.click();
-      await settle();
-      expect([sends(), state.route, confirm.disabled]).toEqual([[], "asset_token_confirm", false]);
-
-      pastClickGuard();
-      confirm.click();
-      await settle();
-      expect(sends()).toHaveLength(1);
-      expect(state.route).toBe("sent");
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-    }
+    pastClickGuard();
+    await click(confirm);
+    expect(sends()).toHaveLength(1);
+    expect(state.route).toBe("sent");
   });
 });
 
 describe("Sozu's stDUSK among the tokens", () => {
   it("says what the profile's Sozu stake is worth, counted in Staked, unless balances are hidden", async () => {
-    const { installFakeDom, settle, visibleText } = await import("../../testing/fakeDom.js");
-    const { vi } = await import("vitest");
     const { makeSozuStDuskToken } = await import("../../../shared/sozuAdapter.js");
     const { document } = installFakeDom();
     const { assetsSectionsView } = await import("./assets.js");

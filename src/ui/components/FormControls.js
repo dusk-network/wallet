@@ -59,10 +59,11 @@ export function fieldHint(field, text) {
 
 /**
  * An error for a whole form, above its button, hidden until `show` gives it words.
+ * @param {string} [id] - a stable id where the page already names the error
  * @returns {{ el: HTMLElement, show: (text?: string) => void }}
  */
-export function formError() {
-  const el = h("div", { class: "field-error", role: "alert", hidden: true });
+export function formError(id) {
+  const el = h("div", { id, class: "field-error", role: "alert", hidden: true });
   return {
     el,
     show(text) {
@@ -77,11 +78,11 @@ export function formError() {
  * is described by it, and marked invalid, while it shows. A group of fields
  * (`markInvalid: false`) is only described by it: ARIA has no invalid group.
  * @param {HTMLElement} field
- * @param {{ markInvalid?: boolean }} [opts]
+ * @param {{ markInvalid?: boolean, errorId?: string }} [opts]
  * @returns {{ el: HTMLElement, show: (text?: string) => void }}
  */
-export function fieldError(field, { markInvalid = true } = {}) {
-  const line = formError();
+export function fieldError(field, { markInvalid = true, errorId } = {}) {
+  const line = formError(errorId);
   const id = uniqueId(line.el);
   return {
     el: line.el,
@@ -94,6 +95,14 @@ export function fieldError(field, { markInvalid = true } = {}) {
   };
 }
 
+/** An existing password, with its own error which clears on the next edit. */
+export function currentPassword({ errorId, ...attrs }) {
+  const input = passwordInput({ autocomplete: "current-password", ...attrs });
+  const error = fieldError(input, { errorId });
+  input.addEventListener("input", () => error.show(""));
+  return { input, error };
+}
+
 /**
  * The password the wallets here share, for a change to them (adding one,
  * removing one): "Password", with no placeholder, `hint` under it where one
@@ -102,10 +111,8 @@ export function fieldError(field, { markInvalid = true } = {}) {
  * @param {{ onEnter?: () => void, hint?: string }} [opts]
  */
 export function unlockPasswordField({ onEnter, hint = "" } = {}) {
-  const input = passwordInput({ autocomplete: "current-password", onEnter });
+  const { input, error } = currentPassword({ onEnter });
   const hintEl = hint ? fieldHint(input, hint) : null;
-  const error = fieldError(input);
-  input.addEventListener("input", () => error.show(""));
   return { input, error, els: [passwordForm([fieldLabel(input, "Password"), input, hintEl, error.el])] };
 }
 

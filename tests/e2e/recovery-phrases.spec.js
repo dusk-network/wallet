@@ -50,8 +50,8 @@ const pasteWords = (page) =>
 test("makes a wallet from new words, unlocks it, and restores the same one from its words", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Create wallet" }).click();
-  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await page.getByLabel("Confirm password", { exact: true }).fill(PASSWORD);
+  await page.getByTitle("Password", { exact: true }).fill(PASSWORD);
+  await page.getByTitle("Confirm password", { exact: true }).fill(PASSWORD);
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Set password" }).click();
   await expect(page.locator(".srp-word-text")).toHaveCount(12);
@@ -78,8 +78,8 @@ test("makes a wallet from new words, unlocks it, and restores the same one from 
   await lock(page);
   await page.getByRole("button", { name: "Forgot password?" }).click();
   await pasteWords(page);
-  await page.getByLabel("New password", { exact: true }).fill("another password");
-  await page.getByLabel("Confirm password", { exact: true }).fill("another password");
+  await page.getByTitle("New password", { exact: true }).fill("another password");
+  await page.getByTitle("Confirm password", { exact: true }).fill("another password");
   await page.getByRole("button", { name: "Restore wallet" }).click();
   await home(page);
   expect(await account(page)).toBe(made);
@@ -96,8 +96,8 @@ for (const [i, opened] of OPENED) {
     await page.goto("/");
     await page.getByRole("button", { name: "Import wallet" }).click();
     await page.getByLabel("Word 1", { exact: true }).fill(seeds[i].phrase);
-    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-    await page.getByLabel("Confirm password", { exact: true }).fill(PASSWORD);
+    await page.getByTitle("Password", { exact: true }).fill(PASSWORD);
+    await page.getByTitle("Confirm password", { exact: true }).fill(PASSWORD);
     await page.getByRole("button", { name: "Import wallet" }).click();
     await home(page);
     expect(await account(page)).toBe(opened);

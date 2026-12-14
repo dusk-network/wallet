@@ -1,4 +1,3 @@
-import { isAccount } from "@dusk-network/networks/account";
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 import {
   formatDusk,
@@ -10,21 +9,23 @@ import {
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
 import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../../../shared/bridgeCalls.js";
-import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { BLOCKED_TITLE, blockedRecipient } from "../../../shared/recipientBlocklist.js";
 import { ProfileGenerator } from "@dusk/w3sper";
 import { h, setChildren } from "../../lib/dom.js";
 import { joinedAddress } from "../../lib/recipient.js";
 import { shortAddress } from "../../lib/strings.js";
 import { iconSvg } from "../../components/ActionIcon.js";
+import { callout, warning } from "../../components/Callout.js";
 import { kv } from "../../components/KvRow.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { subnav } from "../../components/Subnav.js";
-import { amountField } from "../../components/AmountField.js";
-import { ownProfileName, profileLabelOf, profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { readAmount } from "../../lib/amountModel.js";
+import { amountField, maxButton } from "../../components/AmountField.js";
+import { ownProfileName, profileLabelOf, profileNameEl } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
 import { fieldLabel, textInput, wrappingInput } from "../../components/FormControls.js";
-import { gasFeeLux, networkGasPrice, startingGas } from "../../components/NetworkGas.js";
+import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
+import { networkGasPrice } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { nameAddressChoice } from "../../components/NameAddressChoice.js";
 import { nameCheckNoteEl } from "../../components/NameCheckNote.js";
@@ -36,8 +37,8 @@ import {
 } from "../../components/RecipientBadge.js";
 
 import { listAddressBook } from "../../../shared/addressBook.js";
-import { asDuskName, closeDuskName, isDuskName } from "@duskdomains/sdk/names";
-import { duskNameLookAlike, toSuggestions } from "@dusk-network/app-core/names";
+import { closeDuskName, isDuskName } from "@duskdomains/sdk/names";
+import { toSuggestions } from "@dusk-network/app-core/names";
 import {
   duskNameErrorText,
   duskNameRecipient,
@@ -48,107 +49,31 @@ import {
 } from "../../../shared/duskNames.js";
 
 import { openQrScanModal } from "../../components/QrScanModal.js";
-import { forgetRequestLink, pastedRequestNames, readPastedRequest, readRequestLink, walletChainOf } from "../../lib/requestLink.js";
+import { forgetRequestLink, pastedRequestNames, readPastedRequest, readRequestLink } from "../../lib/requestLink.js";
 import { contactAlikeOf, contactAlikeText, contactNameText } from "../../lib/contactNames.js";
 import { sentAlready } from "@dusk-network/app-core/requests";
 import { activityKey, activityRows, keptActivityRows } from "../activity.js";
-import { contactNames, theirMemo, whenAtText } from "./txRow.js";
+import { contactNames, theirMemo } from "./txRow.js";
 import { safeText } from "../../../shared/safeText.js";
 import { clockText } from "../../lib/time.js";
-import { MAX_MEMO_BYTES, chainLabel, linkAmount, networkMismatch } from "@dusk-network/app-core/payment-links";
+import { linkAmount } from "@dusk-network/app-core/payment-links";
 import { carriedDropped, forgetSendDraft, holdsPayment, leaveSendText } from "../../lib/sendDraft.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { reviewContextOf, sameWaiting, waitingLux } from "../../lib/waiting.js";
 import { homeView } from "./home.js";
 import { inCurrencyLine } from "../../lib/inCurrency.js";
-import { networkTextOf } from "../../../shared/nodeNetwork.js";
 import { isDesktopShell } from "../../lib/layout.js";
 import { identiconEl } from "../../components/Identicon.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
-import { txReview } from "../txReview.js";
+import { contactVisit } from "../contactVisit.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
-// A pasted EVM address, which a Dusk transfer can't pay.
-const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-// Base58 of an account's length that isn't a key: a mistyped account.
-const NOT_AN_ADDRESS_TEXT = "Not a valid address. Check it and try again.";
-// The longest a .dusk name can be, with .dusk.
-const LONGEST_NAME = 68;
-// What the network takes.
-export const EVM_ADDRESS_TEXT = "That's an EVM address, not a Dusk account.";
-// The longest memo a transaction carries.
-// What reads as an address rather than a name: an EVM one, or a long run of base58.
-const ADDRESS_LIKE = /^(?:0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{30,})$/;
-const MEMO_TOO_LONG_TEXT = `That memo is too long: ${MAX_MEMO_BYTES} bytes at most.`;
-const memoTooLong = (memo) => new TextEncoder().encode(String(memo ?? "").trim()).length > MAX_MEMO_BYTES;
-// A draft with nothing left of the request that filled it in, or of one refused.
-const NO_REQUEST = Object.freeze({ requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, filledFrom: undefined });
+import {
+  ADDRESS_LIKE, EVM_ADDRESS_TEXT, KEPT_TEXT, MEMO_TOO_LONG_TEXT, NOT_AN_ADDRESS_TEXT, NO_REQUEST,
+  againWords, chainMismatchText, draftDuskName, filledText, memoTooLong, publicSendLine, recipientKind, refusedRequest, yourProfile,
+} from "../../lib/sendModel.js";
 
-/**
- * The .dusk name the draft's recipient was resolved from, while the recipient
- * is still the address it resolved to. Contacts can replace the recipient, and
- * the name must not stay with an address it doesn't point to.
- * @param {object} draft
- * @returns {{ name: string, nodeUrl: string, to: string } | undefined}
- */
-export function draftDuskName(draft) {
-  const name = draft?.duskName;
-  return name && typeof draft.to === "string" && name.to === draft.to ? name : undefined;
-}
-
-// What a Send kept on purpose says under the recipient: through a reload, a
-// lock, or the app ended in the background.
-const KEPT_TEXT = "Your unfinished payment.";
-
-// A profile of yours as Send offers it: "Your Profile 2" where it goes by its
-// number, "Your profile Savings" by a name, as the web wallet says it.
-const yourProfile = (name) => (/^Profile \d/.test(name) ? `Your ${name}` : `Your profile ${name}`);
-
-// What a request link or a QR code filled in says under the recipient, until
-// it changes, with the network it pays on: a plain link says none.
-const FILLED_FROM = Object.freeze({ link: "the link", qr: "the QR code" });
-const filledText = (from, nodeUrl) =>
-  FILLED_FROM[from] ? `Filled in from ${FILLED_FROM[from]}, to pay on ${networkTextOf(String(nodeUrl ?? "")) || "this network"}. Check it before you send.` : "";
-
-// Who the same payment went to, which makes it a double payment: yourself,
-// for the paying profile's own account or address; else its name, as the
-// form or Review has it (another profile's, a contact's, a .dusk name); else
-// "them", the recipient in To.
-function againWho(ov, to, name) {
-  const idx = Number(ov?.selectedAccountIndex ?? 0) || 0;
-  const own = to === String(ov?.accounts?.[idx] ?? "") || to === String(ov?.addresses?.[idx] ?? "");
-  return own ? "yourself" : name || "them";
-}
-
-/**
- * "Already sent to Alice: 0.02 DUSK with this memo at 08:53.": a payment made
- * already, for the form. On Review, under the amount: "Already sent to Alice:
- * same amount and memo at 08:53."
- * @param {object} ov
- * @param {{ lux: bigint, to: string, memo: string, name?: string, time: number }} payment
- * @param {{ review?: boolean }} [opts]
- */
-function sentAgainWords(ov, { lux, to, memo, name = "", time }, { review = false } = {}) {
-  const who = againWho(ov, to, name);
-  const withMemo = Boolean(memo.trim());
-  if (review) return [`Already sent to ${who}: same amount${withMemo ? " and memo" : ""} ${whenAtText(time)}.`];
-  return [`Already sent to ${who}: ${formatDuskExact(lux)} DUSK${withMemo ? " with this memo" : ""} ${whenAtText(time)}.`];
-}
-
-/**
- * "Already waiting to go to Lucas: 0.01 DUSK with this memo, made at 02:34.":
- * one made already that waits for the network and goes out by itself, for
- * the form. On Review: "Already waiting to go to Lucas: same amount and memo,
- * made at 02:34."
- * @param {object} ov
- * @param {{ lux: bigint, to: string, memo: string, name?: string, time: number }} payment
- * @param {{ review?: boolean }} [opts]
- */
-function waitingAgainWords(ov, { lux, to, memo, name = "", time }, { review = false } = {}) {
-  const who = againWho(ov, to, name);
-  const withMemo = Boolean(memo.trim());
-  if (review) return [`Already waiting to go to ${who}: same amount${withMemo ? " and memo" : ""}, made ${whenAtText(time)}.`];
-  return [`Already waiting to go to ${who}: ${formatDuskExact(lux)} DUSK${withMemo ? " with this memo" : ""}, made ${whenAtText(time)}.`];
-}
+export { EVM_ADDRESS_TEXT, chainMismatchText, draftDuskName, publicSendLine };
 
 // A shared request whose .dusk names are being looked up before it's read
 // (pastedRequestNames), through redraws of Send: on the draft it began on,
@@ -241,15 +166,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   let networkPrice = null;
   function feeLuxForRecipientType(type) {
     const privacy = type === "address" ? "shielded" : "public";
-    const defaultGas = getDefaultGas(TX_KIND.TRANSFER, { privacy });
-    return gasFeeLux(
-      startingGas({
-        defaultGas: networkPrice && defaultGas ? { ...defaultGas, price: networkPrice } : defaultGas,
-        minLimit: getMinimumGas(TX_KIND.TRANSFER, { privacy })?.limit,
-        customGas: ov?.customGas,
-        gas: draft?.gas,
-      })
-    );
+    return gasFeeLux(transactionGas(TX_KIND.TRANSFER, { privacy, networkPrice, customGas: ov?.customGas, gas: draft?.gas }));
   }
 
   // Balances from overview.
@@ -306,11 +223,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   }
 
   const availText = h("span", { class: "amount-avail__text" });
-  const maxBtn = h("button", {
-    class: "mini-btn",
-    type: "button",
-    text: "Max",
-    title: "All of it, less the network fee",
+  const maxBtn = maxButton({
     disabled: true,
     onclick: () => {
       const maxLux = getMaxAmountLux();
@@ -803,13 +716,13 @@ export function sendFormView(ov, { state, actions } = {}) {
   };
 
   // "Did you mean alice.dusk?", which puts the name in the field.
-  const suggestionButton = (name) =>
+  const suggestionButton = (value, text = `Did you mean ${value}?`) =>
     h("button", {
       class: "text-btn text-btn--inline name-suggestion",
       type: "button",
-      text: `Did you mean ${name}?`,
+      text,
       onclick: () => {
-        to.value = name;
+        to.value = value;
         onRecipientInput();
         to.focus?.();
       },
@@ -834,33 +747,14 @@ export function sendFormView(ov, { state, actions } = {}) {
 
   // "Your Profile 2 · 26FCH7…", which puts the profile's account in the field.
   const profileButton = (profile) =>
-    h("button", {
-      class: "text-btn text-btn--inline name-suggestion",
-      type: "button",
-      text: `${yourProfile(profile.name)} · ${shortAddress(profile.account)}`,
-      onclick: () => {
-        to.value = profile.account;
-        onRecipientInput();
-        to.focus?.();
-      },
-    });
+    suggestionButton(profile.account, `${yourProfile(profile.name)} · ${shortAddress(profile.account)}`);
 
-  // "Your contact Jan · 26FCH7…", which puts the contact's address in the field;
-  // one whose name looks like another's says so, its address beside it.
+  // A contact whose name looks like another's says so, its address beside it.
   const contactButton = (contact) =>
-    h("button", {
-      class: "text-btn text-btn--inline name-suggestion",
-      type: "button",
-      text: [
-        `Your contact ${contactNameText(contact.name)} · ${shortAddress(contact.address)}`,
-        contactAlikeText(ov, contact, Array.isArray(state.addressBook?.items) ? state.addressBook.items : []).toLowerCase(),
-      ].filter(Boolean).join(" · "),
-      onclick: () => {
-        to.value = contact.address;
-        onRecipientInput();
-        to.focus?.();
-      },
-    });
+    suggestionButton(contact.address, [
+      `Your contact ${contactNameText(contact.name)} · ${shortAddress(contact.address)}`,
+      contactAlikeText(ov, contact, Array.isArray(state.addressBook?.items) ? state.addressBook.items : []).toLowerCase(),
+    ].filter(Boolean).join(" · "));
 
   // Shows a lookup result for `v` if the field still holds it; true when Review can go ahead.
   const applyNameResult = (v, result) => {
@@ -979,63 +873,6 @@ export function sendFormView(ov, { state, actions } = {}) {
     updateContactMatch("", null);
     updateAmountHelpers();
   };
-  const refused = (text) => ({ say: [h("div", { class: "err", text })], off: true });
-
-  // What To may hold, in order: the first of these that knows it says what to
-  // show, for notRecipient, or shows it itself.
-  const recipientKinds = [
-    (v) => !v && {},
-    // Give quick feedback when the user pastes a request link.
-    (v) => looksLikeRequest(v) && { badge: { kind: "request", icon: "request", label: "Request", title: "Request link" } },
-    // A .dusk name written with another point, a look-alike letter or
-    // something unseen: said as the name it looks like, at once, as it's
-    // typed, with no Review (Sofía's, Lena's, Nandini's: "? Unknown", or
-    // "Not a valid address" once the box was left). A name with a full stop
-    // after it, as a sentence ends, is offered as the name below instead.
-    (v) => {
-      const alike = duskNamesNetwork(ov?.nodeUrl) && asDuskName(v) ? null : duskNameLookAlike(v);
-      return alike && refused(alike.words);
-    },
-    (v) =>
-      isDuskName(v) &&
-      (() => {
-        updateContactMatch("", null);
-        showDuskName(v);
-      }),
-    (v) => {
-      const t = ProfileGenerator.typeOf(v);
-      if (t === "account" && !isAccount(v)) return refused(NOT_AN_ADDRESS_TEXT);
-      if (t !== "account" && t !== "address") return null;
-      return () => {
-        showNameBox([]);
-        reviewOff(false);
-        dropCarried(v);
-        setRecipientBadge(toTypePill, { ...recipientTypeBadgeOptions(t), className: "recipient-type-badge" });
-        detectedRecipientType = t;
-        updateContactMatch(v, t);
-        showSelfNote(v);
-        if (t === "account") showPrimaryName(v);
-        updateAmountHelpers();
-      };
-    },
-    // An EVM address can't receive DUSK on Dusk: say what it is, and Review stays off.
-    (v) => EVM_ADDRESS.test(v) && refused(EVM_ADDRESS_TEXT),
-    (v) => {
-      // Your profiles' names, then your contacts', come before any guess at a
-      // .dusk name, which would be somebody else's.
-      const { profiles, contacts, guessDusk } = suggestionsFor(v);
-      if (profiles.length || contacts.length) return { say: [...profiles.map(profileButton), ...contacts.map(contactButton)] };
-      // A name typed without .dusk, or with a dot after it, where the network
-      // has names: the name it likely means (asDuskName), unless it's one of
-      // your own, as the profile it goes from.
-      const bare = duskNamesNetwork(ov?.nodeUrl) && guessDusk ? asDuskName(v) : null;
-      return bare && { say: [suggestionButton(bare)] };
-    },
-    // Too long for a name, and it isn't an address: not one in the making.
-    (v) => v.length > LONGEST_NAME && refused(NOT_AN_ADDRESS_TEXT),
-    () => ({ badge: { kind: "unknown", icon: "?", label: "Unknown", title: "Unknown address format" } }),
-  ];
-
   const updateToType = () => {
     // A paste being read says so till it's read.
     if (readingHere()) {
@@ -1052,10 +889,29 @@ export function sendFormView(ov, { state, actions } = {}) {
     showSelfNote("");
     shownName = null;
     primaryCount += 1;
-    let kind = null;
-    for (const read of recipientKinds) if ((kind = read(v))) break;
-    if (typeof kind === "function") kind();
-    else notRecipient(kind);
+    const kind = recipientKind(v, { names: duskNamesNetwork(ov?.nodeUrl), isRequest: looksLikeRequest, suggestions: suggestionsFor });
+    if (kind.name) {
+      updateContactMatch("", null);
+      showDuskName(v);
+    } else if (kind.type) {
+      showNameBox([]);
+      reviewOff(false);
+      dropCarried(v);
+      setRecipientBadge(toTypePill, { ...recipientTypeBadgeOptions(kind.type), className: "recipient-type-badge" });
+      detectedRecipientType = kind.type;
+      updateContactMatch(v, kind.type);
+      showSelfNote(v);
+      if (kind.type === "account") showPrimaryName(v);
+      updateAmountHelpers();
+    } else if (kind.error) {
+      notRecipient({ say: [h("div", { class: "err", text: kind.error })], off: true });
+    } else if (kind.profiles) {
+      notRecipient({ say: [...kind.profiles.map(profileButton), ...kind.contacts.map(contactButton)] });
+    } else if (kind.bare) {
+      notRecipient({ say: [suggestionButton(kind.bare)] });
+    } else {
+      notRecipient(kind);
+    }
   };
 
   // The same payment, made already: said on the form as soon as it's filled
@@ -1074,11 +930,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     const waiting = payment ? sameWaiting(ov, payment, { except: instead }) : undefined;
     const made = payment && !waiting ? sentAlready(activityRows(ov, state), payment) : null;
     const name = ownProfileName(ov, recipient) || contactNameText(contactsIndex?.get(recipient.toLowerCase())?.name) || waiting?.toName || "";
-    const words = waiting
-      ? waitingAgainWords(ov, { ...payment, name, time: Number(waiting.at) })
-      : made && made.time !== null
-        ? sentAgainWords(ov, { ...payment, name, time: made.time })
-        : null;
+    const words = payment && againWords(ov, payment, { waiting, made, name });
     setChildren(againNote, words ? [h("div", { class: "callout-title" }, words)] : []);
     againNote.hidden = !againNote.children.length;
   };
@@ -1185,26 +1037,9 @@ export function sendFormView(ov, { state, actions } = {}) {
         syncDraft();
         const toVal = String(to.value || "").trim();
 
-        state.addressBook = {
-          ...(state.addressBook || {}),
-          mode: "pick",
-          fromRoute: "send",
-          pickReturnRoute: "send",
-          // A new contact gets the address a shown name sends to, in full in its form.
-          // A name still being looked up, or one that didn't resolve, gives no address.
-          prefillAddress: shownName ? nameRecipient(shownName) : isDuskName(toVal) ? "" : toVal,
-          prefillName: "",
-          view: "list",
-          query: "",
-          loaded: false,
-          loading: false,
-          error: null,
-          items: null,
-          editId: null,
-          editName: "",
-          editAddress: "",
-        };
-
+        // Prefill only a resolved address. A name still being looked up gives none.
+        const address = shownName ? nameRecipient(shownName) : isDuskName(toVal) ? "" : toVal;
+        state.addressBook = contactVisit(state.addressBook, "send", { prefillAddress: address, prefillName: "" });
         state.route = "contacts";
         await actions?.render?.();
       } catch (e) {
@@ -1362,69 +1197,14 @@ export function sendFormView(ov, { state, actions } = {}) {
   markAsks();
 
   drawing = false;
-  if (isDesktopShell()) {
-    const summary = sendSummary(ov, {
-      state,
-      to,
-      amount,
-      memo,
-      ownIdx,
-      ownAccount,
-      ownAddress,
-      contactsIndex: () => contactsIndex,
-      type: () => detectedRecipientType,
-      readLux: () => {
-        const raw = String(amount.value ?? "").trim();
-        if (!raw) return null;
-        try {
-          const lux = safeBigInt(parseDuskToLux(raw), 0n);
-          return lux > 0n ? lux : null;
-        } catch {
-          return null;
-        }
-      },
-      feeLux: () => (detectedRecipientType ? feeLuxForRecipientType(detectedRecipientType) : null),
-      nextBtn,
-      pausedNote,
-    });
-    syncSummary = summary.sync;
-    syncSummary();
-    return [
-      h("div", { class: "desk-wide send-desk" }, [
-        nav,
-        h("div", { class: "send-desk__grid" }, [
-          h("div", { class: "row send-form" }, [
-            fieldLabel(to, "To"),
-            toRow,
-            alikeNote,
-            toTypePill,
-            chainNote,
-            filledNote,
-            nameBox,
-            selfNote,
-            blockedNote,
-            fieldLabel(amount, "Amount"),
-            h("div", { class: "amount-entry send-amount" }, [field.el, field.error, inCurrency.el, available, feeNote]),
-            fieldLabel(memo, "Memo"),
-            memo,
-            memoHint(),
-            memoError,
-            againNote,
-            errBox,
-          ]),
-          summary.el,
-        ]),
-      ]),
-    ];
-  }
-  return [
-    nav,
+  const desktop = isDesktopShell();
+  const form = () =>
     h("div", { class: "row send-form" }, [
       fieldLabel(to, "To"),
       toRow,
       alikeNote,
       toTypePill,
-      pausedNote,
+      desktop ? null : pausedNote,
       chainNote,
       filledNote,
       nameBox,
@@ -1438,9 +1218,31 @@ export function sendFormView(ov, { state, actions } = {}) {
       memoError,
       againNote,
       errBox,
-      h("div", { class: "btnrow" }, [nextBtn]),
-    ]),
-  ].filter(Boolean);
+      desktop ? null : h("div", { class: "btnrow" }, [nextBtn]),
+    ]);
+  if (desktop) {
+    const summary = sendSummary(ov, {
+      state,
+      to,
+      memo,
+      ownIdx,
+      ownAccount,
+      ownAddress,
+      contactsIndex: () => contactsIndex,
+      type: () => detectedRecipientType,
+      readLux: () => readAmount(amount.value).lux,
+      feeLux: () => (detectedRecipientType ? feeLuxForRecipientType(detectedRecipientType) : null),
+      nextBtn,
+      pausedNote,
+    });
+    syncSummary = summary.sync;
+    syncSummary();
+    return [h("div", { class: "desk-wide send-desk" }, [
+      nav,
+      h("div", { class: "send-desk__grid" }, [form(), summary.el]),
+    ])];
+  }
+  return [nav, form()];
 }
 
 /**
@@ -1549,57 +1351,11 @@ function sendSummary(ov, { state, to, memo, ownIdx, ownAccount, ownAddress, cont
   return { el, sync };
 }
 
-/**
- * A draft with its request refused: no recipient, and the network the request
- * was for, to say so. What else it holds stays.
- * @param {object} draft
- * @returns {object}
- */
-/**
- * When a payment went, from now: "at 14:32", "yesterday at 14:32" or "on Fri 24 Oct at 14:32".
- * @param {number} ms
- */
-
-const refusedRequest = (draft, problem = "") => ({ ...draft, to: "", duskName: undefined, requestChainId: undefined, refusedChainId: draft?.requestChainId, refusedProblem: problem || undefined, filledFrom: undefined });
-
-/**
- * "This request is for Mainnet. You are on Testnet." for a request link of
- * another network than the wallet's, else "".
- * @param {string} [reqChain] - the request's chain ID, "dusk:1"
- * @param {string} [nodeUrl] - the wallet's node
- * @returns {string}
- */
-export function chainMismatchText(reqChain, nodeUrl) {
-  const node = String(nodeUrl ?? "");
-  // The chain the wallet signs for on this node, by which a request is the same network or not.
-  const current = walletChainOf(node);
-  if (!networkMismatch(reqChain, current)) return "";
-  // The wallet by its node's name: a custom node is never called a network.
-  return `This request is for ${chainLabel(reqChain)}. You are on ${networkTextOf(node) || chainLabel(current)}.`;
-}
-
 // Who pays and on which network, as a Review was asked for.
 // What leaving a Review for a switch of wallet, profile or network says.
 const notSentNotice = (actions) => actions?.showToast?.("The wallet, profile or network changed. Check the send again.", 3000);
 
 const reviewedFor = reviewContextOf;
-
-/**
- * What a public send shows everyone, for Review, under "Public transfer":
- * "Anyone can see the amount, memo, your name alice.dusk and the recipient."
- * Without a memo it leaves memo out, and without a verified name it says
- * "both accounts". `memoAs` names the memo by what it is, as the recipient
- * on another chain a bridge pays: then "your account" where there's no name.
- * @param {{ memo?: string, name?: string|null, memoAs?: string }} parts
- * @returns {string}
- */
-export function publicSendLine({ memo, name, memoAs = "memo" } = {}) {
-  // Sent to the bridge, what shows of the recipient is the memo.
-  const bridge = memoAs !== "memo";
-  const items = ["the amount", memo ? memoAs : "", ...(name ? [`your name ${name}`, bridge ? "" : "the recipient"] : [bridge ? "your account" : "both accounts"])].filter(Boolean);
-  const list = items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0];
-  return `Anyone can see ${list}.`;
-}
 
 // What Review read of every payment kept here for what a recipient sent you,
 // by the draft it's drawn for: once, however often it's drawn (readTheirs).
@@ -1718,21 +1474,13 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   const waitingTwin = sameWaiting(ov, payment, { except: String(d.replaces ?? "") });
   const rows = activityRows(ov, state);
   const madeAgain = waitingTwin ? null : sentAlready(rows, payment);
-  const repeat = Boolean(waitingTwin || (madeAgain && madeAgain.time !== null));
   // Who it went to, which makes it a double payment, under the amount it
   // repeats: "Already sent to Alice: same amount and memo at 08:53". Another
   // profile of this wallet's by its own name, as the form says it: "to Profile 1".
   const againName = own ? "" : ownProfileName(ov, toAddr) || contactName() || duskName?.name || "";
+  const repeat = againWords(ov, payment, { waiting: waitingTwin, made: madeAgain, name: againName, review: true });
   const againNote = repeat
-    ? h("div", { class: "callout warn review-again", role: "alert" }, [
-        h(
-          "div",
-          { class: "callout-title" },
-          waitingTwin
-            ? waitingAgainWords(ov, { ...payment, name: againName, time: Number(waitingTwin.at) }, { review: true })
-            : sentAgainWords(ov, { ...payment, name: againName, time: madeAgain.time }, { review: true })
-        ),
-      ])
+    ? h("div", { class: "callout warn review-again", role: "alert" }, [h("div", { class: "callout-title" }, repeat)])
     : null;
 
   // What the recipient wrote you, where it's none of your profiles or
@@ -1778,24 +1526,15 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     onclick: async () => {
       try {
         // Open Contacts in a flow that returns back to this review screen.
-        state.addressBook = {
-          ...(state.addressBook || {}),
-          mode: "pick",
-          fromRoute: "confirm",
-          pickReturnRoute: "confirm",
+        state.addressBook = contactVisit(state.addressBook, "confirm", {
           prefillAddress: toAddr,
           prefillName: duskName?.name || verifiedName || "",
           view: "edit",
-          query: "",
-          // keep any cached items so we can detect instantly on return
+          // Keep cached items so we can detect a match instantly on return.
           loaded: !!state.addressBook?.loaded,
-          loading: false,
-          error: null,
           items: state.addressBook?.items ?? null,
-          editId: null,
-          editName: "",
           editAddress: toAddr,
-        };
+        });
         state.route = "contacts";
         await actions?.render?.();
       } catch (e) {
@@ -1961,29 +1700,19 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row send-review" }, [
-      offNote
-        ? h("div", { class: "callout review-paused", role: "status" }, [
-            h("div", { class: "callout-title", text: offNote.title }),
-            h("div", { class: "muted", text: offNote.text }),
-          ])
-        : null,
-      h("div", { class: "review-head" }, [
-        h("div", {
-          class: "review-kind",
-          text: service ? `Bridge to ${service.chain}` : privacy === "shielded" ? "Shielded transfer" : "Public transfer",
-        }),
-        h("div", { class: "balance-amount" }, [
-          formatDuskExact(d.amountLux),
-          h("span", { class: "balance-unit", text: " DUSK" }),
-        ]),
+      offNote ? callout(offNote.title, offNote.text, { className: "review-paused", role: "status" }) : null,
+      reviewHead(
+        service ? `Bridge to ${service.chain}` : privacy === "shielded" ? "Shielded transfer" : "Public transfer",
+        formatDuskExact(d.amountLux),
+        "DUSK",
         reviewInCurrency.el,
         // What a public send shows everyone; a shielded one has no such line.
-        privacy === "public" ? visibleLine : null,
-      ].filter(Boolean)),
+        privacy === "public" ? visibleLine : null
+      ),
       h("div", { class: "group" }, [
         kv("To", h("span", { class: "review-to" }, [toNames, toAddress]), "kv--wrap"),
         // With more than one wallet, the wallet first: "Wallet 2 · alice.dusk · Public".
-        kv("From", h("span", {}, [withReviewWallet(fromName, actions?.review), h("span", { class: "kv-muted", text: privacy === "shielded" ? " · Shielded" : " · Public" })])),
+        reviewProfile("From", fromName, actions?.review, privacy === "shielded" ? "Shielded" : "Public"),
         // To the bridge, the address it pays out to, checked as the recipient's is: whole, its ends in bold.
         d.memo
           ? kv(
@@ -2010,12 +1739,9 @@ export function sendConfirmView(ov, { state, actions } = {}) {
       toNameNote,
       ...serviceNotes
         .filter((n) => n.kind !== "fee" && n.kind !== "off")
-        .map((n) => h("div", { class: "callout warn", role: "note" }, [h("div", { class: "callout-title", text: n.title }), n.text ? h("div", { class: "muted", text: n.text }) : null])),
+        .map((n) => warning(n.title, n.text)),
       service && !service.recipientOk
-        ? h("div", { class: "callout warn", role: "note" }, [
-            h("div", { class: "callout-title", text: `The memo isn't an address on ${service.chain}` }),
-            h("div", { class: "muted", text: "The bridge pays out to the address in the memo. Go back and check it." }),
-          ])
+        ? warning(`The memo isn't an address on ${service.chain}`, "The bridge pays out to the address in the memo. Go back and check it.")
         : null,
       saveContactBtn,
       paused ? null : gasEditor,

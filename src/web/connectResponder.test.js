@@ -1,3 +1,4 @@
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ERROR_CODES } from "../shared/errors.js";
@@ -7,15 +8,6 @@ import { CONNECT_TEXT, DISCONNECTED, startConnectResponder } from "./connectResp
 const APP = "https://app.example";
 const SID = randomHex16();
 const HEADER = { protocol: POPUP_PROTOCOL_ID, v: POPUP_PROTOCOL_VERSION };
-
-function memoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
-    setItem: (k, v) => map.set(k, String(v)),
-    removeItem: (k) => map.delete(k),
-  };
-}
 
 const flush = async (n = 20) => {
   for (let i = 0; i < n; i++) await Promise.resolve();

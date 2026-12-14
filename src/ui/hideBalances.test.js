@@ -1,3 +1,5 @@
+import { ACCOUNT, SECOND as OTHER_ACCOUNT, dusk } from "./test-helpers/wallet.js";
+import { click, exactly, restoreDom, type } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
@@ -12,14 +14,9 @@ import { stakeConfirmView, stakeFormView } from "./popup/views/stake.js";
 
 vi.mock("../shared/addressBook.js", () => ({ listAddressBook: vi.fn(async () => []) }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const OTHER_ACCOUNT =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 const TOKEN = `0x${"cd".repeat(32)}`;
 const NODE = "https://testnet.nodes.dusk.network";
-const dusk = (n) => (BigInt(n) * 1_000_000_000n).toString();
 
 // 1482.9383 DUSK public and 25 DUSK shielded, 5 of it held for a pending
 // transaction, and a sent 1 DUSK in Activity.
@@ -58,9 +55,7 @@ beforeEach(() => {
   body = dom.document.body;
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 const actions = (send = async () => ({ ok: true })) => ({
   send: vi.fn(send),
@@ -76,9 +71,6 @@ async function show(nodes) {
 }
 
 const button = (text) => body.querySelectorAll("button").find((b) => b.textContent === text);
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // What a form says under its amount where the public balance can't pay it: how much short, and of which balance.
 const tooMuch = (el, short) => {
   const said = visibleText(el);
@@ -164,8 +156,7 @@ describe("Hide balances", () => {
       reserved: expect.stringMatching(exactly("5 DUSK")),
     });
 
-    eye().click();
-    await settle();
+    await click(eye());
     expect(act.send).toHaveBeenCalledWith({ type: "DUSK_UI_SET_HIDE_BALANCES", hideBalances: true });
     expect([state.hideBalances, state.overview.hideBalances]).toEqual([true, true]);
     // Each hidden, with no tooltip to give it away, the shielded amount held back included; nor anywhere else.
@@ -173,8 +164,7 @@ describe("Hide balances", () => {
     expect(read().reserved).toBeNull();
     nowhere("1,507.9383", "1507.9383", "1,482.9383", "1482.9383", "123.45", "12345", "25 DUSK", "5 DUSK");
 
-    eye().click();
-    await settle();
+    await click(eye());
     expect(act.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_SET_HIDE_BALANCES", hideBalances: false });
     expect(read().total).toEqual(["1,507.9383 DUSK", "1,507.9383 DUSK", "1,507.9383"]);
   });
@@ -199,8 +189,7 @@ describe("hidden balances", () => {
     // Its contract as every Dusk app writes one, without the 0x the wallet keeps it with: short, and copied in full.
     const contract = fieldRow("Contract");
     expect(visibleText(contract.querySelector(".mono"))).toBe("cdcdcd…cdcdcd");
-    contract.querySelector("button").click();
-    await settle();
+    await click(contract.querySelector("button"));
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith("cd".repeat(32));
   });
 
@@ -214,8 +203,7 @@ describe("hidden balances", () => {
     await home();
     state.route = "send";
     await show(sendFormView(state.overview, { state, actions: actions() }));
-    typeInto(body.querySelector(".to-input-wrap textarea"), OTHER_ACCOUNT);
-    await settle();
+    await type(body.querySelector(".to-input-wrap textarea"), OTHER_ACCOUNT);
     shows(body.querySelector(".amount-avail__text"), "1,482.9358 DUSK");
     state.route = "home";
     await home();
@@ -295,16 +283,14 @@ describe("still shown with balances hidden", () => {
     const amount = body.querySelector("input.amount-field__input");
     const max = () => body.querySelector(".amount-avail button");
 
-    typeInto(to, OTHER_ACCOUNT);
-    await settle();
+    await type(to, OTHER_ACCOUNT);
     shows(body.querySelector(".amount-avail__text"), "1,482.9358 DUSK");
     expect(body.querySelector(".amount-fee-note").textContent).toMatch(exactly("up to 0.0025 DUSK"));
     max().click();
     expect(amount.value).toBe("1482.9358");
 
     // Shielded: what's spendable now, the rest held for a pending transaction.
-    typeInto(to, ADDRESS);
-    await settle();
+    await type(to, ADDRESS);
     shows(body.querySelector(".amount-avail__text"), "19.95 DUSK");
     expect(body.querySelector(".amount-fee-note").textContent).toMatch(exactly("up to 0.05 DUSK"));
     max().click();
@@ -323,8 +309,7 @@ describe("still shown with balances hidden", () => {
 
     // Too much: how much is short, under the field, and Review doesn't go on.
     typeInto(body.querySelector("input.amount-field__input"), "5000");
-    body.querySelector("button.btn-primary").click();
-    await settle();
+    await click(body.querySelector("button.btn-primary"));
     tooMuch(body.querySelector(".amount-field__error"), "3,517.1117 DUSK");
     expect(state.route).toBe("convert");
 
@@ -397,8 +382,7 @@ describe("still shown with balances hidden", () => {
     const act = actions();
     const state = { route: "asset_token", assets: assets(), assetTokenContractId: TOKEN, assetTokenForm: { to: OTHER_ACCOUNT, amount: "200", spender: "", approveAmount: "" } };
     await show(assetTokenView(overview(HIDDEN), { state, actions: act }));
-    button("Review transfer").click();
-    await settle();
+    await click(button("Review transfer"));
     const said = body.querySelectorAll(".field-error").filter((el) => !el.hidden).map(visibleText);
     expect(said).toEqual([expect.stringMatching(exactly("76.55 TKN"))]);
     expect(act.send).not.toHaveBeenCalled();

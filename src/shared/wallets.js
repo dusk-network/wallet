@@ -8,10 +8,9 @@
 // STORAGE_KEYS.WALLETS: { active: key, wallets: { [key]: { walletId, accounts, name? } } }
 
 import { STORAGE_KEYS } from "./storage.js";
-import { keyedStore } from "./keyedStore.js";
+import { isObject, keyedStore } from "./keyedStore.js";
 
 const store = keyedStore(STORAGE_KEYS.WALLETS);
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** A wallet's name as given: one line, at most 32 characters; "" for none. */
 export function normalizeWalletName(name) {

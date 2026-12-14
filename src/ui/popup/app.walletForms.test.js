@@ -1,72 +1,43 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT, SECOND as OTHER, makeOverview } from "../test-helpers/wallet.js";
+import { exactly, flush, mainButton, restoreDom } from "../test-helpers/dom.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, installPopupDom, isShown, settle, typeInto } from "../testing/fakeDom.js";
+import { accessibleName, installPopupDom, isShown, typeInto } from "../testing/fakeDom.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
-vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
+vi.mock("../../wallet/bus.js", () => ({ send: vi.fn(), teardownWebPageSync: vi.fn() }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const OTHER =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 // Two wallets, the first one open; a test may add one, as another window would.
 let overview;
-const OVERVIEW = {
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: "https://testnet.nodes.dusk.network",
-  accounts: [ACCOUNT],
+const OVERVIEW = makeOverview({
   accountCount: 1,
-  selectedAccountIndex: 0,
   balance: { value: "0" },
   walletKey: "w1",
   wallets: [
     { key: "w1", n: 1, name: "", walletId: ACCOUNT, accounts: [ACCOUNT], accountNames: {}, active: true },
     { key: "w2", n: 2, name: "", walletId: OTHER, accounts: [OTHER], accountNames: {}, active: false },
   ],
-};
+});
 // A public BIP39 test phrase, for the words typed in.
 const WORDS = "legal winner thank year wave sausage worth useful legal winner thank yellow".split(" ");
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await settle();
-};
+afterEach(restoreDom);
 
 // The popup on `route`, with the wallet answering as `answer` says, and the
 // wallet's own messages to it delivered by `deliver`.
 async function popupAt(route, extra = {}, answer = async () => ({}), over = {}) {
-  const { app } = installPopupDom({ pill: false });
-  let onMessage = null;
-  vi.stubGlobal("browser", {
-    runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
-  });
-  vi.resetModules();
-  const { send } = await import("../../wallet/bus.js");
-  send.mockReset();
   overview = { ...OVERVIEW, ...over };
-  send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? overview : answer(message)));
-  const { state } = await import("./state.js");
-  Object.assign(state, { route, ...extra });
-  const { render } = await import("./app.js");
-  await render();
-  await flush();
+  const popup = await mountPopupApp(installPopupDom({ pill: false }), {
+    initial: { route, ...extra },
+    browser: {},
+    answer: async (message) => message.type === "DUSK_UI_OVERVIEW" ? overview : answer(message),
+  });
   return {
-    app,
-    state,
-    render,
+    ...popup,
     deliver: async (message) => {
-      onMessage(message);
+      popup.deliver(message);
       await flush();
     },
   };
@@ -78,11 +49,6 @@ const WORD = (n) => `input[aria-label="Word ${n}"]`;
 const PASSWORD = "input[type=password]";
 const fieldsOf = (app, selectors) => app.querySelectorAll(selectors.join(", "));
 const typeAll = (fields) => fields.forEach((f, i) => typeInto(f, accessibleName(f).startsWith("Word") ? WORDS[i] : "typed password"));
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
-// A form's main button, whatever it says: the primary or destructive one shown.
-const mainButton = (app) => app.querySelectorAll("button.btn-primary, button.btn-destructive").find(isShown);
 // The error shown under a field, as the field is described by it.
 const errorOf = (field) =>
   (field.getAttribute("aria-describedby") ?? "")
@@ -111,6 +77,17 @@ const MORE_FORMS = [
 ];
 
 describe("a wallet form being filled in", () => {
+  it("wipes the locked web wallet's password synchronously on pagehide", async () => {
+    vi.stubGlobal("__DUSK_TARGET__", "web");
+    const { app, dom } = await popupAt("home", {}, undefined, { isUnlocked: false });
+    const field = app.querySelector("#unlock-password");
+    typeInto(field, "typed before leaving");
+    dom.window.dispatchEvent(new Event("pagehide"));
+    // A detached node can still contain the secret. No await before either assertion.
+    expect(field.value).toBe("");
+    expect(app.children).toHaveLength(0);
+  });
+
   it.each([...FORMS, ...MORE_FORMS])("%s keeps what's typed as the screen's drawn again", async (_, route, extra, selectors, over) => {
     const t = await popupAt(route, extra, undefined, over);
     const fields = fieldsOf(t.app, selectors);

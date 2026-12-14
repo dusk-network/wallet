@@ -23,9 +23,10 @@ import { shortAddress, siteName } from "../../lib/strings.js";
 import { dateText } from "../../lib/time.js";
 import { subnav } from "../../components/Subnav.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
-import { iconSvg } from "../../components/ActionIcon.js";
+import { contactVisit } from "../contactVisit.js";
+import { listRow } from "../../components/ListRow.js";
 import { setNetworkSwitching } from "../../components/NetworkMenu.js";
-import { fieldLabel, formError, integerInput, passwordInput, textInput, urlInput } from "../../components/FormControls.js";
+import { fieldError, fieldLabel, formError, integerInput, passwordInput, textInput, urlInput } from "../../components/FormControls.js";
 import { profileLabelOf } from "../../components/ProfileName.js";
 import { copyButton } from "../../components/CopyButton.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
@@ -73,11 +74,7 @@ function fingerprintRow({ actions }) {
   };
   const openAsk = () => {
     const pwd = passwordInput({ id: "fingerprint-password", autocomplete: "current-password", onEnter: () => turnOn.click() });
-    const error = h("div", { class: "field-error", id: "fingerprint-error", role: "alert", hidden: true });
-    const sayError = (text) => {
-      error.textContent = text || "";
-      error.hidden = !text;
-    };
+    const { el: error, show: sayError } = formError("fingerprint-error");
     pwd.addEventListener("input", () => sayError(""));
     const turnOn = h("button", {
       class: "btn-outline",
@@ -283,18 +280,7 @@ export function optionsView(ov, { state, actions } = {}) {
               value: drafts[i] ?? saved,
             });
             // A name with what can't be seen in it could read as another's: it's refused, and said under its field.
-            const error = h("div", { class: "field-error", id: `profile-name-error-${i}`, role: "alert", hidden: true });
-            const showError = (text) => {
-              error.textContent = text;
-              error.hidden = !text;
-              if (text) {
-                input.setAttribute("aria-invalid", "true");
-                input.setAttribute("aria-describedby", error.id);
-              } else {
-                input.removeAttribute("aria-invalid");
-                input.removeAttribute("aria-describedby");
-              }
-            };
+            const { el: error, show: showError } = fieldError(input, { errorId: `profile-name-error-${i}` });
             // A .dusk name it is or starts as, a contact's, another profile's or any other,
             // or a contact's name it starts as, word for word, is asked about: the name is
             // saved only once the question is answered, with Yes, save it.
@@ -495,101 +481,31 @@ export function optionsView(ov, { state, actions } = {}) {
       h("p", { class: "settings-note", id: hintId, text: "Only on this device." }),
     ]);
   });
-  const addWalletRow = h(
-    "button",
-    {
-      class: "list-row settings-row",
-      type: "button",
-      onclick: async () => {
-        state.onboard = { mode: null, mnemonic: null, password: "", reveal: false, adding: true, from: "options" };
-        state.route = "wallet_add";
-        await actions?.render?.();
-      },
-    },
-    [
-      h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg("plus") }),
-      h("span", { class: "row-main" }, [h("span", { class: "row-title", text: "Add wallet" })]),
-      h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-    ]
-  );
+  const open = (route, prepare) => async () => {
+    prepare?.();
+    state.route = route;
+    await actions?.render?.();
+  };
+  const setting = (icon, title, onClick, sub) => listRow({ className: "settings-row", icon, title, onClick, subs: [sub] });
+  const addWalletRow = setting("plus", "Add wallet", open("wallet_add", () => {
+    state.onboard = { mode: null, mnemonic: null, password: "", reveal: false, adding: true, from: "options" };
+  }));
 
   // A new password for every wallet.
-  const changePasswordBtn =
-    ov?.isUnlocked
-      ? h("button", {
-          class: "btn-outline settings-change-password",
-          type: "button",
-          text: "Change password",
-          onclick: async () => {
-            state.route = "change_password";
-            await actions?.render?.();
-          },
-        })
-      : null;
-
-  // Check your recovery phrase: three of its words, behind the password, in the extension and the app.
-  const checkWordsRow = ov?.isUnlocked
-    ? h(
-        "button",
-        {
-          class: "list-row settings-row",
-          type: "button",
-          onclick: async () => {
-            state.route = "check_words";
-            await actions?.render?.();
-          },
-        },
-        [
-          h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg("check") }),
-          h("span", { class: "row-main" }, [h("span", { class: "row-title", text: "Check your recovery phrase" })]),
-          h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-        ]
-      )
+  const changePasswordBtn = ov?.isUnlocked
+    ? h("button", { class: "btn-outline settings-change-password", type: "button", text: "Change password", onclick: open("change_password") })
     : null;
 
+  // Check three recovery words behind the password in the extension and the app.
+  const checkWordsRow = ov?.isUnlocked ? setting("check", "Check your recovery phrase", open("check_words")) : null;
   // The open wallet's recovery phrase again, behind the password, in the app.
-  const phraseRow =
-    ov?.isUnlocked && platform.isTauri
-      ? h(
-          "button",
-          {
-            class: "list-row settings-row",
-            type: "button",
-            onclick: async () => {
-              state.route = "recovery_phrase";
-              await actions?.render?.();
-            },
-          },
-          [
-            h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg("eye") }),
-            h("span", { class: "row-main" }, [h("span", { class: "row-title", text: "Recovery phrase" })]),
-            h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-          ]
-        )
-      : null;
+  const phraseRow = ov?.isUnlocked && platform.isTauri ? setting("eye", "Recovery phrase", open("recovery_phrase")) : null;
 
   // The password again on big sends, on a screen of its own.
   const sendLimit = ov?.sendPasswordLimit ?? null;
   const sendPasswordRow = ov?.isUnlocked
-    ? h(
-        "button",
-        {
-          class: "list-row settings-row",
-          type: "button",
-          onclick: async () => {
-            state.route = "send_password";
-            await actions?.render?.();
-          },
-        },
-        [
-          h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg("lock") }),
-          h("span", { class: "row-main" }, [
-            h("span", { class: "row-title", text: "Password on big sends" }),
-            h("span", { class: "row-sub", text: sendLimit === null ? "Off" : BigInt(sendLimit) === 0n ? "On every send" : `Above ${formatDuskExact(sendLimit)} DUSK` }),
-          ]),
-          h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-        ]
-      )
+    ? setting("lock", "Password on big sends", open("send_password"),
+        sendLimit === null ? "Off" : BigInt(sendLimit) === 0n ? "On every send" : `Above ${formatDuskExact(sendLimit)} DUSK`)
     : null;
 
   // Auto-lock. The choice shows at once: a redraw before the overview has it
@@ -732,37 +648,32 @@ export function optionsView(ov, { state, actions } = {}) {
       onclick: () =>
         disconnect({ type: "DUSK_UI_DISCONNECT_ORIGIN", origin, ...(own ? {} : { siteWallet }) }, `Disconnected ${host}.`),
     });
-    if (!own) {
-      return h("div", { class: "settings-site" }, [
-        h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, siteHostNodes(host)), disconnectBtn]),
-        walletLine,
-        siteLastUsedEl(record),
-        endsLine,
-        details,
-      ].filter(Boolean));
+    let picker;
+    if (own) {
+      const sel = h(
+        "select",
+        { "aria-label": `Profile for ${host}` },
+        displayAccounts.map((_acct, i) => named(i, h("option", { value: String(i) })))
+      );
+      sel.value = String(Math.max(0, Math.min(idx, displayAccounts.length - 1)));
+      sel.addEventListener("change", async () => {
+        try {
+          await actions?.send?.({ type: "DUSK_UI_SET_ORIGIN_ACCOUNT", origin, accountIndex: Number(sel.value) });
+          actions?.showToast?.(`${host} now sees ${verified.get(Number(sel.value)) || profileLabelOf(ov, Number(sel.value))}.`);
+          state.needsRefresh = true;
+          await actions?.render?.({ forceRefresh: true });
+        } catch (e) {
+          actions?.showToast?.(e?.message ?? String(e), 2500);
+        }
+      });
+      picker = h("div", { class: "select-wrap" }, [sel]);
     }
-    const sel = h(
-      "select",
-      { "aria-label": `Profile for ${host}` },
-      displayAccounts.map((_acct, i) => named(i, h("option", { value: String(i) })))
-    );
-    sel.value = String(Math.max(0, Math.min(idx, displayAccounts.length - 1)));
-    sel.addEventListener("change", async () => {
-      try {
-        await actions?.send?.({ type: "DUSK_UI_SET_ORIGIN_ACCOUNT", origin, accountIndex: Number(sel.value) });
-        actions?.showToast?.(`${host} now sees ${verified.get(Number(sel.value)) || profileLabelOf(ov, Number(sel.value))}.`);
-        state.needsRefresh = true;
-        await actions?.render?.({ forceRefresh: true });
-      } catch (e) {
-        actions?.showToast?.(e?.message ?? String(e), 2500);
-      }
-    });
     return h("div", { class: "settings-site" }, [
       h("div", { class: "settings-site__head" }, [h("span", { class: "settings-site__host", title: origin }, siteHostNodes(host)), disconnectBtn]),
       walletLine,
       siteLastUsedEl(record),
       endsLine,
-      h("div", { class: "select-wrap" }, [sel]),
+      picker,
       details,
     ].filter(Boolean));
   });
@@ -1079,38 +990,9 @@ export function optionsView(ov, { state, actions } = {}) {
   });
 
   // Contacts, a row of its own, in a section with no title over it: the row says it.
-  const contactsRow = h(
-    "button",
-    {
-      class: "list-row settings-row",
-      type: "button",
-      onclick: async () => {
-        state.addressBook = {
-          ...(state.addressBook || {}),
-          mode: "manage",
-          fromRoute: "options",
-          pickReturnRoute: null,
-          prefillAddress: "",
-          view: "list",
-          query: "",
-          loaded: false,
-          loading: false,
-          error: null,
-          items: null,
-          editId: null,
-          editName: "",
-          editAddress: "",
-        };
-        state.route = "contacts";
-        await actions?.render?.();
-      },
-    },
-    [
-      h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg("contacts") }),
-      h("span", { class: "row-main" }, [h("span", { class: "row-title", text: "Contacts" })]),
-      h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-    ]
-  );
+  const contactsRow = setting("contacts", "Contacts", open("contacts", () => {
+    state.addressBook = contactVisit(state.addressBook, "options");
+  }));
 
   // Reset, on a screen of its own, which says what it removes: the password
   // first, as for removing a wallet.
@@ -1118,10 +1000,7 @@ export function optionsView(ov, { state, actions } = {}) {
     class: "btn-destructive",
     type: "button",
     text: "Reset wallet",
-    onclick: async () => {
-      state.route = "wallet_reset";
-      await actions?.render?.();
-    },
+    onclick: open("wallet_reset"),
   });
 
   // Dusk's terms of use and privacy policy, as the network's file names its

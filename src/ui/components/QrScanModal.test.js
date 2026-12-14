@@ -1,3 +1,4 @@
+import { restoreDom } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, settle } from "../testing/fakeDom.js";
@@ -42,9 +43,7 @@ beforeEach(() => {
   vi.stubGlobal("cancelAnimationFrame", () => {});
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 const modal = () => dom.document.body.querySelector(".qrscan-modal");
 // Choose image, the first of the scan's actions, by where it sits rather than by what it says.

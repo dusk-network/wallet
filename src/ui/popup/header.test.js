@@ -1,3 +1,4 @@
+import { ACCOUNT } from "../test-helpers/wallet.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, visibleText } from "../testing/fakeDom.js";
@@ -7,8 +8,6 @@ vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
   lookupPrimaryName: vi.fn(async () => null),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const SECOND =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 

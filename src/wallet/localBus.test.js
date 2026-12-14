@@ -205,20 +205,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The page, and what the wallet tells it.
+const page = () => {
+  const told = vi.fn();
+  vi.stubGlobal("window", { dispatchEvent: told });
+  return () => told.mock.calls.map(([event]) => event.detail).filter((m) => m.type === "DUSK_UI_SEND_WAITING");
+};
+
+function fakeRetryTimers() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+function reconnect() {
+  statusChecks.nodeAnswers = true;
+  return vi.advanceTimersByTimeAsync(5_000);
+}
+
 describe("local sends", () => {
+  let localSend, getTxMeta, patchTxMeta, putTxMeta, forgetTxs;
+  beforeEach(async () => {
+    ({ localSend } = await import("./localBus.js"));
+    ({ getTxMeta, patchTxMeta, putTxMeta, forgetTxs } = await import("../shared/txStore.js"));
+  });
+
   it("keep the profile that paid, which a stake's may not be the one selected", async () => {
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     engine.sendTransaction.mockResolvedValueOnce({ hash: "cc".repeat(32), nonce: 1n });
     await localSend({ type: "DUSK_UI_SEND_TX", params: { kind: "stake", amount: "1000000000000", profileIndex: 1 } });
     await expect(getTxMeta("cc".repeat(32))).resolves.toMatchObject({ kind: "stake", profileIndex: 1 });
   });
 
+  it.each([undefined, "   "])("rejects a missing recheck hash (%j)", async hash => {
+    await expect(localSend({ type: "DUSK_UI_RECHECK_TX", hash })).resolves.toMatchObject({
+      error: { code: -32602, message: "hash is required" },
+    });
+  });
+
   // Chen's, R01: handed over as the Wi-Fi came back flaky, the node never got it, and it said "Not confirmed yet"
   // for good, with nothing to tap.
   it("keep a public one handed over without a clear answer as it was signed, which Send it now sends again as it is and Don't send leaves followed", async () => {
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta, patchTxMeta } = await import("../shared/txStore.js");
     const hash = "c1".repeat(32);
     const lost = Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash, nonce: "5", account: ACCOUNT } });
     engine.sendTransaction.mockRejectedValueOnce(lost);
@@ -251,8 +275,6 @@ describe("local sends", () => {
 
   // Astra's: Send it now handed it over and its answer was lost; it stayed Not sent yet, for Don't send to forget.
   it("look up a Send it now whose answer was lost, with nothing to drop meanwhile", async () => {
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta, putTxMeta } = await import("../shared/txStore.js");
     const hash = "c3".repeat(32);
     await putTxMeta(hash, { status: "unsent", kind: "stake", privacy: "public", walletId: "account of wallet A", account: ACCOUNT, nonce: "5", signedTx: "ab12", profileIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network" });
     engine.rebroadcastTx.mockRejectedValueOnce(Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash } }));
@@ -265,7 +287,6 @@ describe("local sends", () => {
   // Astra's: Send it now asked whether the wallet was open once, before anything waited; a lock meanwhile still let
   // the transaction go out after it.
   it("send one again with Send it now only once a lock under way is over, and not once it locked", async () => {
-    const { localSend } = await import("./localBus.js");
     const { putTxMeta } = await import("../shared/txStore.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
     const hash = "c4".repeat(32);
@@ -292,8 +313,6 @@ describe("local sends", () => {
 
   it("are looked up again by their ID when the page asks, as the app comes back, and the page hears how they went", async () => {
     localStorage.setItem("dusk_settings_v1", JSON.stringify({ nodeUrl: "https://testnet.nodes.dusk.network", chainId: 2 }));
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     engine.sendTransaction.mockResolvedValueOnce({ hash: "f1".repeat(32), nonce: 1n });
     await localSend({ type: "DUSK_UI_SEND_TX", params: { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1" } });
     // The watcher heard nothing while the app was away; the node has it in a block.
@@ -311,8 +330,6 @@ describe("local sends", () => {
   // wallet that "stopped waiting for a result", before Completed: the notice knew it.
   it("take a notice's news of one in its block, where nothing final is on its record, and the page hears it", async () => {
     localStorage.setItem("dusk_settings_v1", JSON.stringify({ nodeUrl: "https://testnet.nodes.dusk.network", chainId: 2 }));
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta, patchTxMeta } = await import("../shared/txStore.js");
     engine.sendTransaction.mockResolvedValueOnce({ hash: "f2".repeat(32), nonce: 1n });
     await localSend({ type: "DUSK_UI_SEND_TX", params: { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1" } });
     // The watcher gave up while the app was away; its notice carries the token made for it.
@@ -350,8 +367,6 @@ describe("local sends", () => {
   // the notice's own tap opened nothing. The token is kept apart from the record.
   it("take a notice's tap as its own after history's sync forgot its send's record", async () => {
     localStorage.setItem("dusk_settings_v1", JSON.stringify({ nodeUrl: "https://testnet.nodes.dusk.network", chainId: 2 }));
-    const { localSend } = await import("./localBus.js");
-    const { forgetTxs, getTxMeta } = await import("../shared/txStore.js");
     const { noticeTokenFor } = await import("../shared/noticeTokens.js");
     engine.sendTransaction.mockResolvedValueOnce({ hash: "f3".repeat(32), nonce: 1n });
     await localSend({ type: "DUSK_UI_SEND_TX", params: { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1" } });
@@ -364,15 +379,12 @@ describe("local sends", () => {
 
   it("keep the network they were sent on, by the chain ID the node's settings keep", async () => {
     localStorage.setItem("dusk_settings_v1", JSON.stringify({ nodeUrl: "https://my-node.example", chainId: 2 }));
-    const { localSend } = await import("./localBus.js");
-    const { getTxMeta } = await import("../shared/txStore.js");
     engine.sendTransaction.mockResolvedValueOnce({ hash: "ee".repeat(32), nonce: 1n });
     await localSend({ type: "DUSK_UI_SEND_TX", params: { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1" } });
     await expect(getTxMeta("ee".repeat(32))).resolves.toMatchObject({ nodeUrl: "https://my-node.example", chainId: 2 });
   });
 
   it("keep nothing of a send that finished after a wallet reset", async () => {
-    const { localSend } = await import("./localBus.js");
     const { clearTxs, listTxs } = await import("../shared/txStore.js");
     const sent = Promise.withResolvers();
     engine.sendTransaction.mockReturnValueOnce(sent.promise);
@@ -387,7 +399,6 @@ describe("local sends", () => {
   });
 
   it("go from the wallet they were reviewed on, or not at all", async () => {
-    const { localSend } = await import("./localBus.js");
     const params = { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1" };
     await expect(localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet B", params })).resolves.toMatchObject({
       error: { message: "The wallet changed while you reviewed it." },
@@ -400,7 +411,6 @@ describe("local sends", () => {
   });
 
   it("keep a wallet switch waiting until they're out", async () => {
-    const { localSend } = await import("./localBus.js");
     const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
     const sent = Promise.withResolvers();
     engine.sendTransaction.mockReturnValueOnce(sent.promise);
@@ -420,7 +430,6 @@ describe("local sends", () => {
   });
 
   it("keep the .dusk name the recipient was typed as, and nothing that isn't one", async () => {
-    const { localSend } = await import("./localBus.js");
     const { listTxs } = await import("../shared/txStore.js");
     const params = { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "1000000000" };
 
@@ -456,44 +465,41 @@ describe("the app's default gas price", () => {
 });
 
 describe("a payment from Send that can't reach the network before it goes out", () => {
+  let localSend;
+  beforeEach(async () => {
+    ({ localSend } = await import("./localBus.js"));
+  });
+
   // Amélie's and Chen's on Android: the Wi-Fi off at Confirm said "Not sent" a moment later and never waited.
   const params = { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "10000000", memo: "Hors ligne un" };
+  const sendPayment = sendId => localSend({ type: "DUSK_UI_SEND_TX", sendId, walletId: "account of wallet A", params });
   const offline = () => Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
-  // The page, and what the wallet tells it.
-  const page = () => {
-    const told = vi.fn();
-    vi.stubGlobal("window", { dispatchEvent: told });
-    return () => told.mock.calls.map(([event]) => event.detail).filter((m) => m.type === "DUSK_UI_SEND_WAITING");
-  };
-  const waitingNow = async (localSend) => (await localSend({ type: "DUSK_UI_OVERVIEW" })).waitingSends;
+  const waitingNow = async () => (await localSend({ type: "DUSK_UI_OVERVIEW" })).waitingSends;
 
   afterEach(() => vi.useRealTimers());
 
   it("waits for it, which Home says with what it pays, and goes out once, once it answers", async () => {
-    const { localSend } = await import("./localBus.js");
     const heard = page();
     statusChecks.nodeAnswers = false;
     engine.sendTransaction.mockRejectedValueOnce(offline()).mockResolvedValueOnce({ hash: "ad".repeat(32), nonce: 1n });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0001", feeCapLux: "2500000", walletId: "account of wallet A", params });
     await vi.waitFor(() => expect(heard()).toEqual([{ type: "DUSK_UI_SEND_WAITING", sendId: "send-0001", waits: true }]));
-    expect(await waitingNow(localSend)).toEqual([expect.objectContaining({ sendId: "send-0001", lux: "10000000", feeLux: "2500000", memo: "Hors ligne un", waiting: true, waits: true })]);
+    expect(await waitingNow()).toEqual([expect.objectContaining({ sendId: "send-0001", lux: "10000000", feeLux: "2500000", memo: "Hors ligne un", waiting: true, waits: true })]);
 
     // No answer yet: it waits on.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(engine.sendTransaction).toHaveBeenCalledOnce();
 
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: "ad".repeat(32) } });
     expect(engine.sendTransaction).toHaveBeenCalledTimes(2);
     expect(engine.sendTransaction.mock.calls[1][0]).toMatchObject({ sendId: "send-0001", memo: "Hors ligne un" });
-    expect(await waitingNow(localSend)).toEqual([]);
+    expect(await waitingNow()).toEqual([]);
   });
 
   // Lena's and Chen's: a payment that waited went from Home's list and was in Activity only about 10 s later.
   it("is kept as sent before it leaves the waiting list, so the wallet's lists always have it", async () => {
-    const { localSend } = await import("./localBus.js");
     page();
     const HASH = "af".repeat(32);
     // Each time its record leaves the waiting list: whether Activity's records have it by then.
@@ -507,35 +513,31 @@ describe("a payment from Send that can't reach the network before it goes out", 
     };
     statusChecks.nodeAnswers = false;
     engine.sendTransaction.mockRejectedValueOnce(offline()).mockResolvedValueOnce({ hash: HASH, nonce: 1n });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0005", walletId: "account of wallet A", params });
-    await vi.waitFor(async () => expect(await waitingNow(localSend)).toHaveLength(1));
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    fakeRetryTimers();
+    const response = sendPayment("send-0005");
+    await vi.waitFor(async () => expect(await waitingNow()).toHaveLength(1));
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: HASH } });
     expect(left).toEqual(["in Activity"]);
   });
 
   it("is called off with Cancel while it waits: nothing sent, and never tried again", async () => {
-    const { localSend } = await import("./localBus.js");
     const heard = page();
     statusChecks.nodeAnswers = false;
     engine.sendTransaction.mockRejectedValue(offline());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0002", walletId: "account of wallet A", params });
+    fakeRetryTimers();
+    const response = sendPayment("send-0002");
     await vi.waitFor(() => expect(heard()).toHaveLength(1));
     await expect(localSend({ type: "DUSK_UI_CANCEL_SEND", sendId: "send-0002" })).resolves.toEqual({ ok: true, result: { cancelled: true } });
     await expect(response).resolves.toMatchObject({ error: { message: "You cancelled it, so nothing was sent.", data: { sent: false, cancelled: true } } });
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     expect(engine.sendTransaction).toHaveBeenCalledOnce();
-    expect(await waitingNow(localSend)).toEqual([]);
+    expect(await waitingNow()).toEqual([]);
   });
 
   // Astra's, in the app too: a payment waiting on one profile, another picked meanwhile, failed as it went; and one
   // above the amount spent its password's ticket on the try the network didn't answer.
   it("goes from the profile its Review was for, on the password given for it once, however many tries it takes", async () => {
-    const { localSend } = await import("./localBus.js");
     const { proveSendPassword, setSendPasswordLimit } = await import("../shared/sendPassword.js");
     const { getSettings } = await import("../shared/settings.js");
     const heard = page();
@@ -546,13 +548,12 @@ describe("a payment from Send that can't reach the network before it goes out", 
     const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 1, account: "account 1 of wallet A", nodeUrl } };
     statusChecks.nodeAnswers = false;
     engine.sendTransaction.mockRejectedValueOnce(offline()).mockResolvedValueOnce({ hash: "ae".repeat(32), nonce: 1n });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0004", walletId: "account of wallet A", sendTicket: ticket, params: reviewed });
     await vi.waitFor(() => expect(heard()).toEqual([{ type: "DUSK_UI_SEND_WAITING", sendId: "send-0004", waits: true }]));
-    expect(await waitingNow(localSend)).toEqual([expect.objectContaining({ sendId: "send-0004", profileIndex: 1 })]);
+    expect(await waitingNow()).toEqual([expect.objectContaining({ sendId: "send-0004", profileIndex: 1 })]);
 
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: "ae".repeat(32) } });
     // Both tries from profile 1, each the payment's own.
     expect(engine.sendTransaction.mock.calls.map(([sent]) => [sent.profileIndex, sent.sendId])).toEqual([
@@ -563,7 +564,6 @@ describe("a payment from Send that can't reach the network before it goes out", 
 
   // Astra's: a payment waiting behind another outlived its password's ticket, checked only as its turn came.
   it("checks each payment's password as it's taken, so one waiting behind another goes out on it, however long", async () => {
-    const { localSend } = await import("./localBus.js");
     const { proveSendPassword, setSendPasswordLimit } = await import("../shared/sendPassword.js");
     const { getSettings } = await import("../shared/settings.js");
     const heard = page();
@@ -584,14 +584,12 @@ describe("a payment from Send that can't reach the network before it goes out", 
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0007", waits: true }));
     // Three minutes with no network: past either ticket's two.
     await vi.advanceTimersByTimeAsync(3 * 60_000);
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(one).resolves.toMatchObject({ ok: true, result: { hash: "b1".repeat(32) } });
     await expect(two).resolves.toMatchObject({ ok: true, result: { hash: "b2".repeat(32) } });
   });
 
   it("keeps a waiting payment with its transaction's ID as the engine hands it over, and follows it by that ID", async () => {
-    const { localSend } = await import("./localBus.js");
     const { getTxMeta } = await import("../shared/txStore.js");
     const { nodeUrl } = await (await import("../shared/settings.js")).getSettings();
     // Kept by an app that stopped during its try: the engine hands it over all the same.
@@ -600,40 +598,33 @@ describe("a payment from Send that can't reach the network before it goes out", 
       JSON.stringify({ "send-0005": { sendId: "send-0005", walletId: "account of wallet A", nodeUrl, profileIndex: 0, privacy: "public", to: ACCOUNT, lux: "10000000", feeLux: "0", memo: "Hors ligne un", at: 1 } })
     );
     await engine.handOverHook({ sendId: "send-0005", hash: "af".repeat(32) });
-    expect(await waitingNow(localSend)).toEqual([]);
+    expect(await waitingNow()).toEqual([]);
     await expect(getTxMeta("af".repeat(32))).resolves.toMatchObject({ status: "unknown", recoveryReason: "handover_unclear", to: ACCOUNT, amount: "10000000", memo: "Hors ligne un" });
   });
 
   it("ends as the wallet locks, and after the unlock Home says it wasn't sent, till it's dropped; it never goes out by itself", async () => {
-    const { localSend } = await import("./localBus.js");
     const heard = page();
     statusChecks.nodeAnswers = false;
     engine.sendTransaction.mockRejectedValue(offline());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0003", walletId: "account of wallet A", params });
+    fakeRetryTimers();
+    const response = sendPayment("send-0003");
     await vi.waitFor(() => expect(heard()).toHaveLength(1));
     await localSend({ type: "DUSK_UI_LOCK" });
     const { NOT_SENT_TEXT } = await import("../shared/waitingSends.js");
     await expect(response).resolves.toMatchObject({ error: { message: NOT_SENT_TEXT.locked } });
 
     engine.unlocked = true;
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     expect(engine.sendTransaction).toHaveBeenCalledOnce();
-    expect(await waitingNow(localSend)).toEqual([expect.objectContaining({ sendId: "send-0003", memo: "Hors ligne un", waiting: false, ended: "locked" })]);
+    expect(await waitingNow()).toEqual([expect.objectContaining({ sendId: "send-0003", memo: "Hors ligne un", waiting: false, ended: "locked" })]);
     await expect(localSend({ type: "DUSK_UI_DROP_UNSENT", sendId: "send-0003" })).resolves.toEqual({ ok: true, result: { dropped: true } });
-    expect(await waitingNow(localSend)).toEqual([]);
+    expect(await waitingNow()).toEqual([]);
   });
 });
 
 describe("a payment from Send in the app, as Android ends it or the signal goes as it's handed over", () => {
   const params = { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "10000000", memo: "Cendol" };
   const HASH = "c3".repeat(32);
-  const page = () => {
-    const told = vi.fn();
-    vi.stubGlobal("window", { dispatchEvent: told });
-    return () => told.mock.calls.map(([event]) => event.detail).filter((m) => m.type === "DUSK_UI_SEND_WAITING");
-  };
   // The node, as its GraphQL and its account status answer: what it has of the payment, the account's nonce, and
   // the account's other sends waiting in its mempool (`waiting`, their nonces).
   const node = { has: "nothing", nonce: 130, waiting: [] };
@@ -688,7 +679,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
     engine.sendTransaction.mockImplementationOnce(handsOverAndLoses);
     engine.resendSend.mockResolvedValueOnce({ hash: HASH, nonce: 131n });
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 0, account: "account of wallet A", nodeUrl } };
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0008", walletId: "account of wallet A", params: reviewed });
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0008", waits: true, handedOver: true }));
@@ -697,8 +688,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
     expect(ov.txs).toEqual([]);
 
     // The network back: the node has nothing of it, and the account's nonce hasn't reached it.
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: HASH } });
     expect(engine.resendSend).toHaveBeenCalledWith({ sendId: "send-0008" });
     expect(engine.sendTransaction).toHaveBeenCalledOnce();
@@ -719,12 +709,11 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
       return { hash: HASH, nonce: 131n };
     });
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 0, account: "account of wallet A", nodeUrl } };
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0013", walletId: "account of wallet A", params: reviewed });
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0013", waits: true }));
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: HASH } });
 
     // Gone out: Sent on Home, and among the sends, never in neither.
@@ -755,7 +744,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
       return { hash: HASH, nonce: 131n };
     });
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 0, account: "account of wallet A", nodeUrl } };
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0014", walletId: "account of wallet A", params: reviewed });
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0014", waits: true }));
@@ -771,8 +760,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
     const reading = overview(localSend);
     await asked.promise;
     engine.balanceRead = null;
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await expect(response).resolves.toMatchObject({ ok: true, result: { hash: HASH } });
     answer.resolve();
     const ov = await reading;
@@ -788,15 +776,14 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
     const heard = page();
     engine.sendTransaction.mockRejectedValueOnce(Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } })).mockResolvedValueOnce({ hash: HASH, nonce: 132n });
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 0, account: "account of wallet A", nodeUrl } };
     const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0012", walletId: "account of wallet A", seenNonce: "130", params: reviewed });
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0012", waits: true }));
 
     // Her other phone's payment waits in the node's mempool as the network comes back.
     node.waiting = [131];
-    statusChecks.nodeAnswers = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await reconnect();
     await vi.waitFor(() => expect(heard()).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0012", waits: false, held: true }));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(engine.sendTransaction).toHaveBeenCalledOnce();
@@ -823,7 +810,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
     const heard = page();
     engine.sendTransaction.mockImplementationOnce(handsOverAndLoses);
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     try {
       const reviewed = { ...params, _approvalContext: { walletId: "account of wallet A", profileIndex: 0, account: "account of wallet A", nodeUrl } };
       const response = localSend({ type: "DUSK_UI_SEND_TX", sendId: "send-0011", walletId: "account of wallet A", params: reviewed });
@@ -1595,7 +1582,7 @@ describe("arrival notices in the app on a phone", () => {
     const params = { kind: "transfer", privacy: "public", to: ACCOUNT, amount: "10000000", memo: "cendol" };
     const offline = () => Object.assign(new TypeError("Failed to fetch"), { data: { sent: false } });
     statusChecks.nodeAnswers = false;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeRetryTimers();
     try {
       // Notices not allowed on the phone: Android's told nothing of it, as it could show nothing.
       engine.sendTransaction.mockRejectedValue(offline());

@@ -60,9 +60,5 @@ export async function lastSendOf({ walletId, nodeUrl }) {
  */
 export async function forgetLastSends(walletId) {
   if (walletId === undefined) return store.clear();
-  await change((all) => {
-    const before = Object.keys(all).length;
-    for (const key of Object.keys(all)) if (key.split("\n")[0] === String(walletId)) delete all[key];
-    return Object.keys(all).length !== before;
-  });
+  await store.forgetWhere(place => place.split("\n")[0] === String(walletId));
 }

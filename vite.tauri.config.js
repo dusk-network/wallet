@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { minifyPublicCssPlugin } from "./vite.extension.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 
 // Frontend build for Tauri desktop/mobile.
@@ -8,7 +9,7 @@ import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 // - No background/contentScript/inpage/offscreen bundles
 
 export default defineConfig({
-  plugins: [w3sperStreamCompat()],
+  plugins: [w3sperStreamCompat(), minifyPublicCssPlugin()],
   resolve: {
     alias: localW3sperAlias(),
   },

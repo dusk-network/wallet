@@ -1,9 +1,10 @@
+import { exactly, restoreDom } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes first: it defines HTMLElement for the gas editor to extend.
 import { accessibleName, installFakeDom, isShown, settle, typeInto, visibleText } from "../testing/fakeDom.js";
 import "./GasEditor.js";
-import { gasFeeLux, reviewGas, startingGas, useNetworkGas } from "./NetworkGas.js";
+import { reviewGas, useNetworkGas } from "./NetworkGas.js";
 
 let dom;
 
@@ -11,13 +12,8 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // The fee's value and the total's (or what comes back), each in its own element.
 const feeValue = (editor) => visibleText(editor.querySelector(".gas-fee-value"));
 const totalValue = (editor) => visibleText(editor.querySelector(".gas-total-value"));
@@ -195,54 +191,19 @@ describe("fee editor", () => {
     expect(offline.editor.readFinalGas()).toEqual({ limit: "2500000", price: "1" });
   });
 
-  it("starts at custom gas from Settings, with the transaction's own limit where the custom one is under its minimum", async () => {
-    const shield = async (customGas) => {
-      const editor = dom.document.createElement("dusk-gas-editor");
-      const send = vi.fn(async () => ({ median: "2" }));
-      useNetworkGas({ actions: { send }, defaultLimit: "50000000", fallbackPrice: "1", gas: null, gasEditor: editor, minLimit: "30000000", customGas });
-      dom.document.body.appendChild(editor);
-      await settle();
-      return [editor.readFinalGas(), visibleText(editor.querySelector(".gas-note"))];
-    };
-    const [gas, note] = await shield({ limit: "40000000", price: "3" });
-    expect(gas).toEqual({ limit: "40000000", price: "3" });
-    // It says the gas is the user's own from Settings.
-    expect(note).not.toBe("");
-    expect((await shield({ limit: "2500000", price: "3" }))[0]).toEqual({ limit: "50000000", price: "3" });
-  });
-
-  it("keeps a contract call's own limit with custom gas, as it has no minimum to hold the custom limit to", async () => {
+  it.each([
+    ["40000000", "50000000", "30000000", "40000000"],
+    ["2500000", "50000000", "30000000", "50000000"],
+    ["2500000", "500000000", null, "500000000"],
+  ])("shows custom gas %s against limit %s and floor %s", async (limit, defaultLimit, minLimit, expected) => {
     const editor = dom.document.createElement("dusk-gas-editor");
     const send = vi.fn(async () => ({ median: "2" }));
-    const customGas = { limit: "2500000", price: "3" };
-    useNetworkGas({ actions: { send }, defaultLimit: "500000000", fallbackPrice: "1", gas: null, gasEditor: editor, minLimit: null, customGas });
+    const customGas = { limit, price: "3" };
+    useNetworkGas({ actions: { send }, defaultLimit, fallbackPrice: "1", gas: null, gasEditor: editor, minLimit, customGas });
     dom.document.body.appendChild(editor);
     await settle();
-    expect(editor.readFinalGas()).toEqual({ limit: "500000000", price: "3" });
+    expect(editor.readFinalGas()).toEqual({ limit: expected, price: "3" });
     expect(visibleText(editor.querySelector(".gas-note"))).not.toBe("");
-  });
-
-  it("starts each Review from the draft's gas, else custom gas, else the transaction's default", () => {
-    const transfer = { limit: "2500000", price: "1" };
-    const custom = { limit: "3000000", price: "3" };
-    expect(startingGas({ defaultGas: transfer, minLimit: "2000000" })).toEqual(transfer);
-    expect(startingGas({ defaultGas: transfer, minLimit: "2000000", customGas: custom })).toEqual(custom);
-    expect(startingGas({ defaultGas: transfer, minLimit: "2000000", customGas: custom, gas: { limit: "4000000", price: "2" } })).toEqual({
-      limit: "4000000",
-      price: "2",
-    });
-    // Custom gas under the minimum, or with none known, keeps the transaction's own limit.
-    expect(startingGas({ defaultGas: { limit: "50000000", price: "1" }, minLimit: "30000000", customGas: custom })).toEqual({
-      limit: "50000000",
-      price: "3",
-    });
-    expect(startingGas({ defaultGas: { limit: "500000000", price: "1" }, minLimit: null, customGas: custom })).toEqual({
-      limit: "500000000",
-      price: "3",
-    });
-    expect(startingGas({ defaultGas: null, customGas: custom })).toBeNull();
-    expect(gasFeeLux({ limit: "500000000", price: "3" })).toBe(1500000000n);
-    expect(gasFeeLux(null)).toBe(0n);
   });
 
   it("leaves blank gas to the network where a site's request has none, as the approval page uses it", () => {

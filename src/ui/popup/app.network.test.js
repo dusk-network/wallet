@@ -1,16 +1,14 @@
+import { restoreDom } from "../test-helpers/dom.js";
+import { warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT } from "../test-helpers/wallet.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../../shared/fixtures/activity-testnet.json";
 import { fakeArchive } from "../../shared/fixtures/fakeArchive.js";
 import { installPopupDom, isShown, settle, visibleText } from "../testing/fakeDom.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -19,12 +17,7 @@ vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
   lookupRecipientNames: vi.fn(async () => new Map()),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("switching network from the header", () => {
   it("names the network it's still on when the switch fails", async () => {

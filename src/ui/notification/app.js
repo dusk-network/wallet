@@ -30,16 +30,18 @@ import { isPhone } from "../lib/device.js";
 import { holdWhileOffline } from "../lib/offline.js";
 import { contractIdText, shortAddress, shortEvmAddress } from "../lib/strings.js";
 import { MAX_U64, accountEnumToString, formatTokenUnits } from "../lib/tokens.js";
-import { fieldError, fieldLabel, passwordInput, submitOnGasEnter, textInput } from "../components/FormControls.js";
+import { currentPassword, fieldLabel, submitOnGasEnter, textInput } from "../components/FormControls.js";
 import { fullAddressEl, shortAddressEl } from "../components/ShortAddress.js";
+import { callout } from "../components/Callout.js";
 import { contractValueEl } from "../components/ContractValue.js";
 import { payGuard } from "../components/NetworkGas.js";
 import { numbersText, safeTextEl } from "../components/SafeText.js";
-import { sendPasswordRefusal, sendPasswordWhy } from "../components/SendPasswordDialog.js";
+import { sendPasswordRefusal, sendPasswordWhy, unlockSession } from "../lib/passwordForm.js";
 import "../components/GasEditor.js";
 import {
   amountParts,
   details,
+  detailRows,
   facts,
   group,
   headTag,
@@ -296,10 +298,23 @@ document.addEventListener(
   { passive: true }
 );
 
+function fromWebPage(sender) {
+  if (!sender) return false;
+  const runtimeId = getExtensionApi()?.runtime?.id;
+  if (runtimeId && sender.id != null && sender.id !== runtimeId) return true;
+  const url = String(sender.url ?? "");
+  if (!sender.tab && !url) return false;
+  const raw = runtimeGetURL("");
+  if (!raw) return true;
+  const base = raw.endsWith("/") ? raw : `${raw}/`;
+  return !url.startsWith(base);
+}
+
 // The wallet locked while this waits, as its engine's tab closed in Firefox:
 // the request stays, and the window asks for the unlock before an answer,
 // rather than an Approve that can't do anything.
-function onWalletMessage(message) {
+function onWalletMessage(message, sender) {
+  if (fromWebPage(sender)) return;
   // An approved send of this window's that didn't go: why, in the wallet.
   if (message?.type === "DUSK_APPROVAL_SEND_FAILED" && message.rid === rid && handingOver) {
     notSent(message.error);
@@ -423,10 +438,8 @@ async function decide(decision, approvedParams, withAnswer = {}, { sends = false
 // The password again, in the bar with Approve, for a send above the amount chosen
 // in Settings: the wallet checks it as the window answers. Hidden until it's asked.
 function sendPasswordField(onEnter) {
-  const input = passwordInput({ id: "approval-send-password", autocomplete: "current-password", onEnter });
+  const { input, error } = currentPassword({ id: "approval-send-password", onEnter });
   const why = h("p", { class: "ap-sub" });
-  const error = fieldError(input);
-  input.addEventListener("input", () => error.show(""));
   const el = h("div", { class: "ap-actions__error ap-send-password", hidden: true }, [fieldLabel(input, "Password"), why, input, error.el]);
   return {
     el,
@@ -457,7 +470,7 @@ function answerFailedText(e) {
  * doesn't reach the wallet (Firefox's runtime rejects when the background is
  * gone) says so there too, and the window stays open to try again.
  */
-function decisionBar({ approveText = "Approve", approveDisabled = false, approveTitle = "", getApprovedParams, sends = false } = {}) {
+function decisionBar({ approveText = "Approve", approveDisabled = false, approveTitle = "", getApprovedParams, sends = false, onBusy } = {}) {
   const error = h("div", { class: "field-error ap-actions__error", role: "alert", hidden: true });
   const answer = async (decision, approvedParams, withAnswer) => {
     try {
@@ -503,7 +516,12 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       }
       error.hidden = true;
       if (!sendPassword.asked()) {
-        await answer("approve", approvedParams);
+        onBusy?.(true);
+        try {
+          await answer("approve", approvedParams);
+        } finally {
+          if (approvalLive) onBusy?.(false);
+        }
         return;
       }
       if (!sendPassword.input.value) {
@@ -515,9 +533,16 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       const wasOff = approveBtn.disabled;
       approveBtn.disabled = true;
       approveBtn.textContent = "Checking…";
-      await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
-      approveBtn.disabled = wasOff;
-      approveBtn.textContent = approveText;
+      onBusy?.(true);
+      try {
+        await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
+      } finally {
+        if (approvalLive) {
+          onBusy?.(false);
+          approveBtn.disabled = wasOff;
+          approveBtn.textContent = approveText;
+        }
+      }
     }),
   });
   // A transaction waits for the connection: offline, nothing would go out.
@@ -868,59 +893,32 @@ export async function renderNotification() {
   // need to unlock to say no.
   function renderLocked() {
     const summary = requestSummary(kindNorm, params, { own });
-    const pwd = passwordInput({
+    const { input: pwd, error: { el: errLine, show: showError } } = currentPassword({
       id: "approval-password",
-      autocomplete: "current-password",
+      errorId: "approval-unlock-error",
       placeholder: "Password",
-      onEnter: () => unlock(),
+      onEnter: () => unlock.submit(),
     });
-    const errLine = h("div", { id: "approval-unlock-error", class: "field-error", role: "alert", hidden: true });
-    const showError = (text) => {
-      errLine.textContent = text || "";
-      errLine.hidden = !text;
-      if (text) {
-        pwd.setAttribute("aria-invalid", "true");
-        pwd.setAttribute("aria-describedby", "approval-unlock-error");
-      } else {
-        pwd.removeAttribute("aria-invalid");
-        pwd.removeAttribute("aria-describedby");
-      }
-    };
-    pwd.addEventListener("input", () => showError(""));
-
-    const unlockBtn = h("button", { class: "btn-primary", type: "button", text: "Unlock" });
-    let busy = false;
-    const unlock = async () => {
-      if (busy) return;
-      let focusPassword = false;
-      busy = true;
-      unlockBtn.disabled = true;
-      pwd.disabled = true;
-      unlockBtn.textContent = "Unlocking…";
-      showError("");
-
-      try {
-        const res = await send({ type: "DUSK_UI_UNLOCK", password: pwd.value });
-        if (res?.error) {
-          showError(res.error.message || "Unlock failed");
-          focusPassword = true;
-          return;
-        }
-        pwd.value = "";
-        await renderNotification();
-      } catch (error) {
+    const unlockBtn = h("button", { class: "btn-primary", type: "button", text: "Unlock", onclick: () => unlock.submit() });
+    let focusPassword = false;
+    const unlock = unlockSession({
+      read: () => pwd.value,
+      wipe: () => { pwd.value = ""; },
+      hold: (busy) => {
+        unlockBtn.disabled = pwd.disabled = busy;
+        unlockBtn.textContent = busy ? "Unlocking…" : "Unlock";
+        if (busy) {
+          focusPassword = false;
+          showError("");
+        } else if (focusPassword) pwd.focus();
+      },
+      send,
+      done: () => renderNotification(),
+      failed: (error) => {
         showError(error?.message || "Unlock failed");
         focusPassword = true;
-      } finally {
-        pwd.value = "";
-        busy = false;
-        unlockBtn.disabled = false;
-        pwd.disabled = false;
-        unlockBtn.textContent = "Unlock";
-        if (focusPassword) pwd.focus();
-      }
-    };
-    unlockBtn.addEventListener("click", unlock);
+      },
+    });
 
     show(
       [
@@ -1065,15 +1063,10 @@ export async function renderNotification() {
         requestHead({ title: summary.title, node: summary.node, sub: "Applies to every site." }),
         summary.sub ? note(summary.sub, "eye", { className: "ap-visible" }) : null,
         group([kv("From", net(from))]),
-        details("Details", [
-          group(
-            [
-              from.nodeUrl ? kv("From node", mono(from.nodeUrl), { stack: true }) : null,
-              to.nodeUrl ? kv("To node", mono(to.nodeUrl), { stack: true }) : null,
-              to.chainId ? kv("Chain ID sites see", mono(to.chainId)) : null,
-            ],
-            { className: "group--inset" }
-          ),
+        detailRows([
+          from.nodeUrl ? kv("From node", mono(from.nodeUrl), { stack: true }) : null,
+          to.nodeUrl ? kv("To node", mono(to.nodeUrl), { stack: true }) : null,
+          to.chainId ? kv("Chain ID sites see", mono(to.chainId)) : null,
         ]),
       ],
       decisionBar({ approveText: named ? `Switch to ${toName}` : "Switch" }).nodes
@@ -1130,14 +1123,9 @@ export async function renderNotification() {
         message,
         group([kv("Account", profileValue())]),
         note("Signing sends no transaction and moves no funds.", "info"),
-        details("Details", [
-          group(
-            [
-              kv("Message hash", mono(hashLine), { stack: true }),
-              kv("Chain ID", mono(chainId || "—")),
-            ],
-            { className: "group--inset" }
-          ),
+        detailRows([
+          kv("Message hash", mono(hashLine), { stack: true }),
+          kv("Chain ID", mono(chainId || "—")),
         ]),
       ],
       decisionBar({ approveText: "Sign" }).nodes
@@ -1168,9 +1156,7 @@ export async function renderNotification() {
           : null,
         group([kv("Account", profileValue()), expiresAt ? kv("Expires", dateText(expiresAt)) : null]),
         note("Sign in only to sites you trust. It moves no funds.", "info"),
-        details("Details", [
-          group([kv("Nonce", mono(nonceShown || "—"), { stack: nonceShown.length > 24 }), kv("Chain ID", mono(chainId || "—"))], { className: "group--inset" }),
-        ]),
+        detailRows([kv("Nonce", mono(nonceShown || "—"), { stack: nonceShown.length > 24 }), kv("Chain ID", mono(chainId || "—"))]),
       ],
       decisionBar({ approveText: "Sign in" }).nodes
     );
@@ -1246,24 +1232,21 @@ export async function renderNotification() {
           displayRow("Verifying contract", { display: verifyingContract || "None (32 zero bytes)", flags: [] }),
           kv("Primary type", h("code", { text: primaryType }), { stack: true }),
         ]),
-        h("details", { class: "advanced ap-details" }, [
-          h("summary", { text: "Full signing request" }),
-          h("div", { class: "ap-details__body" }, [
-            h("p", {
-              class: "ap-sub",
-              text: "Complete values and declared schema, including bytes and omitted preview content. Non-ASCII characters use JSON \\uXXXX escapes; originals are not normalized. Unused types and extra metadata do not contribute to the digest.",
-            }),
-            h("textarea", {
-              class: "ap-code",
-              readonly: true,
-              rows: 12,
-              wrap: "off",
-              spellcheck: false,
-              dir: "ltr",
-              "aria-label": "Full signing request",
-              text: disclosure.json,
-            }),
-          ]),
+        details("Full signing request", [
+          h("p", {
+            class: "ap-sub",
+            text: "Complete values and declared schema, including bytes and omitted preview content. Non-ASCII characters use JSON \\uXXXX escapes; originals are not normalized. Unused types and extra metadata do not contribute to the digest.",
+          }),
+          h("textarea", {
+            class: "ap-code",
+            readonly: true,
+            rows: 12,
+            wrap: "off",
+            spellcheck: false,
+            dir: "ltr",
+            "aria-label": "Full signing request",
+            text: disclosure.json,
+          }),
         ]),
         sectionTitle("Message fields", "ap-typed-fields"),
         group(rows.map((row) => displayRow(`${row.path} · ${row.type}`, row))),
@@ -1352,15 +1335,10 @@ export async function renderNotification() {
         nft && ownedKnown && !owned
           ? warning("Not yours", "The connected profile doesn't own this NFT, so it can't be imported.")
           : null,
-        details("Details", [
-          group(
-            [
-              contractId ? kv("Contract ID", mono(contractId), { stack: true }) : null,
-              meta ? kv("On-chain details", h("code", { text: JSON.stringify(meta, null, 2) }), { stack: true }) : null,
-              nft && tokenUri ? kv("Token URI", mono(tokenUri), { stack: true }) : null,
-            ],
-            { className: "group--inset" }
-          ),
+        detailRows([
+          contractId ? kv("Contract ID", mono(contractId), { stack: true }) : null,
+          meta ? kv("On-chain details", h("code", { text: JSON.stringify(meta, null, 2) }), { stack: true }) : null,
+          nft && tokenUri ? kv("Token URI", mono(tokenUri), { stack: true }) : null,
         ]),
       ],
       bar.nodes
@@ -1394,6 +1372,7 @@ export async function renderNotification() {
     // A fee the site chose, compared with the network's price once that's
     // read: a warning with a way back from twice that, a note otherwise.
     const fromSite = params?.feeFromSite ?? {};
+    const chosenLux = safeBigInt(gas?.limit, 0n) * safeBigInt(gas?.price, 0n);
     const siteFee = h("div", { class: "ap-site-fee", hidden: !fromSite.limit && !fromSite.price });
     const showSiteFee = (networkPrice, gasEditor) => {
       const given = safeBigInt(gas?.price, 0n);
@@ -1421,7 +1400,7 @@ export async function renderNotification() {
                 : "This site chose the fee, below the network's price. It may take longer to go through.";
         setChildren(siteFee, [note(compared)]);
       } else if (fromSite.limit) {
-        const most = gas?.limit != null && gas?.price != null ? ` of up to ${formatFee(safeBigInt(gas.limit, 0n) * safeBigInt(gas.price, 0n), { max: true })} DUSK` : "";
+        const most = gas?.limit != null && gas?.price != null ? ` of up to ${formatFee(chosenLux, { max: true })} DUSK` : "";
         setChildren(siteFee, [note(`This site chose the gas limit, for a fee${most} at the network's price.`)]);
       }
     };
@@ -1442,7 +1421,6 @@ export async function renderNotification() {
       gasEditor.setGas(gas);
       showSiteFee(null, gasEditor);
       // Said of the site's own fee, until it's changed here.
-      const chosenLux = safeBigInt(gas?.limit, 0n) * safeBigInt(gas?.price, 0n);
       gasEditor.addEventListener("dusk-gas-fee", (event) => {
         siteFee.hidden = (!fromSite.limit && !fromSite.price) || event?.detail?.feeLux !== chosenLux;
       });
@@ -1466,7 +1444,15 @@ export async function renderNotification() {
     // Whether what pays covers what's sent and the fee: in the bar, above the
     // buttons, so what keeps Approve off is in view with it.
     const available = /^\d+$/.test(String(pending.payBalance ?? "")) ? BigInt(pending.payBalance) : null;
-    const guardFor = (gasEditor, bar, sendsLux, ready = () => true) => {
+    const approvalFor = (gasEditor, sendsLux, options, ready = () => true) => {
+      const bar = decisionBar({
+        ...options,
+        getApprovedParams: () => gasEditor.readOverrideGas(gas),
+        sends: true,
+        onBusy: (busy) => {
+          gasEditor.disabled = busy;
+        },
+      });
       const pay = payGuard({ editor: gasEditor, availableLux: available, sendsLux, shielded, button: bar.approveBtn, ready, gas });
       pay.el.classList.add("ap-actions__error");
       bar.nodes.splice(1, 0, pay.el);
@@ -1475,12 +1461,14 @@ export async function renderNotification() {
       if (terms) {
         const asksAt = (feeLux) => terms.always || safeBigInt(terms.moves, 0n) + feeLux > safeBigInt(terms.limit, 0n);
         const draw = (feeLux) => (asksAt(feeLux) ? bar.sendPassword.show(terms) : bar.sendPassword.hide());
-        draw(safeBigInt(gas?.limit, 0n) * safeBigInt(gas?.price, 0n));
+        draw(chosenLux);
         gasEditor.addEventListener("dusk-gas-fee", (event) => {
           if (event?.detail?.feeLux != null) draw(event.detail.feeLux);
         });
       }
-      return pay;
+      // Enter is subject to the same gates as a press on Approve.
+      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => ready() && pay.covered() });
+      return { bar, pay };
     };
 
     if (txKind === TX_KIND.TRANSFER) {
@@ -1505,9 +1493,7 @@ export async function renderNotification() {
       const stopped = Boolean(blocked) || paused;
       // Paused: no fee of your own to set on a transfer that can't go.
       if (paused) gasEditor.customHidden = true;
-      const bar = decisionBar({ approveText, approveDisabled: stopped, getApprovedParams: () => gasEditor.readOverrideGas(gas), sends: true });
-      const pay = guardFor(gasEditor, bar, safeBigInt(amountLux, 0n), () => !stopped);
-      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => !stopped && pay.covered() });
+      const { bar } = approvalFor(gasEditor, safeBigInt(amountLux, 0n), { approveText, approveDisabled: stopped }, () => !stopped);
       // A public transfer shows on chain for good: say what, only what
       // applies, and under which name. A shielded one gets no line.
       const visible = `Public: anyone can see the amount, ${memo && !service ? "memo, " : ""}${me} and the recipient.`;
@@ -1531,9 +1517,7 @@ export async function renderNotification() {
       // A paused route, first and calm, as Send's Review says it: nothing goes,
       // nothing is charged; no fee or total to contradict it.
       const offNote = paused ? bridgeServiceWarnings(service).find((w) => w.kind === "off") : null;
-      const pausedBanner = offNote
-        ? h("div", { class: "callout review-paused ap-paused", role: "status" }, [h("div", { class: "callout-title", text: offNote.title }), h("div", { class: "muted", text: offNote.text })])
-        : null;
+      const pausedBanner = offNote ? callout(offNote.title, offNote.text, { className: "review-paused ap-paused", role: "status" }) : null;
 
       show(
         [
@@ -1558,18 +1542,13 @@ export async function renderNotification() {
                 ? kv("Memo", safeTextEl(memo), { stack: memo.length > 24 })
                 : null,
           ]),
-          details("Details", [
-            group(
-              [
-                service
-                  ? kv("To", [h("span", { class: "ap-kv-note", text: `The bridge's account for ${service.chain}` }), h("code", { class: "ap-address", text: to })], { stack: true, className: "ap-to-row" })
-                  : named
-                    ? toRow()
-                    : null,
-                ...networkRows(),
-              ],
-              { className: "group--inset" }
-            ),
+          detailRows([
+            service
+              ? kv("To", [h("span", { class: "ap-kv-note", text: `The bridge's account for ${service.chain}` }), h("code", { class: "ap-address", text: to })], { stack: true, className: "ap-to-row" })
+              : named
+                ? toRow()
+                : null,
+            ...networkRows(),
           ]),
         ],
         bar.nodes
@@ -1578,14 +1557,13 @@ export async function renderNotification() {
     }
 
     if (txKind === TX_KIND.CONTRACT_CALL) {
-      return renderContractCall({ networkRows, gasEditorFor, guardFor, siteFee, rail, me });
+      return renderContractCall({ networkRows, gasEditorFor, approvalFor, siteFee, rail, me });
     }
 
     renderError(`Unknown transaction kind: ${txKind || "(missing kind)"}`);
   }
 
-  async function renderContractCall({ networkRows, gasEditorFor, guardFor, siteFee, rail, me }) {
-    const gas = params?.gas ?? null;
+  async function renderContractCall({ networkRows, gasEditorFor, approvalFor, siteFee, rail, me }) {
     const amountLux = safeBigInt(params?.amount, 0n).toString();
     const depositLux = safeBigInt(params?.deposit, 0n).toString();
     const gasEditor = gasEditorFor(amountLux, [depositLux]);
@@ -1639,34 +1617,24 @@ export async function renderNotification() {
     // function, its arguments' size and hash (the line a site can show to
     // match), the bytes, and the site's words.
     const detailsBlock = (rows = []) =>
-      details("Details", [
-        group(
-          [
-            ...rows,
-            ...networkRows(),
-            kv("Contract ID", mono(contractShown), { stack: true }),
-            // The site's name for it, as a memo is shown: what reorders text shows as its code.
-            kv("Method", fnName ? safeTextEl(fnName, { mono: true }) : mono("(none)")),
-            kv("Call data", mono(callData), { stack: true }),
-          ],
-          { className: "group--inset" }
-        ),
+      detailRows(
+        [
+          ...rows,
+          ...networkRows(),
+          kv("Contract ID", mono(contractShown), { stack: true }),
+          // The site's name for it, as a memo is shown: what reorders text shows as its code.
+          kv("Method", fnName ? safeTextEl(fnName, { mono: true }) : mono("(none)")),
+          kv("Call data", mono(callData), { stack: true }),
+        ],
         details("Raw call data", [h("code", { class: "ap-raw", text: argsHex || String(params?.fnArgs ?? "") })]),
         siteDetails(display),
-      ]);
+      );
     // What everyone sees of a send, as on Send's Review; other calls have no such line.
     const sendVisible = (what) => (rail === "Public" ? note(`Public: anyone can see ${what} and ${me}.`, "eye", { className: "ap-visible" }) : null);
     // Reject and Approve, with the box to type MAX in: an allowance that is or
     // may be unlimited waits for MAX, and any approval for gas that will do.
     // While the token is being read, Approve stays off.
     const maxGatedBar = (gated, approveText, { reading = false, typeMax = "Type MAX to approve" } = {}) => {
-      const bar = decisionBar({
-        approveText,
-        approveDisabled: gated || reading,
-        approveTitle: gated && !reading ? "Type MAX to enable approval" : "",
-        getApprovedParams: () => gasEditor.readOverrideGas(gas),
-        sends: true,
-      });
       const ackInput = textInput({
         placeholder: typeMax,
         "aria-label": typeMax,
@@ -1674,9 +1642,12 @@ export async function renderNotification() {
         oninput: () => pay.draw(),
       });
       const acknowledged = () => !reading && (!gated || String(ackInput.value ?? "").trim().toUpperCase() === "MAX");
-      const pay = guardFor(gasEditor, bar, sendsLux, acknowledged);
-      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => acknowledged() && pay.covered() });
-      return { bar, ackInput, pay };
+      const { bar, pay } = approvalFor(gasEditor, sendsLux, {
+        approveText,
+        approveDisabled: gated || reading,
+        approveTitle: gated && !reading ? "Type MAX to enable approval" : "",
+      }, acknowledged);
+      return { bar, ackInput };
     };
 
     // A known DuskEVM bridge call: what it does, read from its arguments,
@@ -1689,20 +1660,20 @@ export async function renderNotification() {
           : bridge.kind === "prove"
             ? "Prove withdrawal"
             : `Claim ${withdrawalAmount(bridge.amountWei).value} DUSK`;
-      const bar = decisionBar({ approveText, getApprovedParams: () => gasEditor.readOverrideGas(gas), sends: true });
-      const pay = guardFor(gasEditor, bar, sendsLux);
-      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => pay.covered() });
+      const { bar } = approvalFor(gasEditor, sendsLux, { approveText });
       const summary = requestSummary("send_tx", params, { own });
-      let head;
+      const deposit = bridge.kind === "deposit";
+      const head = requestHead({
+        title: summary.title,
+        amount: summary.amount,
+        to: deposit ? null : headTo(summary.to),
+        sub: deposit ? null : summary.sub,
+        tag: headTag("Known DuskEVM bridge call"),
+      });
       let decoded;
-      if (bridge.kind === "deposit") {
+      if (deposit) {
         // Sent as the bridge expects (bridgeCallOf): its deposit is what it
         // bridges. Its recipient shows in full, in its row.
-        head = requestHead({
-          title: summary.title,
-          amount: summary.amount,
-          tag: headTag("Known DuskEVM bridge call"),
-        });
         decoded = group([
           kv("DuskEVM recipient", h("code", { class: "ap-address", text: bridge.recipient }), { stack: true }),
           kv("Amount", `${formatDuskExact(bridge.amountLux)} DUSK`),
@@ -1712,13 +1683,6 @@ export async function renderNotification() {
       } else {
         // What it costs leads, then the withdrawal and whom it pays, and the
         // cost follows the fee as Custom fee changes it.
-        head = requestHead({
-          title: summary.title,
-          amount: summary.amount,
-          to: headTo(summary.to),
-          sub: summary.sub,
-          tag: headTag("Known DuskEVM bridge call"),
-        });
         const cost = head.querySelector(".ap-amount");
         gasEditor.addEventListener("dusk-gas-fee", (event) => cost.replaceChildren(...amountParts(withdrawalCost(event.detail?.feeLux ?? null))));
         const amount = withdrawalAmount(bridge.amountWei);
@@ -1880,9 +1844,7 @@ export async function renderNotification() {
       const sym = String(drcMeta?.symbol ?? "").trim() || "NFT";
       const name = String(drcMeta?.name ?? "").trim() || "DRC721";
 
-      const approvedStr = accountEnumToString(decoded?.approved);
-      const operatorStr = accountEnumToString(decoded?.operator);
-      const fromStr = accountEnumToString(decoded?.from);
+      const addressRow = (label, value) => kv(label, h("code", { class: "ap-address", text: value || "(missing)" }), { stack: true });
       const toStr = accountEnumToString(decoded?.to);
       const tokenIdStr =
         decoded?.token_id != null ? String(decoded.token_id) : decoded?.tokenId != null ? String(decoded.tokenId) : "";
@@ -1892,13 +1854,7 @@ export async function renderNotification() {
       const isTransferFrom = fnNameLower === "transfer_from";
       const approvedBool = Boolean(decoded?.approved);
 
-      const bar = decisionBar({
-        approveText: isTransferFrom ? "Send NFT" : "Approve",
-        getApprovedParams: () => gasEditor.readOverrideGas(gas),
-        sends: true,
-      });
-      const pay = guardFor(gasEditor, bar, sendsLux);
-      submitOnGasEnter(gasEditor, bar.approveBtn, { ready: () => pay.covered() });
+      const { bar } = approvalFor(gasEditor, sendsLux, { approveText: isTransferFrom ? "Send NFT" : "Approve" });
 
       show(
         [
@@ -1912,11 +1868,11 @@ export async function renderNotification() {
           group([
             kv("From", payerLine(rail)),
             tokenIdStr ? kv("Token ID", mono(tokenIdStr)) : null,
-            isApprove ? kv("Approved", h("code", { class: "ap-address", text: approvedStr || "(missing)" }), { stack: true }) : null,
-            isSetApprovalForAll ? kv("Operator", h("code", { class: "ap-address", text: operatorStr || "(missing)" }), { stack: true }) : null,
+            isApprove ? addressRow("Approved", accountEnumToString(decoded.approved)) : null,
+            isSetApprovalForAll ? addressRow("Operator", accountEnumToString(decoded.operator)) : null,
             isSetApprovalForAll ? kv("Approved for all", approvedBool ? "Yes" : "No") : null,
-            isTransferFrom ? kv("Owner", h("code", { class: "ap-address", text: fromStr || "(missing)" }), { stack: true }) : null,
-            isTransferFrom ? kv("To", h("code", { class: "ap-address", text: toStr || "(missing)" }), { stack: true }) : null,
+            isTransferFrom ? addressRow("Owner", accountEnumToString(decoded.from)) : null,
+            isTransferFrom ? addressRow("To", toStr) : null,
             kv("Collection", shortMono(contractShown)),
           ]),
           isSetApprovalForAll && approvedBool

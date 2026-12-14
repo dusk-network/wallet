@@ -290,6 +290,25 @@ let engineConfig = {
 const NETWORK_RETRY_BASE_MS = 5_000;
 const NETWORK_RETRY_MAX_MS = 60_000;
 
+function disconnectNetwork() {
+  try {
+    // w3sper's Network exposes connect(); disconnect() exists in newer versions.
+    state.network?.disconnect?.();
+  } catch {}
+  state.protocolLoaded = false;
+  try {
+    // Some implementations may use close().
+    state.network?.close?.();
+  } catch {}
+}
+
+function clearBookkeepers() {
+  state.treasury = null;
+  state.bookkeeper = null;
+  state.treasuryAll = null;
+  state.bookkeeperAll = null;
+}
+
 export function configure(patch = {}) {
   let changedNode = false;
   let changedProver = false;
@@ -304,37 +323,14 @@ export function configure(patch = {}) {
     // If we already have a connected Network instance, we must drop it so the next
     // call reconnects to the new node URL.
     if (changedNode) {
-      try {
-        // w3sper's Network exposes connect(); disconnect() exists in newer versions.
-        state.network?.disconnect?.();
-      } catch {}
-      state.protocolLoaded = false;
+      disconnectNetwork();
       state.networkFailure = null;
-      try {
-        // Some implementations may use close().
-        state.network?.close?.();
-      } catch {}
-
       state.networkConnectPromise = null;
       state.network = null;
-      state.treasury = null;
-      state.bookkeeper = null;
-      state.treasuryAll = null;
-      state.bookkeeperAll = null;
-      state.treasuryAll = null;
-      state.bookkeeperAll = null;
+      clearBookkeepers();
 
       // Network changed -> shielded state must be reloaded for the new network.
-      invalidateShieldedSync();
-      state.shielded.status = {
-        state: "idle",
-        progress: 0,
-        notes: 0,
-        cursorBookmark: "0",
-        cursorBlock: "0",
-        lastError: "",
-        updatedAt: Date.now(),
-      };
+      resetShieldedState();
     }
   }
 
@@ -422,19 +418,19 @@ class RemoteTreasury {
    * @param {any} identifier profile.account Key
    * @returns {Promise<{nonce:bigint,value:bigint}>}
    */
-  async account(identifier) {
+  account(identifier) {
+    return this.#readProfile(identifier, "balances", "Balance request timed out");
+  }
+
+  async #readProfile(identifier, method, timeout) {
     const idx = +identifier;
     const profile = this.#profiles.at(idx);
     if (!profile) {
       throw new Error(`Unknown account index ${idx}`);
     }
     const syncer = new AccountSyncer(this.#network);
-    const [balance] = await withTimeout(
-      syncer.balances([profile]),
-      10_000,
-      "Balance request timed out"
-    );
-    return balance;
+    const [result] = await withTimeout(syncer[method]([profile]), 10_000, timeout);
+    return result;
   }
 
   /**
@@ -471,34 +467,12 @@ class RemoteTreasury {
   /**
    * @param {any} identifier
    */
-  async stakeInfo(identifier) {
-    const idx = +identifier;
-    const profile = this.#profiles.at(idx);
-    if (!profile) {
-      throw new Error(`Unknown account index ${idx}`);
-    }
-    const syncer = new AccountSyncer(this.#network);
-    const [stakeInfo] = await withTimeout(
-      syncer.stakes([profile]),
-      10_000,
-      "Stake request timed out"
-    );
-    return stakeInfo;
+  stakeInfo(identifier) {
+    return this.#readProfile(identifier, "stakes", "Stake request timed out");
   }
 
   async stakeKeys(identifier) {
-    const idx = +identifier;
-    const profile = this.#profiles.at(idx);
-    if (!profile) {
-      throw new Error(`Unknown account index ${idx}`);
-    }
-    const syncer = new AccountSyncer(this.#network);
-    const [stakeKeys] = await withTimeout(
-      syncer.stakeKeys([profile]),
-      10_000,
-      "Stake owner request timed out"
-    );
-    return stakeKeys ?? null;
+    return await this.#readProfile(identifier, "stakeKeys", "Stake owner request timed out") ?? null;
   }
 }
 
@@ -963,6 +937,14 @@ function clearWalletState() {
   state.currentIndex = 0;
 
   // Cancel/clear shielded state.
+  resetShieldedState();
+  // Reset derived helpers (they don't hold secrets, but can hold stale profile refs).
+  clearBookkeepers();
+
+  // We keep the Network instance around; it holds no secrets and can stay connected.
+}
+
+function resetShieldedState() {
   invalidateShieldedSync();
   state.shielded.status = {
     state: "idle",
@@ -973,13 +955,6 @@ function clearWalletState() {
     lastError: "",
     updatedAt: Date.now(),
   };
-  // Reset derived helpers (they don't hold secrets, but can hold stale profile refs).
-  state.treasury = null;
-  state.bookkeeper = null;
-  state.treasuryAll = null;
-  state.bookkeeperAll = null;
-
-  // We keep the Network instance around; it holds no secrets and can stay connected.
 }
 
 export function lock() {
@@ -1349,16 +1324,7 @@ export async function selectAccountIndex({ index } = {}) {
   await ensureProfileIndex(idx);
   state.currentIndex = idx;
   if (idx !== previousIndex) {
-    invalidateShieldedSync();
-    state.shielded.status = {
-      state: "idle",
-      progress: 0,
-      notes: 0,
-      cursorBookmark: "0",
-      cursorBlock: "0",
-      lastError: "",
-      updatedAt: Date.now(),
-    };
+    resetShieldedState();
     broadcastShieldedStatus("account_changed");
   }
   return {
@@ -1456,17 +1422,7 @@ export async function ensureNetwork() {
             } catch {
               // ignore
             }
-            try {
-              state.network?.disconnect?.();
-            } catch {
-              // ignore
-            }
-            state.protocolLoaded = false;
-            try {
-              state.network?.close?.();
-            } catch {
-              // ignore
-            }
+            disconnectNetwork();
           };
 
           // Some versions of w3sper accept an options bag with a signal, others do not.
@@ -1492,22 +1448,9 @@ export async function ensureNetwork() {
 
           // Drop the cached network/bookkeeper objects so a retry starts from a
           // clean state.
-          try {
-            state.network?.disconnect?.();
-          } catch {
-            // ignore
-          }
-          state.protocolLoaded = false;
-          try {
-            state.network?.close?.();
-          } catch {
-            // ignore
-          }
+          disconnectNetwork();
           state.network = null;
-          state.treasury = null;
-          state.bookkeeper = null;
-          state.treasuryAll = null;
-          state.bookkeeperAll = null;
+          clearBookkeepers();
 
           throw new Error(message);
         } finally {

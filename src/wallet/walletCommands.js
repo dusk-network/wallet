@@ -14,10 +14,9 @@ import { adoptLegacyArrivals } from "../shared/bridgeArrival.js";
 import { beginReset, clearWalletData, endReset, finishPendingReset, forgetWalletData } from "../shared/walletReset.js";
 import { getAccountNames } from "../shared/accountNames.js";
 import { forgetWallet, getWalletDirectory, noteActiveWallet, normalizeWalletName, setWalletName, walletLabel } from "../shared/wallets.js";
-import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 
-const COMMANDS = new Set([
+export const WALLET_COMMANDS = Object.freeze([
   "DUSK_UI_SWITCH_WALLET",
   "DUSK_UI_ADD_WALLET",
   "DUSK_UI_REMOVE_WALLET",
@@ -152,100 +151,97 @@ export async function openWalletName(status) {
  * }} host - the engine, its lock, and what the host does around a switch:
  *   the background cancels sites' pending approvals before, and tells sites
  *   and pages after
- * @returns {Promise<object|null>} the answer, or null for another message
+ * @param {object} status - unlocked status read under the host's lifecycle lock
+ * @returns {Promise<object>} the answer
  */
-export function handleWalletCommand(message, host) {
-  const type = message?.type;
-  if (!COMMANDS.has(type)) return Promise.resolve(null);
-  return withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-    const status = await host.getEngineStatus();
-    if (!status?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
-    const keys = (Array.isArray(status.wallets) ? status.wallets : []).map((w) => w.key);
-    const held = (key) => keys.includes(key);
-    const runVaultMutation = (reason, fn) =>
-      typeof host.withVaultMutation === "function" ? host.withVaultMutation(reason, fn) : fn({});
+export async function handleWalletCommand(message, host, status) {
+  const type = message.type;
+  const keys = (Array.isArray(status.wallets) ? status.wallets : []).map((w) => w.key);
+  const held = (key) => keys.includes(key);
+  const runVaultMutation = (reason, fn) =>
+    typeof host.withVaultMutation === "function" ? host.withVaultMutation(reason, fn) : fn({});
 
-    if (type === "DUSK_UI_SWITCH_WALLET") {
-      const walletKey = String(message.walletKey ?? "");
-      if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
-      return { ok: true, result: await switchTo(walletKey, message.index, host, status) };
+  if (type === "DUSK_UI_SWITCH_WALLET") {
+    const walletKey = String(message.walletKey ?? "");
+    if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
+    return { ok: true, result: await switchTo(walletKey, message.index, host, status) };
+  }
+
+  if (type === "DUSK_UI_ADD_WALLET") {
+    const mnemonic = String(message.mnemonic ?? "").trim();
+    const password = String(message.password ?? "");
+    if (!mnemonic || !password) throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
+    // A phrase that isn't one is refused before the vault is touched.
+    await host.engineCall("engine_walletId", { mnemonic }, { timeoutMs: UNLOCK_TIMEOUT_MS });
+    // Under the password the wallets here were unlocked with.
+    const wallet = await runVaultMutation("add_wallet", (commit) => addVaultWallet(mnemonic, password, { held: keys, ...commit }));
+    // The vault holds it: the engine keeps it too, then switches to it, at its first profile.
+    let switched;
+    try {
+      await host.engineCall("engine_addWallet", { walletKey: wallet.id, n: wallet.n, mnemonic });
+      switched = await switchTo(wallet.id, 0, host, await host.getEngineStatus());
+    } catch {
+      // Kept all the same: the next unlock opens it with the others.
+      throw rpcError(ERROR_CODES.INTERNAL, "The wallet was added. Lock and unlock to open it.");
     }
+    // A phrase made here has no history: its shielded sync starts now. In
+    // this same step, for this wallet alone, the one open as it's set.
+    if (message.fresh === true && (await host.getEngineStatus())?.walletKey === wallet.id) {
+      await host.engineCall("dusk_setShieldedCheckpointNow", { profileIndex: 0 }).catch(() => {});
+    }
+    return { ok: true, result: { ...switched, n: wallet.n } };
+  }
 
-    if (type === "DUSK_UI_ADD_WALLET") {
-      const mnemonic = String(message.mnemonic ?? "").trim();
-      const password = String(message.password ?? "");
-      if (!mnemonic || !password) throw rpcError(ERROR_CODES.INVALID_PARAMS, "mnemonic and password required");
-      // A phrase that isn't one is refused before the vault is touched.
-      await host.engineCall("engine_walletId", { mnemonic }, { timeoutMs: UNLOCK_TIMEOUT_MS });
-      // Under the password the wallets here were unlocked with.
-      const wallet = await runVaultMutation("add_wallet", (commit) => addVaultWallet(mnemonic, password, { held: keys, ...commit }));
-      // The vault holds it: the engine keeps it too, then switches to it, at its first profile.
-      let switched;
+  if (type === "DUSK_UI_REMOVE_WALLET") {
+    const walletKey = String(message.walletKey ?? "");
+    if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
+    if (status.wallets.length < 2) throw rpcError(ERROR_CODES.INVALID_PARAMS, "This is the only wallet here. Reset removes it.");
+    const { wallets: kept } = await getWalletDirectory().catch(() => ({ wallets: {} }));
+    const active = walletKey === status.walletKey;
+    // Its profiles' accounts, whose data goes with it: from its phrase, while
+    // the engine still holds it, and as the switcher last showed them.
+    const shown = Array.isArray(kept?.[walletKey]?.accounts) ? kept[walletKey].accounts : [];
+    const derived = active
+      ? status.accounts ?? []
+      : await host.engineCall("engine_walletAccounts", { walletKey }, { timeoutMs: UNLOCK_TIMEOUT_MS }).catch(() => []);
+    const accounts = [...new Set([...(Array.isArray(derived) ? derived : []), ...shown].map(String).filter(Boolean))];
+    const walletId = String(accounts[0] ?? kept?.[walletKey]?.walletId ?? "");
+    // The vault first: the password must open the wallet it removes, and a
+    // wrong one changes nothing.
+    await runVaultMutation("remove_wallet", (commit) => removeVaultWallet(walletKey, String(message.password ?? ""), commit));
+    if (active) {
+      const next = status.wallets.find((w) => w.key !== walletKey);
       try {
-        await host.engineCall("engine_addWallet", { walletKey: wallet.id, n: wallet.n, mnemonic });
-        switched = await switchTo(wallet.id, 0, host, await host.getEngineStatus());
-      } catch {
-        // Kept all the same: the next unlock opens it with the others.
-        throw rpcError(ERROR_CODES.INTERNAL, "The wallet was added. Lock and unlock to open it.");
+        await switchTo(next.key, 0, host, status);
+      } catch (error) {
+        // Never left on a wallet the vault no longer holds: the next unlock opens the others.
+        await host.lock();
+        throw error;
       }
-      // A phrase made here has no history: its shielded sync starts now. In
-      // this same step, for this wallet alone, the one open as it's set.
-      if (message.fresh === true && (await host.getEngineStatus())?.walletKey === wallet.id) {
-        await host.engineCall("dusk_setShieldedCheckpointNow", { profileIndex: 0 }).catch(() => {});
-      }
-      return { ok: true, result: { ...switched, n: wallet.n } };
     }
-
-    if (type === "DUSK_UI_REMOVE_WALLET") {
-      const walletKey = String(message.walletKey ?? "");
-      if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
-      if (status.wallets.length < 2) throw rpcError(ERROR_CODES.INVALID_PARAMS, "This is the only wallet here. Reset removes it.");
-      const { wallets: kept } = await getWalletDirectory().catch(() => ({ wallets: {} }));
-      const active = walletKey === status.walletKey;
-      // Its profiles' accounts, whose data goes with it: from its phrase, while
-      // the engine still holds it, and as the switcher last showed them.
-      const shown = Array.isArray(kept?.[walletKey]?.accounts) ? kept[walletKey].accounts : [];
-      const derived = active
-        ? status.accounts ?? []
-        : await host.engineCall("engine_walletAccounts", { walletKey }, { timeoutMs: UNLOCK_TIMEOUT_MS }).catch(() => []);
-      const accounts = [...new Set([...(Array.isArray(derived) ? derived : []), ...shown].map(String).filter(Boolean))];
-      const walletId = String(accounts[0] ?? kept?.[walletKey]?.walletId ?? "");
-      // The vault first: the password must open the wallet it removes, and a
-      // wrong one changes nothing.
-      await runVaultMutation("remove_wallet", (commit) => removeVaultWallet(walletKey, String(message.password ?? ""), commit));
-      if (active) {
-        const next = status.wallets.find((w) => w.key !== walletKey);
-        try {
-          await switchTo(next.key, 0, host, status);
-        } catch (error) {
-          // Never left on a wallet the vault no longer holds: the next unlock opens the others.
-          await host.lock();
-          throw error;
-        }
-      }
-      await host.engineCall("engine_removeWallet", { walletKey });
-      await forgetWallet(walletKey).catch(() => {});
-      // Its data goes with it; another wallet's stays.
-      if (walletId) await forgetWalletData({ walletId, accounts }).catch(() => false);
-      // Every page lists the wallets as they are now, the open one or not.
-      host.walletsChanged?.();
-      return { ok: true };
-    }
-
-    if (type === "DUSK_UI_RENAME_WALLET") {
-      const walletKey = String(message.walletKey ?? "");
-      if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
-      await setWalletName(walletKey, message.name);
-      host.walletsChanged?.();
-      return { ok: true, result: { name: normalizeWalletName(message.name) } };
-    }
-
-    // DUSK_UI_CHANGE_PASSWORD: every phrase sealed again under the new one.
-    const newPassword = String(message.newPassword ?? "");
-    if (newPassword.length < 8) throw rpcError(ERROR_CODES.INVALID_PARAMS, "Use at least 8 characters.");
-    await runVaultMutation("password_changed", (commit) => changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys, ...commit }));
+    await host.engineCall("engine_removeWallet", { walletKey });
+    await forgetWallet(walletKey).catch(() => {});
+    // Its data goes with it; another wallet's stays.
+    if (walletId) await forgetWalletData({ walletId, accounts }).catch(() => false);
+    // Every page lists the wallets as they are now, the open one or not.
+    host.walletsChanged?.();
     return { ok: true };
-  });
+  }
+
+  if (type === "DUSK_UI_RENAME_WALLET") {
+    const walletKey = String(message.walletKey ?? "");
+    if (!held(walletKey)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That wallet isn't here.");
+    await setWalletName(walletKey, message.name);
+    host.walletsChanged?.();
+    return { ok: true, result: { name: normalizeWalletName(message.name) } };
+  }
+
+  if (type !== "DUSK_UI_CHANGE_PASSWORD") throw rpcError(ERROR_CODES.INVALID_PARAMS, "Unknown message");
+  // DUSK_UI_CHANGE_PASSWORD: every phrase sealed again under the new one.
+  const newPassword = String(message.newPassword ?? "");
+  if (newPassword.length < 8) throw rpcError(ERROR_CODES.INVALID_PARAMS, "Use at least 8 characters.");
+  await runVaultMutation("password_changed", (commit) => changeVaultPassword(String(message.password ?? ""), newPassword, { held: keys, ...commit }));
+  return { ok: true };
 }
 
 // Switch to the wallet `walletKey` at profile `index`, within the wallet

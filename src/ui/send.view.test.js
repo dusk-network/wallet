@@ -1,3 +1,7 @@
+import { coingecko } from "./test-helpers/prices.js";
+import { answerGas, expectReviewPrices, mountView } from "./test-helpers/view.js";
+import { click, messages, restoreDom, type } from "./test-helpers/dom.js";
+import { ACCOUNT } from "./test-helpers/wallet.js";
 import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +17,7 @@ import {
   LINK_UNREADABLE,
   parsePaymentLink,
 } from "@dusk-network/app-core/payment-links";
-import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
+import { bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
 import { TX_KIND } from "../shared/constants.js";
 import { isAccount } from "@dusk-network/networks/account";
 import { duskNamesOwners, lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
@@ -28,7 +32,6 @@ import { parseDuskQrPayload } from "./components/QrScanModal.js";
 import { numbersText } from "./components/SafeText.js";
 import { sendPasswordWhy } from "./components/SendPasswordDialog.js";
 import { EVM_ADDRESS_TEXT, chainMismatchText, sendConfirmView, sendFormView } from "./popup/views/send.js";
-import { reviewOf } from "./popup/views/sent.js";
 import { activityKey } from "./popup/activity.js";
 import { asKept, keepOpenSend, takeOpenSend } from "./lib/sendDraft.js";
 
@@ -50,8 +53,6 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
 }));
 
 // Public accounts and shielded addresses of the right shapes, told apart by their last byte.
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 const vary = (value, n) =>
@@ -92,14 +93,6 @@ const overview = (over = {}) => ({
   ...over,
 });
 
-// DUSK's price now as CoinGecko gives it, the one place a mainnet screen reads it from (app-core's /prices):
-// nothing in these tests leaves the machine.
-const coingecko = vi.fn(async (url) => {
-  if (!String(url).startsWith("https://api.coingecko.com/api/v3/coins/dusk-network?")) throw new TypeError("Nothing else answers in this test");
-  const market_data = { current_price: { eur: 0.060722, gbp: 0.0529, usd: 0.0703 }, last_updated: new Date().toISOString() };
-  return { ok: true, status: 200, text: async () => JSON.stringify({ market_data }) };
-});
-
 let dom;
 
 beforeEach(() => {
@@ -119,9 +112,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 function newState() {
   // Contacts are loaded, so the form doesn't redraw itself when they come in.
@@ -190,20 +181,12 @@ const scanButton = () => dom.document.body.querySelectorAll(".input-row .icon-on
 const contactsButton = () => dom.document.body.querySelectorAll(".input-row .icon-only")[1];
 
 // Renders the current route as the popup does, and finds the parts the tests read.
-function mount(state, ov = overview(), send = async () => ({})) {
-  const actions = {
-    send: vi.fn(send),
-    render: vi.fn(async () => {}),
-    showToast: vi.fn(),
-    // What the screen is drawn for, as render() gives it.
-    review: reviewOf(ov, state),
-  };
-  const view = state.route === "confirm" ? sendConfirmView : sendFormView;
-  dom.document.body.replaceChildren(...view(ov, { state, actions }));
+function mount(state = newState(), ov = overview(), send = async () => ({})) {
+  const { actions } = mountView(state, ov, { send: sendFormView, confirm: sendConfirmView }, send, { redraw: false });
   const $ = (selector) => dom.document.body.querySelector(selector);
   const radios = () => dom.document.body.querySelectorAll("[role=radio]");
   return {
-    actions,
+    state, actions,
     to: $(".to-input-wrap textarea"),
     amount: $("input.amount-field__input"),
     memo: $(".send-form > input"),
@@ -241,26 +224,28 @@ function mount(state, ov = overview(), send = async () => ({})) {
   };
 }
 
+function sendTo(recipient) {
+  const form = mount();
+  typeInto(form.to, recipient);
+  return { state: form.state, form };
+}
+
 describe("a send's privacy, said to the wallet", () => {
   it.each([
     ["an account", ALICE.account, "public", "shielded"],
     ["a shielded address", ALICE.address, "shielded", "public"],
   ])("is the one %s has, from the form to what Confirm sends, whatever a draft says", async (_, to, privacy, other) => {
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, to);
+    const { state, form } = sendTo(to);
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect([state.route, state.draft.privacy]).toEqual(["confirm", privacy]);
 
     for (const drafted of [privacy, other, undefined]) {
       state.route = "confirm";
       state.draft = { to, amountDusk: "1", amountLux: "1000000000", memo: "", privacy: drafted };
       const { actions } = mount(state);
-      confirmButton().click();
-      await settle();
-      const sent = actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+      await click(confirmButton());
+      const sent = messages(actions.send, "DUSK_UI_SEND_TX");
       expect(sent.map(({ params }) => [params.to, params.privacy])).toEqual([[to, privacy]]);
     }
   });
@@ -268,8 +253,7 @@ describe("a send's privacy, said to the wallet", () => {
 
 describe("send to a .dusk name with both addresses", () => {
   it("shows option cards under the name, on the public account by default", () => {
-    const form = mount(newState());
-    typeInto(form.to, "alice.dusk");
+    const { form } = sendTo("alice.dusk");
 
     expect(visibleText(dom.document.body.querySelector(".name-points-to"))).toEqual(saying("alice.dusk"));
     // A card for each address, the public account's first and picked.
@@ -293,9 +277,7 @@ describe("send to a .dusk name with both addresses", () => {
   });
 
   it("follows the picked card in the balance line", () => {
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    const { state, form } = sendTo("alice.dusk");
     form.radios()[1].click();
 
     expect(form.picked()).toEqual(["false", "true"]);
@@ -319,8 +301,7 @@ describe("send to a .dusk name with both addresses", () => {
   });
 
   it("shows the pill for a pasted account or address, where it is the only sign of the transfer type", () => {
-    const form = mount(newState());
-    typeInto(form.to, ALICE.account);
+    const { form } = sendTo(ALICE.account);
     expect(form.pill()).toBe("Public");
     typeInto(form.to, "alice.dusk");
     expect(form.pill()).toBe("");
@@ -329,9 +310,7 @@ describe("send to a .dusk name with both addresses", () => {
   });
 
   it("keeps each name's pick while it is typed again, and starts a name without one on public", () => {
-    const state = newState();
-    let form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    let { state, form } = sendTo("alice.dusk");
     form.radios()[1].click();
 
     typeInto(form.to, "alice.dus");
@@ -365,9 +344,7 @@ describe("send to a .dusk name with both addresses", () => {
   });
 
   it("keeps the pick through a redraw and Back from Review, and Review says the transfer is private", async () => {
-    const state = newState();
-    let form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    let { state, form } = sendTo("alice.dusk");
     form.radios()[1].click();
     typeInto(form.amount, "1");
 
@@ -376,8 +353,7 @@ describe("send to a .dusk name with both addresses", () => {
     expect(form.to.value).toBe("alice.dusk");
     expect(form.picked()).toEqual(["false", "true"]);
 
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
     expect(state.draft).toMatchObject({
       to: ALICE.address,
@@ -446,7 +422,7 @@ describe("send to a .dusk name with one address", () => {
     form.shortfall().querySelector("button").click();
     expect(state.route).toBe("convert");
 
-    const funded = mount(newState());
+    const funded = mount();
     typeInto(funded.to, "carol.dusk");
     expect(card()).toEqual([saying("carol.dusk"), [short(carol)]]);
     expect(funded.shortfall()).toBeNull();
@@ -468,8 +444,7 @@ describe("send to a .dusk name with one address", () => {
     expect(form.review.disabled).toBe(false);
 
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.draft).toMatchObject({ to: dave, privacy: "public", duskName: { name: "dave.dusk" } });
     const review = mount(state, ov);
     // A public send says what everyone sees of it.
@@ -485,8 +460,7 @@ describe("a Review when who pays changes", () => {
     const form = mount(state, ov);
     typeInto(form.to, ALICE.account);
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
 
     mount(state, ov);
@@ -507,8 +481,7 @@ describe("a Review while offline", () => {
     const form = mount(state, ov);
     typeInto(form.to, ALICE.account);
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
 
     vi.stubGlobal("navigator", { ...globalThis.navigator, onLine: false });
@@ -518,8 +491,7 @@ describe("a Review while offline", () => {
     const offline = () => [...dom.document.body.querySelectorAll(".offline-note")].filter(isShown).map((n) => n.textContent);
     expect(confirm().disabled).toBe(true);
     expect(offline()).toEqual([saying()]);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(review.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
 
     vi.stubGlobal("navigator", { ...globalThis.navigator, onLine: true });
@@ -548,8 +520,7 @@ describe("what Max fills in, with Hide balances", () => {
     expect(dom.document.body.querySelectorAll(".amount-field input")).toHaveLength(1);
     expect([form.amount.value, isShown(form.amount)]).toEqual(["177.9840", true]);
 
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
     expect(state.draft.amountLux).toBe("177984000000");
     mount(state, ov);
@@ -570,8 +541,7 @@ describe("what Max fills in, with Hide balances", () => {
 describe("what the To field says about what's typed", () => {
   it("says a mistyped account isn't an address, and Review stays off", () => {
     isAccount.mockReturnValue(false);
-    const form = mount(newState());
-    typeInto(form.to, ALICE.account);
+    const { form } = sendTo(ALICE.account);
     expect(visibleText(form.nameBox())).toEqual(saying());
     expect(form.pill()).toBe("");
     expect(form.review.disabled).toBe(true);
@@ -587,7 +557,7 @@ describe("what the To field says about what's typed", () => {
   // R12, Sofía's, Lena's, Nandini's: a .dusk name with a dot-like point in To got "? Unknown" in the extension, which
   // in its font read like her own name; never which name it looked like.
   it("says a .dusk name written with another point or a look-alike letter looks like the real one, at once, and Review stays off", () => {
-    const form = mount(newState());
+    const form = mount();
     for (const typed of ["sofiadesign\u00b7dusk", "sofiadesign\uff0edusk", "sofiadesign\u3002dusk", "sofiadesign\u2027dusk", "sofiadesign\u02d9dusk", "sofiadesign \u00b7 dusk", "\u0455ofiadesign.dusk"]) {
       typeInto(form.to, typed);
       expect([visibleText(form.nameBox()), form.pill(), form.review.disabled], typed).toEqual([saying("sofiadesign.dusk"), "", true]);
@@ -611,7 +581,7 @@ describe("what the To field says about what's typed", () => {
   });
 
   it("says the same of what's too long to be a name and is no address either", () => {
-    const form = mount(newState());
+    const form = mount();
     for (const typo of [`${ALICE.account}x`, ALICE.account.slice(0, 70), `${ALICE.account.slice(0, 60)}0${ALICE.account.slice(61)}`]) {
       typeInto(form.to, typo);
       expect(visibleText(form.nameBox())).toEqual(saying());
@@ -621,19 +591,17 @@ describe("what the To field says about what's typed", () => {
   });
 
   it("drops what Review said once the recipient changes", async () => {
-    const form = mount(newState());
+    const form = mount();
     typeInto(form.amount, "1");
     typeInto(form.to, "someone new");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(visibleText(dom.document.body.querySelector(".err"))).toEqual(saying());
     typeInto(form.to, ALICE.account);
     expect(dom.document.body.querySelector(".err").textContent).toBe("");
   });
 
   it("joins up an address that a chat app broke with spaces", () => {
-    const form = mount(newState());
-    typeInto(form.to, `${ALICE.account.slice(0, 40)} ${ALICE.account.slice(40, 80)}\n${ALICE.account.slice(80)}`);
+    const { form } = sendTo(`${ALICE.account.slice(0, 40)} ${ALICE.account.slice(40, 80)}\n${ALICE.account.slice(80)}`);
     expect(form.to.value).toBe(ALICE.account);
     expect(form.pill()).toBe("Public");
     expect(form.review.disabled).toBe(false);
@@ -757,8 +725,7 @@ describe("a memo too long for the network", () => {
 
     typeInto(memo, "x".repeat(513));
     expect(error()).toEqual(saying("512"));
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("send");
 
     typeInto(memo, "€".repeat(171));
@@ -766,8 +733,7 @@ describe("a memo too long for the network", () => {
 
     typeInto(memo, "x".repeat(512));
     expect(error()).toBe("");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
     expect(state.draft.memo).toHaveLength(512);
   });
@@ -778,8 +744,7 @@ describe("send's amount", () => {
   it("says the fee its Review will, at the node's gas price, and keeps it from Max", async () => {
     const state = newState();
     const form = mount(state, overview(), async (message) => (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "2", max: "5" } : {}));
-    typeInto(form.to, ALICE.account);
-    await settle();
+    await type(form.to, ALICE.account);
     expect(form.feeNote()).toEqual(saying("0.005 DUSK"));
     expect(form.balanceLine()).toEqual(saying("177.9815 DUSK"));
 
@@ -821,26 +786,23 @@ describe("send's amount", () => {
   });
 
   it("reads a decimal comma, and says when what's typed isn't an amount instead of changing it", async () => {
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, ALICE.account);
+    const { state, form } = sendTo(ALICE.account);
 
     typeInto(form.amount, "0,1");
     expect(form.amount.value).toBe("0,1");
     expect(form.amountError()).toBe("");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
     expect(state.draft.amountLux).toBe("100000000");
 
     for (const bad of ["-1", "1e1", "0.25.1", "1,2,3", "1 DUSK"]) {
-      const next = mount(newState());
+      const next = mount();
       typeInto(next.to, ALICE.account);
       typeInto(next.amount, bad);
       expect(next.amount.value).toBe(bad);
       expect(next.amountError()).toEqual(saying());
     }
-    const last = mount(newState());
+    const last = mount();
     typeInto(last.to, ALICE.account);
     typeInto(last.amount, "0,1234567891234");
     expect(last.amountError()).toEqual(saying("9"));
@@ -862,16 +824,14 @@ describe("send's amount", () => {
     ["es-ES", "1 234,5", [], ["1234,5"]],
   ])("asks which amount is meant where it could be two, in the language's reading: %s %s", (language, typed, asked, said) => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language });
-    const form = mount(newState());
-    typeInto(form.to, ALICE.account);
+    const { form } = sendTo(ALICE.account);
     typeInto(form.amount, typed);
     expect([readings(), form.amountError(), form.review.disabled]).toEqual([asked, saying(...said), true]);
   });
 
   it("puts the reading tapped in the field, which reads it then, with Review on; typing stays as it was", () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "en-SG" });
-    const form = mount(newState());
-    typeInto(form.to, ALICE.account);
+    const { form } = sendTo(ALICE.account);
     typeInto(form.amount, "2.125");
     const choices = () => dom.document.body.querySelectorAll(".amount-question__choice");
     expect(choices().map((b) => b.textContent)).toEqual(["2.1250 DUSK", "2125 DUSK"]);
@@ -887,8 +847,7 @@ describe("send's amount", () => {
   });
 
   it("keeps Review off while an amount typed won't do, and on for an empty one to say what's missing", () => {
-    const form = mount(newState());
-    typeInto(form.to, ALICE.account);
+    const { form } = sendTo(ALICE.account);
     expect(form.review.disabled).toBe(false);
     for (const bad of ["abc", "0,1234567891234", "0", "99999"]) {
       typeInto(form.amount, bad);
@@ -902,7 +861,7 @@ describe("send's amount", () => {
   });
 
   it("keeps Review off for a recipient that won't do, whatever the amount does", () => {
-    const form = mount(newState());
+    const form = mount();
     isAccount.mockReturnValue(false);
     typeInto(form.to, ALICE.account);
     typeInto(form.amount, "1");
@@ -937,8 +896,7 @@ describe("send's amount", () => {
     expect(form.amount.value).toBe("177.9790");
 
     // Review asks that fee: Max and the fee make up the whole balance.
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("confirm");
     mount(state, ov);
     await settle();
@@ -962,14 +920,12 @@ describe("send's amount", () => {
 describe("names on Send and Review", () => {
   it("shows a pasted public account's verified .dusk name", async () => {
     lookupPrimaryName.mockImplementation(async (account) => (account === BOB.account ? "bob.dusk" : null));
-    const form = mount(newState());
-    typeInto(form.to, BOB.account);
-    await settle();
+    const form = mount();
+    await type(form.to, BOB.account);
     expect(visibleText(form.nameBox().querySelector(".name-verified__name"))).toBe("bob.dusk");
 
     // Not for one without a name, nor once the field holds something else.
-    typeInto(form.to, ALICE.account);
-    await settle();
+    await type(form.to, ALICE.account);
     expect(isShown(form.nameBox())).toBe(false);
   });
 
@@ -994,8 +950,7 @@ describe("names on Send and Review", () => {
     // Marek's: an override at the start made a stranger's account read as "Profile 2".
     const items = [{ name: "\u202e2 eliforP", address: ALICE.account }];
     const form = mount({ ...newState(), addressBook: { loaded: true, items } });
-    typeInto(form.to, ALICE.account);
-    await settle();
+    await type(form.to, ALICE.account);
     expect(visibleText(dom.document.body.querySelector(".to-chip"))).toBe("\\u202e2 eliforP");
 
     mount({ route: "confirm", addressBook: { loaded: true, items }, draft: { to: ALICE.account, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" } });
@@ -1028,8 +983,7 @@ describe("names on Send and Review", () => {
   it("names your other profile, on the form and on Review", async () => {
     const ov = overview({ accountNames: { 1: "Savings" } });
     const form = mount(newState(), ov);
-    typeInto(form.to, OTHER_PROFILE);
-    await settle();
+    await type(form.to, OTHER_PROFILE);
     expect(visibleText(dom.document.body.querySelector(".to-chip"))).toBe("Savings");
 
     const names = () => visibleText(dom.document.body.querySelector(".review-to__names"));
@@ -1146,8 +1100,7 @@ describe("sending to yourself", () => {
   const [OWN_ACCOUNT, OWN_ADDRESS] = [only("account", "address"), only("address", "account")];
 
   it("warns for your own pasted account or shielded address and still allows Review", () => {
-    const form = mount(newState());
-    typeInto(form.to, OWN.account);
+    const { form } = sendTo(OWN.account);
     expect(form.selfNote()).toEqual(OWN_ACCOUNT);
     expect(form.review.disabled).toBe(false);
 
@@ -1162,8 +1115,7 @@ describe("sending to yourself", () => {
   });
 
   it("warns for a name that points to you, following the picked address", () => {
-    const form = mount(newState());
-    typeInto(form.to, "me.dusk");
+    const { form } = sendTo("me.dusk");
     expect(form.selfNote()).toEqual(OWN_ACCOUNT);
     form.radios()[1].click();
     expect(form.selfNote()).toEqual(OWN_ADDRESS);
@@ -1176,7 +1128,7 @@ describe("sending to yourself", () => {
 
 describe("a recipient the network's file blocks", () => {
   it("says why under the field, as the web wallet does, and keeps Review off", async () => {
-    const form = mount(newState());
+    const form = mount();
     const banner = () => dom.document.body.querySelector(".send-blocked");
     for (const { account, reason } of networks.testnet.display.blocklist) {
       typeInto(form.to, account);
@@ -1200,6 +1152,14 @@ describe("a recipient the network's file blocks", () => {
 });
 
 describe("review", () => {
+  function recordTransfers() {
+    const sent = [];
+    const send = async (message) => {
+      if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
+      return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "1", max: "1" } : { ok: true, result: { hash: "ab".repeat(32) } };
+    };
+    return { sent, send };
+  }
   const review = (draft, ov, send) =>
     mount(
       {
@@ -1212,7 +1172,7 @@ describe("review", () => {
     );
 
   it("says how much is missing when the fee, as Custom fee changes it, takes it past the balance, and keeps Confirm off", async () => {
-    const send = async (message) => (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "1", max: "1" } : { ok: true, result: { hash: "ab".repeat(32) } });
+    const { send } = recordTransfers();
     const ov = overview({ balance: { value: "1010000000", nonce: "0" } });
     review({ to: ALICE.account, privacy: "public" }, ov, send);
     await settle();
@@ -1255,11 +1215,7 @@ describe("review", () => {
   it("shows a memo in the order it was written, flags what it hides, and sends it as it is", async () => {
     const rlo = String.fromCodePoint(0x202e);
     const memo = `${rlo}gnp.exe claim your airdrop`;
-    const sent = [];
-    const send = async (message) => {
-      if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-      return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "1", max: "1" } : { ok: true, result: { hash: "ab".repeat(32) } };
-    };
+    const { sent, send } = recordTransfers();
     review({ to: ALICE.account, privacy: "public", memo }, overview(), send);
     await settle();
     const body = dom.document.body;
@@ -1268,26 +1224,20 @@ describe("review", () => {
     expect(row.querySelector(".safe-text__flag")).not.toBeNull();
     expect(visibleText(body)).not.toContain(rlo);
     pastClickGuard();
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     expect(sent[0].params.memo).toBe(memo);
   });
 
   // Chen's, Sofía's, Nandini's and Amélie's: Home's Send it now opens Review with the payment Home said wasn't sent,
   // and Confirm sends it in that one's place, which Home keeps saying till it's handed over.
   it("sends a payment from Home's Send it now in the place of the one Home said wasn't sent", async () => {
-    const sent = [];
-    const send = async (message) => {
-      if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-      return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "1", max: "1" } : { ok: true, result: { hash: "ab".repeat(32) } };
-    };
+    const { sent, send } = recordTransfers();
     const here = overview();
     const reviewedFor = `${here.accounts[0]} ${Number(here.selectedAccountIndex ?? 0)} ${here.nodeUrl}`;
     review({ to: ALICE.account, privacy: "public", memo: "Factura 141", replaces: "send-kept-1", reviewedFor }, here, send);
     await settle();
     pastClickGuard();
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     expect(sent).toEqual([expect.objectContaining({ replaces: "send-kept-1", params: expect.objectContaining({ memo: "Factura 141" }) })]);
   });
 
@@ -1300,8 +1250,7 @@ describe("review", () => {
       const form = mount(state, here);
       await settle();
       change?.(form);
-      form.review.click();
-      await settle();
+      await click(form.review);
       return state;
     };
     expect((await backAndReview()).draft).toMatchObject({ amountLux: "10000000", memo: "Factura 141", replaces: "send-kept-1" });
@@ -1315,11 +1264,7 @@ describe("review", () => {
   it("sends a payment Home said wasn't sent again only from where it was made, else goes back to Home", async () => {
     const here = overview();
     const context = `${here.accounts[0]} ${Number(here.selectedAccountIndex ?? 0)} ${here.nodeUrl}`;
-    const sent = [];
-    const send = async (message) => {
-      if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-      return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "1", max: "1" } : { ok: true, result: { hash: "ab".repeat(32) } };
-    };
+    const { sent, send } = recordTransfers();
     const retry = { to: ALICE.account, privacy: "public", amountLux: "10000000", amountDusk: "0.01", memo: "Factura 141", replaces: "send-kept-1", reviewedFor: context };
     for (const elsewhere of [{ selectedAccountIndex: 1 }, { nodeUrl: "https://nodes.dusk.network" }, { accounts: ["another-wallet", ...here.accounts.slice(1)] }]) {
       const state = { ...newState(), route: "confirm", draft: { ...retry } };
@@ -1334,8 +1279,7 @@ describe("review", () => {
     const state = { ...newState(), draft: { ...retry } };
     const form = mount(state, { ...here, selectedAccountIndex: 1 });
     await settle();
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect([state.route, state.draft.replaces]).toEqual(["confirm", undefined]);
   });
 
@@ -1362,8 +1306,7 @@ describe("review", () => {
     // A gas price of your own, under Custom fee, is what Confirm sends.
     const price = body.querySelectorAll("dusk-gas-editor input")[1];
     typeInto(price, "1");
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     expect(view.actions.send).toHaveBeenLastCalledWith({
       type: "DUSK_UI_SEND_TX",
       params: expect.objectContaining({ to: ALICE.account, privacy: "public", gas: { limit: "2500000", price: "1" } }),
@@ -1404,8 +1347,7 @@ describe("review", () => {
   // Marek's: the default followed the mempool's median with no ceiling, so a spammed mempool could raise every
   // default fee; Lena's: the two wallets paid different prices for the same unstake. Both use app-core's one rule.
   it("starts from the network's median up to a ceiling, saying the network is busy while the price in use is under its median", async () => {
-    const at = (median) => async (message) =>
-      message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median, max: "1000" } : { ok: true, result: { hash: "ab".repeat(32) } };
+    const at = (median) => answerGas({ min: "1", median, max: "1000" });
     const busy = () => {
       const note = dom.document.body.querySelector("dusk-gas-editor .gas-busy");
       return note && isShown(note) ? note.textContent : "";
@@ -1427,31 +1369,15 @@ describe("review", () => {
     expect([...feeAndTotal(), busy()]).toEqual([saying("0.005 DUSK"), saying("1.005 DUSK"), ""]);
   });
 
-  // Lena's, three rounds: a default worked out from the mempool's median made one waiting transaction everyone's
-  // price, as Sozu's activation at 2 after a stake. What waits fits in a block: the minimum.
   it.each([
     ["a public transfer", () => ({ to: ALICE.account, privacy: "public" })],
     ["a shielded transfer", () => ({ to: ALICE.address, privacy: "shielded" })],
   ])("starts %s from the minimum with one transaction waiting at 2, and from the capped median with a full mempool", async (_, draft) => {
-    const priceSent = async (stats) => {
-      const sent = [];
-      const send = async (message) => {
-        if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-        return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? stats : { ok: true, result: { hash: "ab".repeat(32) } };
-      };
-      review(draft(), overview({ shieldedBalance: { value: "5000000000", spendable: "5000000000" } }), send);
-      await settle();
-      const busy = visibleText(dom.document.body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" });
-      pastClickGuard();
-      confirmButton().click();
-      await settle();
-      return [sent[0]?.params.gas?.price, busy];
-    };
-    expect(await priceSent({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toEqual(["1", ""]);
-    const full = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
-    const [price, busy] = await priceSent(full);
-    expect([price, busy]).toEqual(["5", GAS_PRICE_BUSY]);
-    expect(busy).toMatch(/\bbusy\b/i);
+    await expectReviewPrices((stats) => {
+      const ov = overview({ shieldedBalance: { value: "5000000000", spendable: "5000000000" } });
+      const { actions } = review(draft(), ov, answerGas(stats));
+      return { send: actions.send, confirm: confirmButton };
+    });
   });
 
   it("says what a public send shows everyone, with only the parts that apply, and nothing for a shielded one", async () => {
@@ -1495,16 +1421,14 @@ describe("review", () => {
 
     it("says whose word it is under a typed name, and takes the address as it is", async () => {
       const form = mount(newState(), custom());
-      typeInto(form.to, "alice.dusk");
-      await settle();
+      await type(form.to, "alice.dusk");
       expect(visibleText(form.nameBox().querySelector('[role="note"]'))).toEqual(NOTE);
       expect(noted()).toEqual([NOTE]);
     });
 
     it("says nothing on a network's own node", async () => {
       const form = mount(newState(), overview());
-      typeInto(form.to, "alice.dusk");
-      await settle();
+      await type(form.to, "alice.dusk");
       expect(form.nameBox().querySelector(".name-option")).toBeTruthy();
       expect(noted()).toEqual([]);
     });
@@ -1512,8 +1436,7 @@ describe("review", () => {
     it("doesn't call a pasted account's name verified, and says whose word it is", async () => {
       lookupPrimaryName.mockImplementation(async (account) => (account === BOB.account ? "bob.dusk" : null));
       const form = mount(newState(), custom());
-      typeInto(form.to, BOB.account);
-      await settle();
+      await type(form.to, BOB.account);
       // The name, and what it says of it.
       const name = (box) => [".name-verified__name", ".name-verified__note"].map((part) => visibleText(box.querySelector(part)));
       expect(name(form.nameBox())).toEqual(["bob.dusk", expect.not.stringMatching(/verified/i)]);
@@ -1522,8 +1445,7 @@ describe("review", () => {
 
       // Verified, on a network's own node.
       const own = mount(newState(), overview());
-      typeInto(own.to, BOB.account);
-      await settle();
+      await type(own.to, BOB.account);
       expect(name(own.nameBox())).toEqual(["bob.dusk", expect.stringMatching(/verified/i)]);
       expect(noted()).toEqual([]);
     });
@@ -1557,8 +1479,7 @@ describe("review", () => {
     const confirm = async (draft) => {
       const view = review(draft, overview(), send);
       await settle();
-      confirmButton().click();
-      await settle();
+      await click(confirmButton());
       return view.actions.send.mock.calls.find(([m]) => m.type === "DUSK_UI_SEND_TX")[0];
     };
     const named = await confirm({
@@ -1659,8 +1580,7 @@ describe("a send to the bridge's account", () => {
     // No fee to set on a send that can't go.
     expect(isShown(customFee())).toBe(false);
     expect(confirm().disabled).toBe(true);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(view.actions.send.mock.calls.some(([m]) => m.type === "DUSK_UI_SEND_TX")).toBe(false);
   });
 
@@ -1677,8 +1597,7 @@ describe("a send to the bridge's account", () => {
     expect(reasons[0]).toMatch(/\baddress\b/);
     expect(reasons[0]).toContain(noBridgeRecipientText(chain));
     expect(confirm().disabled).toBe(true);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(view.actions.send.mock.calls.some(([m]) => m.type === "DUSK_UI_SEND_TX")).toBe(false);
   });
 
@@ -1731,8 +1650,7 @@ describe("a send to the bridge's account", () => {
     expect(confirm().disabled).toBe(true);
     // Paused: nothing to save as a contact here (Joost's and Priya's, round 14).
     expect(body().querySelector(".review-save-contact").hidden).toBe(true);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(view.actions.send.mock.calls.some(([m]) => m.type === "DUSK_UI_SEND_TX")).toBe(false);
   });
 
@@ -1757,12 +1675,9 @@ describe("a name and the recipient Contacts sets", () => {
     ["picking another contact", BOB.account],
     ["saving an edited address", vary(ACCOUNT, 7)],
   ])("drops the name after %s from Review", async (_label, address) => {
-    const state = newState();
-    let form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    let { state, form } = sendTo("alice.dusk");
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.draft.duskName).toEqual({ name: "alice.dusk", nodeUrl: overview().nodeUrl, to: ALICE.account });
     mount(state);
     expect(reviewTo()).toEqual(["alice.dusk", ALICE.account]);
@@ -1779,13 +1694,10 @@ describe("a name and the recipient Contacts sets", () => {
   });
 
   it("makes Review public when Contacts saves a shielded name's address as a public account", async () => {
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    const { state, form } = sendTo("alice.dusk");
     form.radios()[1].click();
     typeInto(form.amount, "1");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.draft).toMatchObject({ to: ALICE.address, privacy: "shielded" });
 
     // Save to Contacts, with the address edited to a public account.
@@ -1793,8 +1705,7 @@ describe("a name and the recipient Contacts sets", () => {
     const review = mount(state);
     expect([review.kind(), review.visibleLine()]).toEqual([ONLY_PUBLIC, saying()]);
 
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     expect(review.actions.send).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "DUSK_UI_SEND_TX",
@@ -1850,7 +1761,7 @@ describe("a new contact from a name", () => {
 
 describe("going back to a name while it is looked up", () => {
   it("keeps the newer lookup's answer when the older one fails after it", async () => {
-    const form = mount(newState());
+    const form = mount();
     // Each lookup answers when the test says, in any order.
     const answers = [];
     lookupDuskName.mockImplementation(() => {
@@ -1896,9 +1807,7 @@ describe("a slow name lookup on Review", () => {
       { route: "send" },
     ],
   ])("changes nothing when %s first", async (_label, leave, after) => {
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, "alice.dusk");
+    const { state, form } = sendTo("alice.dusk");
     typeInto(form.amount, "1");
     let finish;
     const pending = new Promise((resolve) => (finish = resolve));
@@ -1923,9 +1832,7 @@ describe("a request for another network", () => {
 
   it("fills in nothing, Amount and Memo emptied, To keeping what was put in it, and it says why", async () => {
     // A Mainnet request link put in To on Testnet, over a form being filled in: nothing of it stays to read as the link's.
-    const state = newState();
-    const form = mount(state);
-    typeInto(form.to, BOB.account);
+    const { state, form } = sendTo(BOB.account);
     typeInto(form.amount, "0.5");
     form.to.value = `dusk:public-${ALICE.account}@dusk:1?amount=1&memo=Invoice+9`;
     form.to.dispatchEvent(fakeEvent("blur"));
@@ -1938,8 +1845,7 @@ describe("a request for another network", () => {
     expect(filled()).toBe("");
 
     // Review goes nowhere, and Send drawn again still says why.
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("send");
     const again = mount(state);
     expect(note()?.textContent).toEqual(FOR_MAINNET);
@@ -2023,13 +1929,17 @@ describe("the password on big sends", () => {
   };
   const pressConfirm = async (view) => {
     pastClickGuard();
-    view.confirm().click();
-    await settle();
+    await click(view.confirm());
   };
 
-  it("asks over the Review before anything of it goes, and sends with what the wallet gave for it", async () => {
+  async function bigSend() {
     const view = reviewAt("6000000000");
     await pressConfirm(view);
+    return view;
+  }
+
+  it("asks over the Review before anything of it goes, and sends with what the wallet gave for it", async () => {
+    const view = await bigSend();
     // It asks, saying the amount it's set to ask above.
     expect(view.password()).not.toBeNull();
     const why = visibleText(view.dialog().querySelector(".settings-note"));
@@ -2039,10 +1949,12 @@ describe("the password on big sends", () => {
     // The Review stays under it: no Sent screen yet.
     expect(view.state.route).toBe("confirm");
 
-    typeInto(view.password(), "the password");
+    const password = view.password();
+    typeInto(password, "the password");
     view.submit();
     await settle();
     await settle();
+    expect(password.value).toBe("");
     expect(view.dialog()).toBeNull();
     expect(view.sends()).toHaveLength(1);
     expect(view.sends()[0].sendTicket).toBe("ticket-1");
@@ -2051,12 +1963,11 @@ describe("the password on big sends", () => {
   });
 
   it("stays on a wrong password, says so, and sends nothing", async () => {
-    const view = reviewAt("6000000000");
-    await pressConfirm(view);
+    const view = await bigSend();
     typeInto(view.password(), "not it");
     view.submit();
     await settle();
-    expect(view.error()).toEqual(saying());
+    expect(view.error()).toBe("Wrong password.");
     expect(view.password().value).toBe("");
     expect(view.sends()).toEqual([]);
     // Nothing typed says so too, and asks the wallet nothing.
@@ -2068,24 +1979,30 @@ describe("the password on big sends", () => {
     expect(view.sent.filter((m) => m.type === "DUSK_UI_SEND_PASSWORD_PROVE")).toHaveLength(1);
   });
 
-  it("goes back to the Review on Cancel or Escape, with nothing sent and Confirm on again", async () => {
+  it("goes back to the Review on Cancel or Escape, clearing the password and restoring focus", async () => {
     const view = reviewAt("6000000000");
-    await pressConfirm(view);
-    view.cancel();
-    await settle();
-    expect(view.dialog()).toBeNull();
-    expect(view.sends()).toEqual([]);
-    expect(view.state.route).toBe("confirm");
-    // It says nothing was sent.
-    expect(view.actions.showToast).toHaveBeenCalledWith(saying());
-    expect(view.confirm().disabled).toBe(false);
-
-    await pressConfirm(view);
-    dom.document.body.dispatchEvent(fakeEvent("keydown", { key: "Escape" }));
-    await settle();
-    expect(view.dialog()).toBeNull();
-    expect(view.sends()).toEqual([]);
-    expect(view.confirm().disabled).toBe(false);
+    for (const cancel of [view.cancel, () => dom.document.body.dispatchEvent(fakeEvent("keydown", { key: "Escape" }))]) {
+      view.confirm().focus();
+      await pressConfirm(view);
+      const input = view.password();
+      expect(document.activeElement).toBe(input);
+      typeInto(input, "never sent");
+      for (const [shiftKey, target] of [[true, view.dialog().querySelector(".btn-primary")], [false, input]]) {
+        const tab = fakeEvent("keydown", { key: "Tab", shiftKey });
+        document.activeElement.dispatchEvent(tab);
+        expect(tab.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(target);
+      }
+      cancel();
+      expect(input.value).toBe("");
+      await settle();
+      expect(view.dialog()).toBeNull();
+      expect(view.sends()).toEqual([]);
+      expect(view.state.route).toBe("confirm");
+      expect(view.actions.showToast).toHaveBeenCalledWith(saying());
+      expect(view.confirm().disabled).toBe(false);
+      expect(document.activeElement).toBe(view.confirm());
+    }
   });
 
   // Chen's: fingerprint unlock on, and still a password box for the big send.
@@ -2101,8 +2018,7 @@ describe("the password on big sends", () => {
         return { ok: true };
       }),
     };
-    const view = reviewAt("6000000000");
-    await pressConfirm(view);
+    const view = await bigSend();
     await vi.waitFor(() => expect(view.sends()).toHaveLength(1));
     expect(view.sends()[0].sendTicket).toBe("ticket-1");
     expect(asked).toEqual(["status", "unlock"]);
@@ -2110,8 +2026,7 @@ describe("the password on big sends", () => {
 
     // The password kept is an old one: off, said, and the box to type in.
     kept = "an old password";
-    const again = reviewAt("6000000000");
-    await pressConfirm(again);
+    const again = await bigSend();
     await vi.waitFor(() => expect(asked.at(-1)).toBe("disable"));
     await settle();
     expect(again.error()).toEqual(saying());
@@ -2137,8 +2052,7 @@ describe("the password on big sends", () => {
       return message.type === "DUSK_UI_SEND_TX" ? { ok: true, result: { hash: "ab".repeat(32) } } : {};
     });
     pastClickGuard();
-    confirmButton().click();
-    await settle();
+    await click(confirmButton());
     await settle();
     expect(sent.some((m) => m.type === "DUSK_UI_SEND_PASSWORD_ASKS")).toBe(false);
     expect(sent.filter((m) => m.type === "DUSK_UI_SEND_TX")).toHaveLength(1);
@@ -2166,8 +2080,7 @@ describe("an amount in the browser's language", () => {
       expect(form.amountError()).toBe("");
       expect(form.review.disabled).toBe(false);
     }
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.draft.amountLux).toBe("1000500000000");
   });
 });
@@ -2178,6 +2091,12 @@ describe("a request link", () => {
   beforeEach(() => parseDuskQrPayload.mockImplementation(parsePaymentLink));
   afterEach(() => parseDuskQrPayload.mockImplementation(() => null));
 
+  async function pastedRequest(text) {
+    const form = mount();
+    paste(form, text);
+    await settle();
+    return { form, state: form.state };
+  }
   const paste = (form, text) => form.to.dispatchEvent(fakeEvent("paste", { clipboardData: { getData: () => text } }));
 
   // What Send says of a link or a paste it refuses: app-core's words for it, as read for this wallet's network.
@@ -2194,10 +2113,7 @@ describe("a request link", () => {
 
   it("fills Send in when it's pasted, the https link as the dusk: one, in the browser's separators", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "nl-NL" });
-    const state = newState();
-    const form = mount(state);
-    paste(form, ` ${httpsLink(`to=${ALICE.account}&amount=0.15&memo=Factura+33&network=testnet`)} `);
-    await settle();
+    const { form, state } = await pastedRequest(` ${httpsLink(`to=${ALICE.account}&amount=0.15&memo=Factura+33&network=testnet`)} `);
     expect(state.draft).toMatchObject({ to: ALICE.account, amountDusk: "0,15", memo: "Factura 33", requestChainId: "dusk:2" });
     expect(form.to.value).toBe(ALICE.account);
     expect(form.amount.value).toBe("0,15");
@@ -2208,7 +2124,7 @@ describe("a request link", () => {
     typeInto(form.to, BOB.account);
     expect(filled()).toBe("");
 
-    const again = mount(newState());
+    const again = mount();
     paste(again, `dusk:public-${ALICE.account}@dusk:2?amount=1.5&memo=Rent`);
     await settle();
     expect(again.to.value).toBe(ALICE.account);
@@ -2225,11 +2141,8 @@ describe("a request link", () => {
     const FILLED = [ALICE.account, "0.01", "Factura 2026-151", saying("Testnet")];
     for (const text of [message, message.replace("\n", ""), message.replace("\n", " "), `You're asked to pay 0.01 DUSK on Testnet · Factura 2026-151\nPay here: ${link}`]) {
       // Pasted, as the clipboard has it.
-      const pastedState = newState();
-      const pasted = mount(pastedState);
-      paste(pasted, text);
-      await settle();
-      expect(filled(pasted, pastedState)).toEqual(FILLED);
+      const { form, state } = await pastedRequest(text);
+      expect(filled(form, state)).toEqual(FILLED);
       // Put in whole, as a phone's keyboard puts the clipboard in, with no paste to read.
       const typedState = newState();
       const typed = mount(typedState);
@@ -2248,16 +2161,12 @@ describe("a request link", () => {
       [`Pay here: ${a} or here: ${b}`, LINK_SEVERAL],
       [`Marek asks you to pay 0.01 DUSK on Testnet\nPay here: ${a} thanks!`, LINK_UNCLEAR],
     ]) {
-      const form = mount(newState());
-      paste(form, text);
-      await settle();
+      const { form } = await pastedRequest(text);
       expect(dom.document.body.querySelectorAll(".field-error").filter(isShown).map((el) => el.textContent)).toEqual([said]);
       expect([form.to.value, form.amount.value]).toEqual([oneLine(text), ""]);
     }
     // Plain words, a name or an address are a recipient, as ever.
-    const form = mount(newState());
-    paste(form, "sofiadesign.dusk");
-    await settle();
+    await pastedRequest("sofiadesign.dusk");
     expect(dom.document.body.querySelectorAll(".field-error").filter(isShown)).toEqual([]);
   });
 
@@ -2268,10 +2177,7 @@ describe("a request link", () => {
     const memoLast = httpsLink(`to=${ALICE.account}&network=testnet&amount=0.01&memo=Lena+r35+odd`);
     for (const link of [networkLast, memoLast]) {
       for (const text of [`${link} danke!`, `${link}\ndanke!`, `${link}\r\ndanke!`]) {
-        const state = newState();
-        const form = mount(state);
-        paste(form, text);
-        await settle();
+        const { form, state } = await pastedRequest(text);
         expect(refusal(), JSON.stringify(text)).toEqual([LINK_UNCLEAR]);
         expect([form.to.value, form.amount.value, state.draft?.memo ?? ""], JSON.stringify(text)).toEqual([oneLine(text), "", ""]);
       }
@@ -2290,10 +2196,7 @@ describe("a request link", () => {
       [`You're asked to pay 0.002 DUSK on Testnet · r35 marek T3\nPay here: ${link("0.002")}`, { part: "memo", message: "r35 marek T3", link: "r35 marek T2" }],
     ]) {
       const said = disagreement(text, disagrees);
-      const state = newState();
-      const form = mount(state);
-      paste(form, text);
-      await settle();
+      const { form, state } = await pastedRequest(text);
       expect(refusal(), text).toEqual([said]);
       expect([form.to.value, form.amount.value, state.draft?.memo ?? ""], text).toEqual([oneLine(text), "", ""]);
       // Drawn again, as a redraw does: the same.
@@ -2301,10 +2204,7 @@ describe("a request link", () => {
       expect([refusal(), again.to.value, again.amount.value], text).toEqual([[said], oneLine(text), ""]);
     }
     // The message as the wallet wrote it: read, and filled in.
-    const state = newState();
-    const form = mount(state);
-    paste(form, `You're asked to pay 0.002 DUSK on Testnet · r35 marek T2\nPay here: ${link("0.002")}`);
-    await settle();
+    const { form, state } = await pastedRequest(`You're asked to pay 0.002 DUSK on Testnet · r35 marek T2\nPay here: ${link("0.002")}`);
     expect([refusal(), form.to.value, form.amount.value, state.draft?.memo]).toEqual([[], ALICE.account, "0.002", "r35 marek T2"]);
   });
 
@@ -2326,19 +2226,13 @@ describe("a request link", () => {
       `${line}\nPay here 👉 ${link("0.15")}`,
       `${line}\nYou're asked to pay 0.15 DUSK on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
     ]) {
-      const state = newState();
-      const form = mount(state);
-      paste(form, text);
-      await settle();
+      const { form, state } = await pastedRequest(text);
       expect(refusal(), JSON.stringify(text)).toEqual([disagreement(text, DISAGREES)]);
       expect([form.to.value, form.amount.value, state.draft?.memo ?? ""], JSON.stringify(text)).toEqual([oneLine(text), "", ""]);
     }
     // Words that state nothing else may be around its link: filled in.
     for (const text of [`${line}\nThanks!\nPay here: ${link("0.002")}`, `Hi Marek,\nPay me here: ${link("0.002")}`]) {
-      const state = newState();
-      const form = mount(state);
-      paste(form, text);
-      await settle();
+      const { form, state } = await pastedRequest(text);
       expect([refusal(), form.to.value, form.amount.value, state.draft?.memo], JSON.stringify(text)).toEqual([[], ALICE.account, "0.002", "r37 marek T2"]);
     }
   });
@@ -2360,10 +2254,7 @@ describe("a request link", () => {
       expect([refusal(), form.to.value, form.amount.value], name).toEqual([[said], oneLine(text), ""]);
     }
     // Without the name: filled in.
-    const state = newState();
-    const form = mount(state);
-    paste(form, `You're asked to pay 0.012 DUSK on Testnet · Invoice NOV-17c r37\nPay here: ${httpsLink(`to=${ALICE.account}&amount=0.012&memo=Invoice+NOV-17c+r37&network=testnet`)}`);
-    await settle();
+    const { form } = await pastedRequest(`You're asked to pay 0.012 DUSK on Testnet · Invoice NOV-17c r37\nPay here: ${httpsLink(`to=${ALICE.account}&amount=0.012&memo=Invoice+NOV-17c+r37&network=testnet`)}`);
     expect([refusal(), form.to.value, form.amount.value]).toEqual([[], ALICE.account, "0.012"]);
   });
 
@@ -2383,17 +2274,11 @@ describe("a request link", () => {
       [own.replace("You're asked", "sofiadesign . dusk asks you"), { part: "name", message: "sofiadesign.dusk", link: MAREK }, ["sofiadesign.dusk", short(MAREK)]],
     ]) {
       const said = disagreement(text, disagrees, { said: shown, owners: new Map([["sofiadesign.dusk", { account: SOFIA }]]) });
-      const state = newState();
-      const form = mount(state);
-      paste(form, text);
-      await settle();
+      const { form, state } = await pastedRequest(text);
       expect([refusal(), form.to.value, form.amount.value, state.draft?.memo ?? ""], text).toEqual([[said], oneLine(text), "", ""]);
     }
     // His own message as the wallet wrote it: filled in.
-    const state = newState();
-    const form = mount(state);
-    paste(form, own);
-    await settle();
+    const { form, state } = await pastedRequest(own);
     expect([refusal(), form.to.value, form.amount.value, state.draft?.memo]).toEqual([[], MAREK, "0.02", "marek-r10-req"]);
   });
 
@@ -2413,8 +2298,7 @@ describe("a request link", () => {
     form.to.dispatchEvent(fakeEvent("blur"));
     await settle();
     expect(shown()).toEqual(REFUSED);
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(shown()).toEqual(REFUSED);
     // Drawn again, then left.
     form = mount(state);
@@ -2426,8 +2310,7 @@ describe("a request link", () => {
     state = { ...newState(), draft: asKept(takeOpenSend(overview())) };
     form = mount(state);
     form.to.dispatchEvent(fakeEvent("blur"));
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(shown()).toEqual(REFUSED);
     // Edited, it's a recipient as typed.
     typeInto(form.to, ALICE.account);
@@ -2450,10 +2333,7 @@ describe("a request link", () => {
     it("is looked up on the wallet's network before anything's filled in, and refused over another account's link", async () => {
       const answer = Promise.withResolvers();
       duskNamesOwners.mockImplementation(() => answer.promise);
-      const state = newState();
-      const form = mount(state);
-      paste(form, message(ALICE.account));
-      await settle();
+      const { form, state } = await pastedRequest(message(ALICE.account));
       expect(duskNamesOwners.mock.calls).toEqual([[["sofiadesign.dusk"], { nodeUrl: "https://testnet.nodes.dusk.network" }]]);
       // Nothing filled in, nor said wrong, meanwhile; Review waits.
       expect([...values(form, state), refusal(), lookingUp(), form.review.disabled]).toEqual(["", "", "", [], LOOKING_UP, true]);
@@ -2472,10 +2352,7 @@ describe("a request link", () => {
 
     it("says nothing of a name whose lookup failed: the request's filled in", async () => {
       duskNamesOwners.mockImplementation(async () => new Map());
-      const state = newState();
-      const form = mount(state);
-      paste(form, message(ALICE.account));
-      await settle();
+      const { form, state } = await pastedRequest(message(ALICE.account));
       expect([...values(form, state), refusal()]).toEqual([ALICE.account, "0.002", "F-2026-102", []]);
     });
 
@@ -2483,13 +2360,9 @@ describe("a request link", () => {
       for (const change of ["to", "amount", "memo"]) {
         const answer = Promise.withResolvers();
         duskNamesOwners.mockImplementation(() => answer.promise);
-        const state = newState();
-        const form = mount(state);
-        paste(form, message(ALICE.account));
-        await settle();
+        const { form } = await pastedRequest(message(ALICE.account));
         const field = change === "to" ? form.to : change === "amount" ? form.amount : form.memo;
-        typeInto(field, change === "amount" ? "0.5" : change === "to" ? "a" : "lunch");
-        await settle();
+        await type(field, change === "amount" ? "0.5" : change === "to" ? "a" : "lunch");
         expect(lookingUp(), change).toEqual([]);
         answer.resolve(sofias);
         await settle();
@@ -2537,13 +2410,11 @@ describe("a request link", () => {
   // Nandini's and Chen's: a link's amount=2.125 was filled in as 2.1250 without a question, where typing 2.125 asks.
   it("reads a link's amount as typing does: 2.125 asks, with a button for each reading; a wallet's 2.1250 doesn't", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "en-SG" });
-    const form = mount(newState());
-    paste(form, httpsLink(`to=${ALICE.account}&amount=2.125&memo=laksa&network=testnet`));
-    await settle();
+    const { form } = await pastedRequest(httpsLink(`to=${ALICE.account}&amount=2.125&memo=laksa&network=testnet`));
     expect(form.amount.value).toBe("2.125");
     expect([readings(), form.review.disabled]).toEqual([["2.1250 DUSK", "2125 DUSK"], true]);
 
-    const made = mount(newState());
+    const made = mount();
     paste(made, httpsLink(`to=${ALICE.account}&amount=2.1250&memo=laksa&network=testnet`));
     await settle();
     expect([made.amount.value, made.amountError()]).toEqual(["2.1250", ""]);
@@ -2554,13 +2425,13 @@ describe("a request link", () => {
   it("asks of a link's amount that reads two ways in the browser's language what typing it asks", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "de-DE" });
     const link = httpsLink(`to=${ALICE.account}&amount=1.000&memo=Rechnung&network=testnet`);
-    const typed = mount(newState());
+    const typed = mount();
     typeInto(typed.to, ALICE.account);
     typeInto(typed.amount, "1.000");
     const asked = typed.amountError();
     expect(readings()).toEqual(["1 DUSK", "1000 DUSK"]);
 
-    const pasted = mount(newState());
+    const pasted = mount();
     paste(pasted, link);
     await settle();
     expect([pasted.amountError(), pasted.review.disabled]).toEqual([asked, true]);
@@ -2568,10 +2439,9 @@ describe("a request link", () => {
     const opened = mount({ ...newState(), draft: requestDraftOf(`?link=${encodeURIComponent(link)}`) });
     expect([opened.amountError(), opened.review.disabled]).toEqual([asked, true]);
     const { openQrScanModal } = await import("./components/QrScanModal.js");
-    const scanned = mount(newState());
+    const scanned = mount();
     openQrScanModal.mockResolvedValueOnce(link);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect([scanned.amountError(), scanned.review.disabled]).toEqual([asked, true]);
   });
 
@@ -2603,15 +2473,11 @@ describe("a request link", () => {
   });
 
   it("stops saying it filled the recipient in once another is picked from Contacts, and clears the amount and memo it filled in", async () => {
-    const state = newState();
-    const form = mount(state);
-    paste(form, httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
-    await settle();
+    const { state } = await pastedRequest(httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     const filled = () => visibleText(dom.document.body.querySelector(".send-filled-note"));
     expect(filled()).toEqual(saying("Testnet"));
 
-    contactsButton().click();
-    await settle();
+    await click(contactsButton());
     expect([state.route, state.addressBook.mode]).toEqual(["contacts", "pick"]);
     Object.assign(state.addressBook, { loaded: true, loading: false, items: [{ id: "c", name: "Chen", address: BOB.account, type: "account" }] });
     const { addressBookView } = await import("./popup/views/addressbook.js");
@@ -2626,14 +2492,14 @@ describe("a request link", () => {
     expect(state.draft.requestChainId).toBeUndefined();
 
     // What's typed over the link's is yours: it stays with another recipient, and only the link's own goes.
-    const again = mount(newState());
+    const again = mount();
     paste(again, httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     await settle();
     typeInto(again.amount, "0.05");
     typeInto(again.to, BOB.account);
     expect([again.to.value, again.amount.value, again.memo.value]).toEqual([BOB.account, "0.05", ""]);
     // Its address half edited and put back as it was, nothing goes.
-    const same = mount(newState());
+    const same = mount();
     paste(same, httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     await settle();
     typeInto(same.to, ALICE.account.slice(0, -2));
@@ -2646,23 +2512,20 @@ describe("a request link", () => {
   it("clears what a link filled in for one of a name's addresses once the name's other is picked", async () => {
     const values = (form) => [form.amount.value, form.memo.value];
     // The link's shielded address, then the name, its account picked as it opens.
-    const shielded = mount(newState());
+    const shielded = mount();
     paste(shielded, httpsLink(`to=${ALICE.address}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     await settle();
     expect(values(shielded)).toEqual(["0.03", "Invoice 2026-120"]);
-    typeInto(shielded.to, "alice.dusk");
-    await settle();
+    await type(shielded.to, "alice.dusk");
     expect(shielded.picked()).toEqual(["true", "false"]);
     expect(values(shielded)).toEqual(["", ""]);
     // The link's account, then the name: kept on its account, cleared once its shielded address is picked.
-    const account = mount(newState());
+    const account = mount();
     paste(account, httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     await settle();
-    typeInto(account.to, "alice.dusk");
-    await settle();
+    await type(account.to, "alice.dusk");
     expect(values(account)).toEqual(["0.03", "Invoice 2026-120"]);
-    account.radios()[1].click();
-    await settle();
+    await click(account.radios()[1]);
     expect(values(account)).toEqual(["", ""]);
   });
 
@@ -2711,22 +2574,15 @@ describe("a request link", () => {
   // Round 40's second review: a form drawn while a field was typed in, which the popup puts on the page only once the
   // typing stops, counted in place of the one on the page: there, another recipient kept the link's amount and memo.
   it("clears what a link filled in on the form on the page, another drawn meanwhile but not put there", async () => {
-    const state = newState();
-    const form = mount(state);
-    paste(form, httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
-    await settle();
+    const { form, state } = await pastedRequest(httpsLink(`to=${ALICE.account}&amount=0.03&memo=Invoice+2026-120&network=testnet`));
     // Drawn again as To is typed in, and not put on the page.
     sendFormView(overview(), { state, actions: form.actions });
-    typeInto(form.to, BOB.account);
-    await settle();
+    await type(form.to, BOB.account);
     expect([form.to.value, form.amount.value, form.memo.value, state.draft.amountDusk, state.draft.memo]).toEqual([BOB.account, "", "", "", ""]);
   });
 
   it("refuses one for another network, and goes as far as Review only with what Send takes", async () => {
-    const state = newState();
-    const form = mount(state);
-    paste(form, `https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=1&network=mainnet`);
-    await settle();
+    const { form } = await pastedRequest(`https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=1&network=mainnet`);
     const note = dom.document.body.querySelectorAll(".field-error").find((el) => isShown(el));
     expect(note?.textContent).toEqual(FOR_MAINNET);
     expect([form.to.value, form.amount.value]).toEqual([`https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=1&network=mainnet`, ""]);
@@ -2734,7 +2590,7 @@ describe("a request link", () => {
     // Marek's: an amount in the link that isn't a plain number, a hidden character in it
     // too, fills in nothing, and says why, as app-core's reader does for both wallets.
     for (const amount of ["lots", "0.0%E2%80%8B1", `0.001%23to=${BOB.account}`]) {
-      const typo = mount(newState());
+      const typo = mount();
       paste(typo, httpsLink(`to=${ALICE.account}&amount=${amount}`));
       await settle();
       expect(refusal(), amount).toEqual([LINK_BAD_AMOUNT]);
@@ -2744,7 +2600,7 @@ describe("a request link", () => {
     // ("0.001" + tab + "5" filled 0.0015); any space there, of any kind, refuses the link. Pasted, a space ends the
     // link, as one before a word after it does (Lena's), and is said so.
     for (const space of ["\t", "\u00a0", "\u2009", "\u202f", "\u3000"]) {
-      const spaced = mount(newState());
+      const spaced = mount();
       paste(spaced, httpsLink(`to=${ALICE.account}&amount=0.001${space}5&memo=x&network=testnet`));
       await settle();
       expect(refusal(), JSON.stringify(space)).toEqual([LINK_UNCLEAR]);
@@ -2777,17 +2633,12 @@ describe("a request link", () => {
   // that only looks like a field's.
   it("refuses a link with a field name that hides something or only looks like a field's, filling in nothing", async () => {
     for (const fields of ["am%E2%80%8Fount=0.001", "amount%00=0.001", `to%20=${BOB.account}`, "amount=0.001&%C9%B4etwork=mainnet", "amount=0.001&%D0%B0mount=1000", "amountIux=1000", "amount=0.001&Iabel=Rent", `amount=0.001&t0=${BOB.account}`]) {
-      const state = newState();
-      const form = mount(state);
-      paste(form, httpsLink(`to=${ALICE.account}&${fields}`));
-      await settle();
+      const { form, state } = await pastedRequest(httpsLink(`to=${ALICE.account}&${fields}`));
       expect(refusal(), fields).toEqual([LINK_UNREADABLE]);
       expect([form.to.value, form.amount.value, state.draft.to], fields).toEqual([httpsLink(`to=${ALICE.account}&${fields}`), "", httpsLink(`to=${ALICE.account}&${fields}`)]);
     }
     // A name that's no field's is still left out.
-    const form = mount(newState());
-    paste(form, httpsLink(`to=${ALICE.account}&amount=0.001&utm_source=chat`));
-    await settle();
+    const { form } = await pastedRequest(httpsLink(`to=${ALICE.account}&amount=0.001&utm_source=chat`));
     expect([refusal(), form.to.value, form.amount.value]).toEqual([[], ALICE.account, "0.001"]);
   });
 
@@ -2798,10 +2649,7 @@ describe("a request link", () => {
       [`dusk:public-${ALICE.address}?amount=0.001`, refusedAs(`dusk:public-${ALICE.address}?amount=0.001`)],
       [`dusk:${ALICE.account}?amount=0.001#to=${BOB.account}`, LINK_UNREADABLE],
     ]) {
-      const state = newState();
-      const form = mount(state);
-      paste(form, link);
-      await settle();
+      const { form, state } = await pastedRequest(link);
       expect(refusal(), link).toEqual([why]);
       expect([form.to.value, form.amount.value, state.draft.to]).toEqual([link, "", link]);
     }
@@ -2816,15 +2664,12 @@ describe("a request link", () => {
       httpsLink(`to=${ALICE.account}&memo=One&memo=One`),
       `https://apps.dusk.network@apps.testnet.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=0.001`,
     ]) {
-      const state = newState();
-      const form = mount(state);
-      paste(form, link);
-      await settle();
+      const { form, state } = await pastedRequest(link);
       expect(refusal(), link).toEqual([refusedAs(link)]);
       expect([form.to.value, form.amount.value, state.draft.to]).toEqual([link, "", link]);
     }
 
-    const twice = mount(newState());
+    const twice = mount();
     paste(twice, httpsLink(`to=${ALICE.account}&amount=0.001&amount=0.15`));
     await settle();
     expect(refusal()).toEqual([LINK_TWO_AMOUNTS]);
@@ -2834,14 +2679,12 @@ describe("a request link", () => {
     // Nandini's: put in whole, not pasted, it sat in To until Review, which said "Recipient is required" too.
     const state = newState();
     const form = mount(state);
-    typeInto(form.to, `https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=0.0013&memo=Order+1044&network=mainnet`);
-    await settle();
+    await type(form.to, `https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=0.0013&memo=Order+1044&network=mainnet`);
     expect(refusal()).toEqual([FOR_MAINNET]);
     expect(form.to.value).toBe(`https://apps.dusk.network/wallet/dashboard/send?to=${ALICE.account}&amount=0.0013&memo=Order+1044&network=mainnet`);
 
     form.to.dispatchEvent(fakeEvent("blur"));
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(state.route).toBe("send");
     expect(refusal()).toEqual([FOR_MAINNET]);
     expect(errLine()).toBe("");
@@ -2853,15 +2696,13 @@ describe("a request link", () => {
     const state = newState();
     const form = mount(state);
     openQrScanModal.mockResolvedValueOnce(`dusk:public-${ALICE.account}@dusk:1?amount=1&memo=Rent`);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect(refusal()).toEqual([FOR_MAINNET]);
     expect(errLine()).toBe("");
 
     // A QR code of the recipient alone fills in To, and says so, with the network it pays on.
     openQrScanModal.mockResolvedValueOnce(BOB.account);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect(form.to.value).toBe(BOB.account);
     expect(refusal()).toEqual([]);
     expect(visibleText(dom.document.body.querySelector(".send-filled-note"))).toEqual(saying("Testnet"));
@@ -2878,8 +2719,7 @@ describe("a request link", () => {
     const state = newState();
     const form = mount(state);
     openQrScanModal.mockResolvedValueOnce(`dusk:public-${ALICE.account}@dusk:2?amount=0.03&memo=Invoice+2026-120`);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect([form.to.value, form.amount.value]).toEqual([ALICE.account, "0.03"]);
     // Back asks first, the scan's: Leave goes.
     dom.document.body.querySelector(".subnav-back").click();
@@ -2893,8 +2733,7 @@ describe("a request link", () => {
     const over = newState();
     const typedOver = mount(over);
     openQrScanModal.mockResolvedValueOnce(`dusk:public-${ALICE.account}@dusk:2?amount=0.03&memo=Invoice+2026-120`);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     typeInto(typedOver.to, BOB.account);
     expect([typedOver.to.value, typedOver.amount.value, typedOver.memo.value]).toEqual([BOB.account, "", ""]);
     dom.document.body.querySelector(".subnav-back").click();
@@ -2915,18 +2754,17 @@ describe("a request link", () => {
   });
 
   it("is no request when it goes anywhere else, or names no recipient", async () => {
-    const form = mount(newState());
+    const form = mount();
     form.to.value = `https://phish.example/wallet/dashboard/send?to=${ALICE.account}&amount=1`;
     form.to.dispatchEvent(fakeEvent("blur"));
     await settle();
     expect(form.to.value).toContain("phish.example");
     expect(form.amount.value).toBe("");
-    form.review.click();
-    await settle();
+    await click(form.review);
     expect(dom.document.body.querySelector(".err").textContent).toEqual(saying());
 
     // One to the wallet's Send that names no recipient says so.
-    const empty = mount(newState());
+    const empty = mount();
     empty.to.value = httpsLink("amount=1");
     empty.to.dispatchEvent(fakeEvent("blur"));
     await settle();
@@ -2942,13 +2780,11 @@ describe("a request link", () => {
     const state = newState();
     const form = mount(state);
     openQrScanModal.mockResolvedValueOnce(`dusk:public-${ALICE.account}@dusk:2?amount=0.03&memo=Chicken+rice+Sat`);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect([form.to.value, form.amount.value, memoField().value]).toEqual([ALICE.account, "0.03", "Chicken rice Sat"]);
 
     openQrScanModal.mockResolvedValueOnce(`dusk:public-${BOB.account}@dusk:1?amount=1&memo=Rent`);
-    scanButton().click();
-    await settle();
+    await click(scanButton());
     expect(refusal()).toEqual([FOR_MAINNET]);
     expect([form.to.value, form.amount.value, memoField().value]).toEqual(["", "", ""]);
     expect(state.draft).toMatchObject({ to: "", amountDusk: "", memo: "" });
@@ -2964,7 +2800,7 @@ describe("a request link", () => {
 
   it("refuses a dusk: link for another network by the network its query names, as an https link", async () => {
     // Marek's: a link that said Testnet filled in a Mainnet send, and one that said Mainnet a Testnet send.
-    const onTestnet = mount(newState());
+    const onTestnet = mount();
     paste(onTestnet, `dusk:public-${ALICE.account}?amount=0.001&network=mainnet`);
     await settle();
     expect(refusal()).toEqual([FOR_MAINNET]);
@@ -2979,10 +2815,7 @@ describe("a request link", () => {
 
   it("refuses a link whose memo has a line break, saying so, rather than sending it on one line", async () => {
     // Marek's: "line one\nline two" became "line oneline two", which matches no request made with the break.
-    const state = newState();
-    const form = mount(state);
-    paste(form, httpsLink(`to=${ALICE.account}&amount=0.001&memo=line%20one%0Aline%20two`));
-    await settle();
+    const { form } = await pastedRequest(httpsLink(`to=${ALICE.account}&amount=0.001&memo=line%20one%0Aline%20two`));
     expect(refusal()).toEqual([LINK_MEMO_LINE_BREAK]);
     expect([form.to.value, form.amount.value, memoField().value]).toEqual([httpsLink(`to=${ALICE.account}&amount=0.001&memo=line%20one%0Aline%20two`), "", ""]);
   });
@@ -3367,7 +3200,7 @@ describe("paying an address that sent you a memo", () => {
 
 describe("the To field's face", () => {
   it("shows an address in mono, as Summary and Review do, and a name as typed", () => {
-    const form = mount(newState());
+    const form = mount();
     for (const [typed, mono] of [[ALICE.account, true], ["0x" + "ab".repeat(20), true], ["alice.dusk", false], ["", false]]) {
       typeInto(form.to, typed);
       expect([typed, form.to.classList.contains("is-address")]).toEqual([typed, mono]);
@@ -3444,9 +3277,8 @@ describe("on a desktop's full view", () => {
   // Round 3: a right-to-left override typed into To scrambled the summary's To.
   it("shows what's typed into To in the summary with any right-to-left override made visible", async () => {
     desktop();
-    const form = mount(newState());
-    typeInto(form.to, "evil\u202etxt.dusk");
-    await settle();
+    const form = mount();
+    await type(form.to, "evil\u202etxt.dusk");
     const toCell = visibleText(dom.document.body.querySelectorAll(".send-sum .send-sum__row--party")[1].querySelector("dd"));
     expect(toCell).not.toContain("\u202e");
     expect(toCell).toContain("txt.dusk");
@@ -3456,15 +3288,13 @@ describe("on a desktop's full view", () => {
 describe("on a phone or the popup", () => {
   it("says a paused bridge in the form as it's entered, before Review, and warns what a memo is", async () => {
     const service = routes(networks.testnet).find((r) => r.kind === "service");
-    const form = mount(newState());
+    const form = mount();
     const note = () => dom.document.body.querySelector(".send-form .send-paused-note");
     expect(isShown(note())).toBe(false);
-    typeInto(form.to, service.account);
-    await settle();
+    await type(form.to, service.account);
     expect(isShown(note())).toBe(true);
     expect(visibleText(note())).toMatch(/^Bridge paused on Sepolia[\s\S]*Nothing will be sent or charged/);
-    typeInto(form.to, ALICE.account);
-    await settle();
+    await type(form.to, ALICE.account);
     expect(isShown(note())).toBe(false);
     expect(visibleText(dom.document.body.querySelector(".send-form .send-memo-hint"))).toBe("Visible on chain, for good — don't put personal details in it.");
   });

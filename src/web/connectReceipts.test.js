@@ -1,3 +1,4 @@
+import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ERROR_CODES } from "../shared/errors.js";
@@ -14,16 +15,6 @@ import {
   replayConnectReceipt,
   reserveConnectReceipt,
 } from "./connectReceipts.js";
-
-function memoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
-    setItem: (k, v) => map.set(k, String(v)),
-    removeItem: (k) => map.delete(k),
-    clear: () => map.clear(),
-  };
-}
 
 const KEY = { walletId: "W1", vaultRevision: "0:v2(a)", origin: "https://app.example", method: "dusk_sendTransaction", requestId: "req-1" };
 

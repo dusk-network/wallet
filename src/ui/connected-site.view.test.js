@@ -1,3 +1,4 @@
+import { restoreDom } from "./test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, settle, visibleText } from "./testing/fakeDom.js";
@@ -8,9 +9,7 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   lookupPrimaryName: vi.fn(async () => null),
 }));
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("connected site status", () => {
   it("connects, and disconnects, the site open in the tab, for the wallet its bar was drawn for", async () => {

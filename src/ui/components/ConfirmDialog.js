@@ -18,11 +18,8 @@ let ids = 0;
  */
 export function askConfirm({ title, text, action, cancel: cancelText = "Cancel", destructive = false }) {
   return new Promise((resolve) => {
-    const opener = document.activeElement;
     const finish = (answer) => {
-      document.removeEventListener("keydown", onKey, true);
-      overlay.remove();
-      opener?.focus?.();
+      close();
       resolve(answer);
     };
     const cancel = h("button", { class: destructive ? "btn-primary" : "btn-outline", type: "button", text: cancelText, "data-back": "", onclick: () => finish(false) });
@@ -34,20 +31,36 @@ export function askConfirm({ title, text, action, cancel: cancelText = "Cancel",
       // The main button second: the wide one (ui.css).
       h("div", { class: "wallet-dialog__actions" }, destructive ? [go, cancel] : [cancel, go]),
     ]);
-    const overlay = h("div", { class: "qrscan-overlay" }, [dialog]);
-    // Escape cancels wherever the focus is, and Tab stays in the dialog.
-    function onKey(event) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        finish(false);
-      } else if (event.key === "Tab") {
-        event.preventDefault();
-        (document.activeElement === cancel ? go : cancel).focus();
-      }
-    }
-    document.addEventListener("keydown", onKey, true);
-    document.body.appendChild(overlay);
-    cancel.focus();
+    const close = openDialog(dialog, [cancel, go], () => finish(false));
   });
+}
+
+// Escape cancels wherever focus is. Tab stays in the dialog, including
+// when a fingerprint button appears or a password check disables Confirm.
+export function openDialog(dialog, controls, escape) {
+  const opener = document.activeElement;
+  const overlay = h("div", { class: "qrscan-overlay" }, [dialog]);
+  function onKey(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      escape();
+    } else if (event.key === "Tab") {
+      const stops = controls.filter((el) => !el.disabled && !el.hidden);
+      const at = stops.indexOf(document.activeElement);
+      // A confirmation always returns to Cancel if focus left the dialog.
+      const back = event.shiftKey && (at >= 0 || dialog.getAttribute("role") !== "alertdialog");
+      const next = back ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length;
+      event.preventDefault();
+      stops[next]?.focus();
+    }
+  }
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(overlay);
+  controls[0].focus();
+  return () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+    if (opener && !opener.disabled && opener.isConnected !== false) opener.focus?.();
+  };
 }

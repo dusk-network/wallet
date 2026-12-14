@@ -1,3 +1,4 @@
+import { connected, settle } from "../shared/fixtures/host.js";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 let permissions = {};
@@ -76,6 +77,13 @@ class FakePortWithoutSenderOrigin extends FakePort {
   }
 }
 
+async function openPort(ev, origin = "https://dapp.example", tabId = 1) {
+  const port = new FakePort(origin, tabId);
+  ev.registerDappPort(port);
+  await settle();
+  return port;
+}
+
 describe("dappEvents", () => {
   beforeEach(() => {
     permissions = {};
@@ -104,7 +112,7 @@ describe("dappEvents", () => {
     const ev = await import("./dappEvents.js");
     const ports = Object.fromEntries(["one", "both", "two", "none"].map((site, i) => [site, new FakePort(`https://${site}.example`, i + 1)]));
     for (const port of Object.values(ports)) ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     expect(ports.two.messages.find((m) => m.type === "DUSK_PROVIDER_STATE").state).toMatchObject({ isConnected: false, profiles: [] });
     for (const port of Object.values(ports)) port.messages.length = 0;
 
@@ -122,18 +130,18 @@ describe("dappEvents", () => {
 
   it("tells a site that never connected, or whose connection ended, nothing as the wallet switches network", async () => {
     // Marek's: two or three raw profilesChanged [] a round of Testnet > Mainnet > Testnet, to a site that never connected.
-    const connected = { profileId: "account:0:acct0", accountIndex: 0, grants: { publicAccount: true }, updatedAt: 1 };
-    permissions = { "https://one.example": connected, "https://left.example": connected };
+    const grant = { profileId: "account:0:acct0", accountIndex: 0, grants: { publicAccount: true }, updatedAt: 1 };
+    permissions = { "https://one.example": grant, "https://left.example": grant };
     const ev = await import("./dappEvents.js");
     const [one, left, never] = ["one", "left", "never"].map((site, i) => new FakePort(`https://${site}.example`, i + 1));
     for (const port of [one, left, never]) ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     for (const port of [one, left, never]) port.messages.length = 0;
     const events = (port) => port.messages.filter((m) => m.type === "DUSK_PROVIDER_EVENT").map((m) => [m.name, m.data]);
 
     // One disconnects: told so once, its profile gone.
     const before = permissions;
-    permissions = { "https://one.example": connected };
+    permissions = { "https://one.example": grant };
     await ev.handlePermissionsDiff(before, permissions);
     expect(events(left)).toEqual([["disconnect", { code: 4900, message: "Disconnected" }], ["profilesChanged", []]]);
     expect(events(never)).toEqual([]);
@@ -150,16 +158,14 @@ describe("dappEvents", () => {
     expect(events(one).filter(([name]) => name === "chainChanged").map(([, chain]) => chain)).toEqual(["dusk:1", "dusk:2", "dusk:1"]);
   });
 
-  // Marek's: connected to Profile 1, each switch to Profile 2 and back posted a profilesChanged with Profile 1 into
+  // Marek's: grant to Profile 1, each switch to Profile 2 and back posted a profilesChanged with Profile 1 into
   // the page, which told it when the wallet switched.
   it("tells a connected site nothing of a switch to another profile, nor of a name checked again and found the same", async () => {
     permissions = { "https://dapp.example": { profileId: "account:0:acct0", accountIndex: 0, grants: { publicAccount: true }, updatedAt: 1 } };
     const checked = (at) => ({ testnet: { acct0: { name: null, at }, acct1: { name: "bob.dusk", at } } });
     verifiedNames = checked(Date.now() - 2 * 60_000);
     const ev = await import("./dappEvents.js");
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
     port.messages = [];
 
     // The switch: Profile 2 picked, both profiles' names checked again as they show, found as before; and a
@@ -197,9 +203,7 @@ describe("dappEvents", () => {
 
     const ev = await import("./dappEvents.js");
 
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     // initPortForOrigin() posts DUSK_PROVIDER_STATE immediately.
     const stateMsg = port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE");
@@ -228,7 +232,7 @@ describe("dappEvents", () => {
     const [one, other] = ["one", "other"].map((site, i) => new FakePort(`https://${site}.example`, i + 1));
     ev.registerDappPort(one);
     ev.registerDappPort(other);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     expect(one.messages.find((m) => m.type === "DUSK_PROVIDER_STATE").state).toMatchObject({ chainId: "dusk:2", isConnected: true, networkName: "Testnet", nodeUrl: "https://testnet.nodes.dusk.network" });
 
     one.messages.length = 0;
@@ -260,9 +264,7 @@ describe("dappEvents", () => {
     };
 
     const ev = await import("./dappEvents.js");
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     const state = port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE")?.state;
     expect(state).toMatchObject({ isConnected: false, profiles: [] });
@@ -275,9 +277,7 @@ describe("dappEvents", () => {
   ])("disconnects a permission missing %s", async (_field, permission) => {
     permissions = { "https://dapp.example": permission };
     const ev = await import("./dappEvents.js");
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     expect(port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE")?.state).toMatchObject({
       isConnected: false,
@@ -301,9 +301,7 @@ describe("dappEvents", () => {
     };
 
     const ev = await import("./dappEvents.js");
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
     port.messages = [];
 
     await ev.handlePermissionsDiff(oldPermissions, permissions);
@@ -320,31 +318,17 @@ describe("dappEvents", () => {
   it("emits profilesChanged when an origin's selected profile changes", async () => {
     // Start connected to profile 0
     permissions = {
-      "https://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "https://dapp.example": connected(0),
     };
 
     const ev = await import("./dappEvents.js");
 
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     // Change permission selection to profile 1
     const oldP = { ...permissions };
     const newP = {
-      "https://dapp.example": {
-        profileId: "account:1:acct1",
-        accountIndex: 1,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 2,
-      },
+      "https://dapp.example": connected(1, false, 2),
     };
     permissions = newP;
 
@@ -358,30 +342,16 @@ describe("dappEvents", () => {
 
   it("emits profilesChanged when shielded grant changes on the same profile", async () => {
     permissions = {
-      "https://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "https://dapp.example": connected(0),
     };
 
     const ev = await import("./dappEvents.js");
 
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     const oldP = { ...permissions };
     const newP = {
-      "https://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: true },
-        connectedAt: 1,
-        updatedAt: 2,
-      },
+      "https://dapp.example": connected(0, true, 2),
     };
     permissions = newP;
 
@@ -397,20 +367,12 @@ describe("dappEvents", () => {
 
   it("broadcasts empty profiles when lock or auto-lock clears dApp-visible state", async () => {
     permissions = {
-      "https://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: true },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "https://dapp.example": connected(0, true),
     };
 
     const ev = await import("./dappEvents.js");
 
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     const stateMsg = port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE");
     expect(stateMsg?.state.profiles).toEqual([
@@ -432,7 +394,7 @@ describe("dappEvents", () => {
 
     const lockedPort = new FakePort("https://dapp.example", 2);
     ev.registerDappPort(lockedPort);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     const lockedStateMsg = lockedPort.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE");
     expect(lockedStateMsg?.state).toMatchObject({
       isConnected: true,
@@ -442,40 +404,28 @@ describe("dappEvents", () => {
 
   it("does not bind non-local HTTP sender origins even when permission exists", async () => {
     permissions = {
-      "http://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "http://dapp.example": connected(0),
     };
 
     const ev = await import("./dappEvents.js");
 
     const port = new FakePort("http://dapp.example");
     ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(port.messages).toEqual([]);
   });
 
   it("binds local HTTP sender origins for development", async () => {
     permissions = {
-      "http://localhost:5173": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "http://localhost:5173": connected(0),
     };
 
     const ev = await import("./dappEvents.js");
 
     const port = new FakePort("http://localhost:5173");
     ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     const stateMsg = port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE");
     expect(stateMsg?.state).toMatchObject({
@@ -486,30 +436,16 @@ describe("dappEvents", () => {
 
   it("does not let a HELLO message re-key a sender-derived origin", async () => {
     permissions = {
-      "https://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
-      "https://evil.example": {
-        profileId: "account:1:acct1",
-        accountIndex: 1,
-        grants: { publicAccount: true, shieldedReceiveAddress: true },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "https://dapp.example": connected(0),
+      "https://evil.example": connected(1, true),
     };
 
     const ev = await import("./dappEvents.js");
 
-    const port = new FakePort("https://dapp.example");
-    ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    const port = await openPort(ev);
 
     port.onMessage.emit({ type: "DUSK_DAPP_HELLO", origin: "https://evil.example" });
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     await ev.broadcastProfilesChangedAll();
 
@@ -520,24 +456,18 @@ describe("dappEvents", () => {
 
   it("uses HELLO only as a fallback when sender origin is unavailable", async () => {
     permissions = {
-      "https://dapp.example": {
-        profileId: "account:1:acct1",
-        accountIndex: 1,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "https://dapp.example": connected(1),
     };
 
     const ev = await import("./dappEvents.js");
 
     const port = new FakePortWithoutSenderOrigin();
     ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     expect(port.messages).toEqual([]);
 
     port.onMessage.emit({ type: "DUSK_DAPP_HELLO", origin: "https://dapp.example" });
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     const stateMsg = port.messages.find((m) => m?.type === "DUSK_PROVIDER_STATE");
     expect(stateMsg?.state.profiles).toEqual([{ profileId: "account:1:acct1", account: "acct1" }]);
@@ -545,35 +475,22 @@ describe("dappEvents", () => {
 
   it("ignores non-local HTTP HELLO fallback origins", async () => {
     permissions = {
-      "http://dapp.example": {
-        profileId: "account:0:acct0",
-        accountIndex: 0,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      },
+      "http://dapp.example": connected(0),
     };
 
     const ev = await import("./dappEvents.js");
 
     const port = new FakePortWithoutSenderOrigin();
     ev.registerDappPort(port);
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     port.onMessage.emit({ type: "DUSK_DAPP_HELLO", origin: "http://dapp.example" });
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(port.messages).toEqual([]);
   });
 
   describe("profile names", () => {
-    const connected = (accountIndex = 0) => ({
-      profileId: `account:${accountIndex}:acct${accountIndex}`,
-      accountIndex,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    });
     const check = (name, at = Date.now()) => ({ name, at });
     const profileEvents = (port) =>
       port.messages.filter((m) => m?.type === "DUSK_PROVIDER_EVENT" && m?.name === "profilesChanged");
@@ -586,15 +503,6 @@ describe("dappEvents", () => {
     const nameCameBack = (port) =>
       given(port).some((profiles, i, all) => profiles[0]?.name && all.slice(0, i).some((p) => !p[0]?.name));
     const plain = { profileId: "account:0:acct0", account: "acct0" };
-    const settle = () => new Promise((r) => setTimeout(r, 0));
-
-    async function openPort(ev, origin = "https://dapp.example", tabId = 1) {
-      const port = new FakePort(origin, tabId);
-      ev.registerDappPort(port);
-      await new Promise((r) => setTimeout(r, 0));
-      return port;
-    }
-
     it("gives a connected site's profile its .dusk name in its state and in profilesChanged", async () => {
       permissions = { "https://dapp.example": connected(0) };
       verifiedNames = { testnet: { acct0: check("alice.dusk"), acct1: check("bob.dusk") } };

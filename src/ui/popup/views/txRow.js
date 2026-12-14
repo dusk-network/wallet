@@ -23,7 +23,6 @@ import { copyButton as copyIconButton } from "../../components/CopyButton.js";
 import { HIDDEN_BALANCE, balance } from "../../components/Balance.js";
 import { ownProfileName } from "../../components/ProfileName.js";
 import { contactAlikeOf, contactNameText } from "../../lib/contactNames.js";
-import { MONTHS, clockText, dateText } from "../../lib/time.js";
 import { txStatusTone, txStatusWord } from "./txDisplay.js";
 import { sendersMemo } from "@dusk-network/app-core/activity";
 
@@ -38,78 +37,7 @@ export const ACTIVITY_FILTERS = Object.freeze([
   { id: "bridge", label: "Bridge" },
 ]);
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-// "14:32", and a transaction's Date row in full with its time zone, "Mon 26
-// Oct 2026, 14:32 CET".
-export { clockText, dateText };
-
-const startOfDay = (ms) => {
-  const d = new Date(ms);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-};
-
-/**
- * A day group's title: "Today", "Yesterday", "Fri 24 Oct", or with its year
- * when it isn't this one, in the words a full date has (dateText).
- */
-export function dayLabel(ms, now = Date.now()) {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY_MS);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  const d = new Date(ms);
-  const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;
-  return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
-}
-
-/** On which day and when, in a sentence, today's too: "on Mon 16 Nov at 14:32". */
-export function onDayAtText(ms, now = Date.now()) {
-  const d = new Date(ms);
-  const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;
-  return `on ${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}${year} at ${clockText(ms)}`;
-}
-
-/** When, in a sentence: "at 14:32", "yesterday at 14:32", "on Thu 5 Nov at 14:32". */
-export function whenAtText(ms, now = Date.now(), { seconds = false } = {}) {
-  const day = dayLabel(ms, now);
-  const at = `at ${clockText(ms, { seconds })}`;
-  return day === "Today" ? at : day === "Yesterday" ? `yesterday ${at}` : `on ${day} ${at}`;
-}
-
-/**
- * " Last read at 14:32.", for a note that figures may be out of date: when
- * they were read last, the oldest of them, where each one's is known; else "".
- * @param {...unknown} times - when each was read, in ms
- * @returns {string}
- */
-export function lastReadText(...times) {
-  const at = times.map(Number);
-  return at.length && at.every((t) => Number.isFinite(t) && t > 0) ? ` Last read ${whenAtText(Math.min(...at))}.` : "";
-}
-
-/** When, on Home's short list: "Just now", "5 min ago", "14:32", "Yesterday", "24 Oct". */
-export function recentText(ms, now = Date.now()) {
-  const ago = now - ms;
-  if (ago < 60_000) return "Just now";
-  if (ago < 60 * 60_000) return `${Math.floor(ago / 60_000)} min ago`;
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY_MS);
-  if (days <= 0) return clockText(ms);
-  if (days === 1) return "Yesterday";
-  const d = new Date(ms);
-  const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;
-  return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
-}
-
-/**
- * When, exactly and the same way on every row of a desktop page: "Today,
- * 14:32", "Yesterday, 09:05", "Fri 24 Oct, 14:32" (with its year when it
- * isn't this one); never "5 min ago".
- */
-export function stampText(ms, now = Date.now()) {
-  return `${dayLabel(ms, now)}, ${clockText(ms)}`;
-}
+export { clockText, dateText, dayLabel, lastReadText, onDayAtText, recentText, stampText, whenAtText } from "../../lib/time.js";
 
 /**
  * Who can see a row on chain, as a desktop page's column says it: "Public",
@@ -605,9 +533,9 @@ function pulseClass(state, hash) {
  *   details to show it from (`txDetailRow`), as Receive's requests hand theirs;
  *   `columns`: a desktop page's, who can see it on chain beside the amount
  *   ("rail"), or in a column of its own with the fee paid ("ledger")
+ * @param {object} [said] - the description already computed when filtering this row
  */
-export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns }) {
-  const said = describeTx(tx, { contactName, nodeUrl });
+export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns }, said = describeTx(tx, { contactName, nodeUrl })) {
   // Who can see it is said beside the amount ("Public", "Shielded"), or in a
   // ledger's column of its own, on every surface: not in the line under the name.
   const desc = { ...said, note: "" };
@@ -702,6 +630,24 @@ export function explorerTitle(url) {
     host = new URL(url).host;
   } catch {}
   return host ? `Open in external explorer (${host})` : "Open in external explorer";
+}
+
+export function explorerButton(url, actions, { text = "View in explorer", className = "btn-outline tx-explorer-btn", titled = true, hideIcon = true } = {}) {
+  if (!url) return null;
+  return h(
+    "button",
+    {
+      class: className,
+      type: "button",
+      // That it leaves the wallet, and for where, as a row's own link says.
+      title: titled ? explorerTitle(url) : undefined,
+      onclick: async () => {
+        const ok = await openUrl(url);
+        if (!ok) actions?.showToast?.("Couldn't open the explorer");
+      },
+    },
+    [h("span", { text }), h("span", { class: "btn-ico", "aria-hidden": hideIcon ? "true" : undefined, html: iconSvg("ext") })]
+  );
 }
 
 // A ledger row's own Copy transaction ID and Open in explorer, small, beside

@@ -18,7 +18,7 @@ const KEY = STORAGE_KEYS.KEPT_BALANCES;
 // write, never takes away what another wrote meanwhile (round 40's review:
 // the popup and the wallet each queued their own writes to the one object,
 // and the one written last dropped the other's figures).
-const KEY_OF = { balance: KEY, shieldedBalance: KEY, staked: KEY, staking: `${KEY}_staking`, sozu: `${KEY}_sozu` };
+const KEY_OF = { balance: KEY, shieldedBalance: KEY, staked: KEY, staking: STORAGE_KEYS.KEPT_STAKING, sozu: STORAGE_KEYS.KEPT_SOZU };
 const KEYS = [...new Set(Object.values(KEY_OF))];
 
 // Each key's map read, changed and written under its lock, which every page
@@ -118,16 +118,5 @@ export async function forgetKeptBalances(accounts) {
     return;
   }
   const gone = new Set(accounts.map(String));
-  for (const key of KEYS) {
-    await stores[key].edit(async (all, save) => {
-      let changed = false;
-      for (const at of Object.keys(all)) {
-        if (gone.has(at.split("\n")[1])) {
-          delete all[at];
-          changed = true;
-        }
-      }
-      if (changed) await save(all);
-    });
-  }
+  for (const key of KEYS) await stores[key].forgetWhere(place => gone.has(place.split("\n")[1]));
 }

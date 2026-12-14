@@ -1,16 +1,22 @@
+import { memoryStorage } from "./fixtures/memoryStorage.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getAccountNames, setAccountName, forgetAccountNames } from "./accountNames.js";
 import { getWatchedAssets, watchToken, watchNft, unwatchToken, unwatchNft } from "./assetsStore.js";
 
 beforeEach(() => {
-  const values = new Map();
-  vi.stubGlobal("localStorage", {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key),
-  });
+  vi.stubGlobal("localStorage", memoryStorage());
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ["profile name", (wallet, index) => setAccountName(wallet, index, "Main")],
+  ["asset", (wallet, index) => watchToken(wallet, "main", index, { contractId: "ab".repeat(32) })],
+])("rejects missing wallet and invalid profile before writing a %s", async (_kind, write) => {
+  await expect(write(null, 0)).rejects.toThrow("walletId is required");
+  await expect(write("  ", 0)).rejects.toThrow("walletId is required");
+  for (const index of [-1, NaN]) await expect(write("w", index)).rejects.toThrow("profileIndex must be a non-negative number");
+  expect(localStorage.length).toBe(0);
+});
 
 it("serializes profile edits and wallet removal under the same storage key", async () => {
   await setAccountName("old", 0, "Old");

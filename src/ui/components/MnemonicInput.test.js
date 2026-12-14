@@ -1,3 +1,4 @@
+import { FIREFOX_ANDROID, exactly, pageDepartures, restoreDom, visibility } from "../test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +21,7 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 function mount(opts = {}) {
   const onCheck = vi.fn();
@@ -50,9 +49,6 @@ const leave = (field, to = null) => field.dispatchEvent(fakeEvent("focusout", { 
 const showButton = (input) => input.el.querySelector(".srp-show");
 // The numbers a sentence names, in order: the words it means, or a count.
 const numbersIn = (text) => text.match(/\d+/g) ?? [];
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Says a phrase isn't valid, in its key words ("isn't a valid recovery phrase"), and never that it is one.
 const notValid = (text, name) => {
   expect(text, name).toMatch(/\b(?:isn['’]t|is not) a valid\b|\binvalid\b/i);
@@ -69,7 +65,7 @@ describe("on a phone", () => {
   // Marek's: Firefox for Android told the keyboard nothing of "don't learn" for these boxes;
   // then, typed in password boxes, Firefox offered to keep a word as a password.
   it("types each word unseen in a box that's no password box, a password's to the keyboard, shown read-only on asking", async () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box, words } = mount();
     const grid = input.el.querySelector(".srp-grid");
     const boxes = () => input.el.querySelectorAll("input").map((i) => [i.getAttribute("type"), Boolean(i.readOnly)]);
@@ -97,7 +93,7 @@ describe("on a phone", () => {
   });
 
   it("shows the words in Firefox for Android only while Hold to show words is held, by a finger or a key", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box } = mount();
     paste(box(1), TWELVE);
     const grid = input.el.querySelector(".srp-grid");
@@ -111,8 +107,7 @@ describe("on a phone", () => {
       [{ type: "keydown", key: "Enter" }, { type: "blur" }],
       [{ type: "pointerdown", button: 0, pointerId: 3 }, { page: () => dom.window.dispatchEvent(fakeEvent("blur")) }],
       [{ type: "pointerdown", button: 0, pointerId: 4 }, { page: () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       } }],
       [{ type: "pointerdown", button: 0, pointerId: 5 }, { page: () => dom.window.dispatchEvent(fakeEvent("pagehide")) }],
       // Marek's: a second touch while it's held, anywhere on the page.
@@ -150,7 +145,7 @@ describe("on a phone", () => {
   it("keeps the words for a still hold, hides them a minute into one hold, and a press after a hold whose end it never heard shows nothing", () => {
     vi.useFakeTimers();
     try {
-      vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+      vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
       const { input, box } = mount();
       paste(box(1), TWELVE);
       const grid = input.el.querySelector(".srp-grid");
@@ -212,22 +207,14 @@ describe("on a phone", () => {
     const show = showButton(input);
     const seen = () => [!grid.classList.contains("is-hidden"), show.getAttribute("aria-pressed")];
     paste(box(1), TWELVE);
-    for (const away of [
-      () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       show.click();
       expect(seen()).toEqual([true, "true"]);
       away();
       expect(seen()).toEqual([false, "false"]);
       // Back in sight: still hidden, till Show words.
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       dom.window.dispatchEvent(fakeEvent("focus"));
       expect(seen()).toEqual([false, "false"]);
     }
@@ -478,14 +465,7 @@ describe("words suggested as a box is typed in", () => {
   // Firefox's app switcher kept a card of them.
   it("puts the chips away the moment the page is hidden or loses the focus, back only as the box is typed in again", () => {
     const { input, box } = mount();
-    for (const away of [
-      () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       box(4).focus();
       typeInto(box(4), "ca");
@@ -493,8 +473,7 @@ describe("words suggested as a box is typed in", () => {
       away();
       expect([chips(input), listOf(input).hidden]).toEqual([[], true]);
       // Back, the box still focused: nothing till a key.
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       box(4).dispatchEvent(fakeEvent("focus"));
       expect(chips(input)).toEqual([]);
       typeInto(box(4), "cab");
@@ -529,7 +508,7 @@ describe("words suggested as a box is typed in", () => {
   // Marek's: Firefox for Android's app switcher took its card of the page before the page heard it was leaving,
   // chips and all, the word being typed in clear beside its masked box.
   it("shows none in Firefox for Android, and still says when letters start no word", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box, words } = mount();
     box(1).focus();
     typeKeys("ca", { as: "text" });

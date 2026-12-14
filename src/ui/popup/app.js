@@ -189,7 +189,7 @@ function applyLockedOverviewPatch({ reason = "", fromOtherTab = false, pageHide 
       if (pageHide) state.addressBook = emptyAddressBook();
       // Wipe secret fields, kept forms, and unlocked/onboarding DOM immediately before async refresh runs.
       try {
-        for (const field of app?.querySelectorAll?.(SECRET_FIELDS) ?? []) field.value = "";
+        wipeSecrets(app);
         if (keptForm) {
           wipeForm(keptForm);
           keptForm = null;
@@ -402,7 +402,12 @@ let mounted = null;
 let keptForm = null;
 
 // The fields that hold a secret: a recovery phrase's words, and passwords.
-const SECRET_FIELDS = '.mnemonic-input input, input[type="password"]';
+// This must run synchronously, before a web pagehide can snapshot the DOM.
+function wipeSecrets(root, kept = []) {
+  for (const field of root?.querySelectorAll?.('.mnemonic-input input, input[type="password"]') ?? []) {
+    if (!kept.some((child) => child?.contains?.(field))) field.value = "";
+  }
+}
 
 // The context the screen shown was drawn in (context.js).
 let mountedContext;
@@ -553,9 +558,7 @@ function setApp(children) {
     // A recovery word or a password typed on the screen going goes first,
     // before the screen does: nothing of it stays in the page. One the new
     // screen keeps (a kept form) stays as it is.
-    for (const field of app.querySelectorAll(SECRET_FIELDS)) {
-      if (!children.some((child) => child?.contains?.(field))) field.value = "";
-    }
+    wipeSecrets(app, children);
     activeLockedView = null;
     if (keptForm && keptForm.children !== children) {
       wipeForm(keptForm);
@@ -1037,7 +1040,19 @@ function installTxStatusListener() {
   txStatusListenerInstalled = true;
 
   try {
-    const onWalletMessage = (msg, _sender, sendResponse) => {
+    const fromWebPage = (sender) => {
+      if (!sender) return false;
+      const runtimeId = getExtensionApi()?.runtime?.id;
+      if (runtimeId && sender.id != null && sender.id !== runtimeId) return true;
+      const url = String(sender.url ?? "");
+      if (!sender.tab && !url) return false;
+      const raw = runtimeGetURL("");
+      if (!raw) return true;
+      const base = raw.endsWith("/") ? raw : `${raw}/`;
+      return !url.startsWith(base);
+    };
+    const onWalletMessage = (msg, sender, sendResponse) => {
+      if (fromWebPage(sender)) return;
       try {
         if (msg?.type === "DUSK_UI_OPEN_LINK") {
           const mine = thisTab !== null && msg.tabId === thisTab;

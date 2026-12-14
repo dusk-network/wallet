@@ -12,7 +12,7 @@
 
 import { networkForNode } from "./nodeNetwork.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { keyedStore } from "./keyedStore.js";
+import { isObject, keyedStore } from "./keyedStore.js";
 import { getTxEpoch } from "./txStore.js";
 
 /** How long after it went through a deposit is looked for on DuskEVM. */
@@ -37,7 +37,6 @@ let loadingFor = "";
 let version = 0;
 
 const validArrival = (a) => EVM_TX.test(String(a?.hash ?? "")) && Number.isFinite(a?.at);
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 const { read: readStored, locked } = keyedStore(V2);
 

@@ -8,7 +8,7 @@ import { h } from "../../lib/dom.js";
 import { HOLD_TO_SHOW_TEXT, holdToShow, onPageAway } from "../../lib/pageAway.js";
 import { isFirefoxAndroid } from "../../lib/device.js";
 import { shortAddress } from "../../lib/strings.js";
-import { decimalInput, fieldError, fieldLabel, formError, newPasswordField, passwordForm, passwordInput, unlockPasswordField } from "../../components/FormControls.js";
+import { decimalInput, fieldError, fieldLabel, formError, newPasswordField, passwordForm, currentPassword, unlockPasswordField } from "../../components/FormControls.js";
 import { passwordAction, passwordTyped } from "../../components/PasswordAction.js";
 import { PHRASE_WARNING, srpGridEl } from "./onboarding.js";
 import { PHRASE_MATCHES_TEXT, createWordCheck, wordsMismatch } from "../../components/WordCheck.js";
@@ -21,13 +21,6 @@ import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../
 import { focusOnOpen } from "../../lib/focusOnOpen.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
-
-function passwordField({ label, onEnter }) {
-  const input = passwordInput({ autocomplete: "current-password", onEnter });
-  const error = fieldError(input);
-  input.addEventListener("input", () => error.show(""));
-  return { input, error, els: [fieldLabel(input, label), input, error.el] };
-}
 
 const backToSettings = (state, actions) => {
   state.route = "options";
@@ -315,7 +308,7 @@ export function checkWordsView(ov, { state, actions } = {}) {
  * twice. With more than one wallet here, it says it's for all of them.
  */
 export function changePasswordView(ov, { state, actions } = {}) {
-  const current = passwordField({ label: "Current password", onEnter: () => next.input.focus() });
+  const current = currentPassword({ onEnter: () => next.input.focus() });
   // The new one, twice, apart from the current one (FormControls.js).
   const next = newPasswordField({ caption: "New password", placeholder: "At least 8 characters", onEnter: () => again.input.focus() });
   const again = newPasswordField({ caption: "Confirm password", placeholder: "Same password again", onEnter: () => btn.click() });
@@ -362,7 +355,7 @@ export function changePasswordView(ov, { state, actions } = {}) {
     subnav({ title: "Change password", onBack: () => backToSettings(state, actions) }),
     h("div", { class: "row onboard-form" }, [
       several ? h("p", { class: "auth-lead", text: "For every wallet here." }) : null,
-      passwordForm(current.els),
+      passwordForm([fieldLabel(current.input, "Current password"), current.input, current.error.el]),
       passwordForm([...next.els, ...again.els]),
       err.el,
       btn,

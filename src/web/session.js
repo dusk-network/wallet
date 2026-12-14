@@ -73,37 +73,34 @@ function lsGet(key) {
 }
 
 export function computeVaultSignature() {
-  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
-  const v1 = lsGet(STORAGE_KEYS.VAULT);
-  const rp = lsGet(STORAGE_KEYS.RESET_PENDING);
-  if (v2 === undefined || v1 === undefined || rp === undefined) return "unavailable";
-  return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})|rp(${hashString(rp ?? "")})`;
+  return snapshotVaultState().sig;
 }
 
-export function computeVaultKeysSignature() {
-  const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
-  const v1 = lsGet(STORAGE_KEYS.VAULT);
+function keysSignature(v2, v1) {
   if (v2 === undefined || v1 === undefined) return "unavailable";
   return `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})`;
 }
 
+export function computeVaultKeysSignature() {
+  return keysSignature(lsGet(STORAGE_KEYS.VAULT_V2), lsGet(STORAGE_KEYS.VAULT));
+}
+
 export function vaultSignatureForV2(record, resetPending = "") {
   if (!record || typeof record !== "object") return "unavailable";
-  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})|rp(${hashString(resetPending ?? "")})`;
+  return `${vaultKeysSignatureForV2(record)}|rp(${hashString(resetPending ?? "")})`;
 }
 
 export function vaultKeysSignatureForV2(record) {
-  if (record === null) return `v2(${hashString("")})|v1(${hashString("")})`;
-  if (!record || typeof record !== "object") return "unavailable";
-  return `v2(${hashString(JSON.stringify(record))})|v1(${hashString("")})`;
+  if (typeof record !== "object") return "unavailable";
+  return keysSignature(record === null ? null : JSON.stringify(record), null);
 }
 
 function snapshotVaultState() {
   const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
   const v1 = lsGet(STORAGE_KEYS.VAULT);
   const rp = lsGet(STORAGE_KEYS.RESET_PENDING);
-  const unavailable = v2 === undefined || v1 === undefined || rp === undefined;
-  const keysSig = v2 === undefined || v1 === undefined ? "unavailable" : `v2(${hashString(v2 ?? "")})|v1(${hashString(v1 ?? "")})`;
+  const keysSig = keysSignature(v2, v1);
+  const unavailable = keysSig === "unavailable" || rp === undefined;
   return {
     sig: unavailable ? "unavailable" : `${keysSig}|rp(${hashString(rp ?? "")})`,
     keysSig,

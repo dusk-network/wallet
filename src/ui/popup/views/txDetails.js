@@ -23,7 +23,7 @@ import { copyButton as copyWordsButton } from "../../components/CopyButton.js";
 import { profileNameEl } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
 import { stDuskLines, txErrorText, txRecoveryReasonLabel, txStatusWord } from "./txDisplay.js";
-import { AFTER_ALL_TEXT, afterAllUnseen, amountEl, contactNames, copyButton, dateText, describeTx, explorerTitle, nameParts, theirMemo, txIconSvg, whenAtText } from "./txRow.js";
+import { AFTER_ALL_TEXT, afterAllUnseen, amountEl, contactNames, copyButton, dateText, describeTx, explorerButton, nameParts, theirMemo, txIconSvg, whenAtText } from "./txRow.js";
 import { NOT_SENT_FOLLOWED_TEXT, reasonText } from "./sent.js";
 import { activityKey, activityRows, loadActivityDetail, lookForKeptRow, sozuFactOf } from "../activity.js";
 import { migrationFactOf } from "../migrationFacts.js";
@@ -184,24 +184,6 @@ function technicalRows(tx, ov, nodeUrl, showToast, hidden) {
 function contractValue(raw, nodeUrl, showToast) {
   const id = contractIdText(raw);
   return contractValueEl(contractLabel(raw, nodeUrl), mono(id, contractIdText(raw, { short: true })), copyContractButton(id, showToast));
-}
-
-function explorerButton(url, actions, text = "View in explorer") {
-  if (!url) return null;
-  return h(
-    "button",
-    {
-      class: "btn-outline tx-explorer-btn",
-      type: "button",
-      // That it leaves the wallet, and for where, as a row's own link says.
-      title: explorerTitle(url),
-      onclick: async () => {
-        const ok = await openUrl(url);
-        if (!ok) actions?.showToast?.("Couldn't open the explorer");
-      },
-    },
-    [h("span", { text }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("ext") })]
-  );
 }
 
 // A bridge transfer's own amounts, exact and the same in every Dusk app
@@ -534,7 +516,7 @@ export function txDetailsView(ov, { state, actions } = {}) {
       rows,
       tech,
       explorerButton(explorerUrl, actions),
-      explorerButton(arrivalLink, actions, `View in ${arrivalChain} explorer`),
+      explorerButton(arrivalLink, actions, { text: `View in ${arrivalChain} explorer` }),
     ].filter(Boolean)),
   ];
 }

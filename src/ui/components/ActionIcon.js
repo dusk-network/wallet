@@ -1,21 +1,24 @@
 import { h } from "../lib/dom.js";
 
+const RECEIVE = [
+  '<path d="M4 13v4.5A2.5 2.5 0 0 0 6.5 20h11A2.5 2.5 0 0 0 20 17.5V13"/>',
+  '<path d="M12 4v10"/>',
+  '<path d="m7.5 9.5 4.5 4.5 4.5-4.5"/>',
+];
+
 const ICON_PATHS = {
+  // A globe for the site asking for approval.
+  globe: [
+    '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/>',
+    '<path d="M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5Z"/>',
+  ],
   create: [
     '<circle cx="12" cy="12" r="7.5"/>',
     '<path d="M12 8.5v7"/>',
     '<path d="M8.5 12h7"/>',
   ],
-  import: [
-    '<path d="M4 13v4.5A2.5 2.5 0 0 0 6.5 20h11A2.5 2.5 0 0 0 20 17.5V13"/>',
-    '<path d="M12 4v10"/>',
-    '<path d="m7.5 9.5 4.5 4.5 4.5-4.5"/>',
-  ],
-  receive: [
-    '<path d="M4 13v4.5A2.5 2.5 0 0 0 6.5 20h11A2.5 2.5 0 0 0 20 17.5V13"/>',
-    '<path d="M12 4v10"/>',
-    '<path d="m7.5 9.5 4.5 4.5 4.5-4.5"/>',
-  ],
+  import: RECEIVE,
+  receive: RECEIVE,
   send: [
     '<path d="m5 12 14-7-5 14-2.8-5.2Z"/>',
     '<path d="m11.2 13.8 3.2 5.2"/>',

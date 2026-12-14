@@ -1,10 +1,9 @@
 // Background service worker entry.
 
 import { version as WORKER_VERSION } from "../../package.json";
-import { checkResetPassword, clearVault, loadVault, unlockVault } from "../shared/vault.js";
+import { clearVault, loadVault } from "../shared/vault.js";
 import {
   approveOrigin,
-  clearAllPermissions,
   revokeOrigin,
   getPermissionForOrigin,
   endConnections,
@@ -15,13 +14,12 @@ import { noteSiteUse } from "../shared/siteRecords.js";
 import { storage, STORAGE_KEYS } from "../shared/storage.js";
 import { keepLastSend, lastSendOf, noteLastSendState } from "../shared/lastSends.js";
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
-import { networkNameFromNodeUrl } from "../shared/network.js";
-import { askNodeChainId, chainRefusal } from "../shared/nodeNetwork.js";
+import { approvalRecord } from "../wallet/approvals.js";
 import { isAllowedDappOrigin } from "../shared/securityPolicy.js";
 import { recordTxEvent, recheckTx, reconcileTxPresence } from "../shared/txReconcile.js";
 import { SITE_COMMANDS, handleSiteCommand } from "../wallet/siteCommands.js";
-import { walletOverview } from "../wallet/overview.js";
-import { handleSendCommand, recoveredPayment, waitingEngine } from "../wallet/sendCommands.js";
+import { handleHostCommand, lifecycleLock } from "../wallet/hostKernel.js";
+import { handleSendCommand, waitingEngine } from "../wallet/sendCommands.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 
 import {
@@ -34,7 +32,6 @@ import {
   onEngineClosed,
 } from "./engineHost.js";
 import { handleRpc } from "./rpc.js";
-import { sendPasswordTerms } from "../shared/sendPassword.js";
 import { offersRequestLink, openRequestLink } from "./requestLinks.js";
 import { approvalShown, askKeptAgain, bindPendingWallet, cancelPendingApprovals, checkResume, closeSaidApproval, decideKept, getPending, keptApproval, requestKey, resolvePendingDecision } from "./pending.js";
 import { approvalRecipientName, keepEngineNameCheck, siteNames } from "./siteNames.js";
@@ -57,20 +54,16 @@ import {
 } from "./txNotify.js";
 import { noticesState, saidNoticesOff } from "../shared/phoneNotices.js";
 import { getAccountNames } from "../shared/accountNames.js";
-import { contactsStore, moveLegacyContacts } from "../shared/contactsStore.js";
+import { contactsStore } from "../shared/contactsStore.js";
 import {
   getTxEpoch,
-  putTxMeta,
   listTxs,
 } from "../shared/txStore.js";
-import { beginReset, finishReset } from "../shared/walletReset.js";
 import { followHandedOver, noteHandingOver, stopWaitingSends, waitingSendsOf } from "../shared/waitingSends.js";
-import { SEND_PASSWORD_COMMANDS, assertScreenWallet, engineContactsVault, handleUiCommand, networkChoice, saveNetwork } from "../wallet/uiCommands.js";
-import { handleWalletCommand, installWallet, keepWalletShown, openWalletName } from "../wallet/walletCommands.js";
-import { getWalletDirectory } from "../shared/wallets.js";
+import { assertScreenWallet, engineContactsVault, handleUiCommand } from "../wallet/uiCommands.js";
+import { openWalletName } from "../wallet/walletCommands.js";
 import {
   checkAllEndpoints,
-  chainIdForChoice,
 } from "../shared/networkStatus.js";
 import {
   alarmsClear,
@@ -208,14 +201,7 @@ async function lastSend() {
 // to call one off or forget one that never went, the pages told whether one
 // waits (waitingSends.js).
 const waitingHost = {
-  ...waitingEngine(engineCall),
-  follow: async ({ record, hash, unclear = false, txEpoch }) => {
-    const epoch = txEpoch ?? await getTxEpoch();
-    const persisted = await putTxMeta(hash, recoveredPayment(record, unclear), { epoch });
-    if (!persisted) return false;
-    if (!unclear) lookUpFound(hash);
-    return true;
-  },
+  ...waitingEngine(engineCall, { found: lookUpFound }),
   tell: (message) => {
     runtimeSendMessage(message).catch(() => {});
   },
@@ -240,10 +226,25 @@ onEngineClosed(() => {
   stopWaitingSends("closed", waitingHost, { engineGone: true }).catch(() => {});
 });
 
+const isOwnExtensionSender = (sender) => {
+  const runtimeId = ext?.runtime?.id;
+  return !runtimeId || sender?.id == null || sender.id === runtimeId;
+};
+
 // Whether a message comes from the page the engine runs in (offscreen.html in Chrome, engine.html in Firefox).
 const fromEnginePage = (sender) => {
+  if (!isOwnExtensionSender(sender)) return false;
   const from = String(sender?.url ?? "").split(/[?#]/)[0];
   return Boolean(from) && ["offscreen.html", "engine.html"].some((page) => runtimeGetURL(page) === from);
+};
+
+// Whether a message comes from one of this extension's own pages (popup, notification, options, engine).
+const fromWalletPage = (sender) => {
+  if (!isOwnExtensionSender(sender)) return false;
+  const raw = runtimeGetURL("");
+  if (!raw) return false;
+  const base = raw.endsWith("/") ? raw : `${raw}/`;
+  return String(sender?.url ?? "").startsWith(base);
 };
 
 async function lockWallet(reason) {
@@ -486,25 +487,13 @@ ext?.runtime?.onConnect?.addListener((port) => {
 // Keep provider state in sync even if storage is mutated from extension pages.
 registerStorageChangeForwarder();
 
-// The requests that end in a signature.
-const SIGNING_REQUESTS = new Set(["send_tx", "sign_message", "sign_auth", "sign_typed_data"]);
-
-// The balance a site's request to send pays from, in Lux, or null: not read in
-// time, or the shielded balance of a profile that isn't the one selected, which
-// the engine only keeps for the one selected.
-async function paysFor(params, accountIndex, status) {
-  const shielded = String(params?.privacy ?? "").toLowerCase() === "shielded";
-  if (shielded && accountIndex !== Number(status.selectedAccountIndex ?? 0)) return null;
-  const read = shielded
-    ? engineCall("dusk_getShieldedBalance").then((b) => b?.spendable ?? b?.value)
-    : engineCall("dusk_getPublicBalance", { profileIndex: accountIndex }).then((b) => b?.value);
-  const late = new Promise((resolve) => setTimeout(resolve, 2_000, null));
-  const lux = await Promise.race([read.catch(() => null), late]);
-  return /^\d+$/.test(String(lux ?? "")) ? String(lux) : null;
-}
-
-// Only the wallet's own pages' to send, whatever a content script is made to.
-const WALLET_PAGE_COMMANDS = new Set([...SEND_PASSWORD_COMMANDS, "DUSK_UI_RECOVERY_PHRASE", "DUSK_UI_CHECK_RECOVERY_WORDS", "DUSK_UI_FORGET_SITE_RECORD", "DUSK_UI_SET_SITE_LASTS", "DUSK_UI_SET_NEW_SITE_LASTS", "DUSK_APPROVAL_SHOWN", "DUSK_APPROVAL_CLOSE", "DUSK_UI_CANCEL_SEND", "DUSK_UI_DROP_UNSENT", "DUSK_UI_RESEND_TX", "DUSK_UI_DROP_TX", "DUSK_UI_LAST_SEND", "DUSK_UI_SET_THEME"]);
+// Content scripts may only send dApp RPC and payment-link offers; every other
+// runtime message is fail-closed to this extension's own pages.
+const CONTENT_SCRIPT_MESSAGES = new Set([
+  "DUSK_RPC_REQUEST",
+  "DUSK_REQUEST_LINK_OFFER",
+  "DUSK_REQUEST_LINK_OPEN",
+]);
 
 // For when a site last used its connection: anything but what any page can ask.
 const OPEN_TO_ALL = new Set(["dusk_getCapabilities", "dusk_chainId", "dusk_openPaymentLink"]);
@@ -547,6 +536,91 @@ function getOriginFromSender(sender) {
   return "";
 }
 
+async function resetNetwork() {
+  invalidateEngineConfig();
+  await ensureEngineConfigured().catch(() => {});
+}
+
+const extensionHost = {
+  directory: {
+    lifecycle: lifecycleLock,
+    engineCall,
+    ensureEngineConfigured,
+    getEngineStatus: getEngineStatusStrict,
+    lock: (reason = "remove") => lockWallet(reason),
+    beforeSwitch: () => {
+      cancelPendingApprovals(null, "Wallet changed");
+      stopWaitingSends("switched", waitingHost).catch(() => {});
+    },
+    afterSwitch: async ({ oldPerms, oldStatus }) => {
+      await updateActivity();
+      broadcastWalletChanged(oldPerms, oldStatus).catch(() => {});
+      emitUiWalletChanged().catch(() => {});
+    },
+    walletsChanged: emitUiWalletsChanged,
+  },
+  lifecycle: {
+    lifecycle: lifecycleLock, engineCall, ensureEngineConfigured, getEngineStatusStrict,
+    unlockEngine, lockWallet, clearVault, resetNetwork,
+    async alreadyOpen(current) {
+      await refreshActivity();
+      return current.accounts ?? [];
+    },
+    async opened(result, reason) {
+      await refreshActivity();
+      broadcastProfilesChangedAll().catch(() => {});
+      emitUiLockState(true, reason).catch(() => {});
+      return unlockedAccounts(result);
+    },
+    install: () => ({
+      engineCall, ensureEngineConfigured, getEngineStatusStrict, invalidateEngineConfig,
+      lockWallet, clearVault,
+      walletIdOf: async mnemonic => {
+        await ensureEngineConfigured();
+        return engineCall("engine_walletId", { mnemonic }, { timeoutMs: 120_000 });
+      },
+      unlock: (wallets, wallet) => unlockEngine(wallets, wallet.id),
+    }),
+  },
+  network: {
+    ownerWrite: () => commit => lifecycleLock(() => {
+      cancelPendingApprovals(null, "Network changed");
+      return commit();
+    }),
+    async changed(next) {
+      await resetNetwork();
+      broadcastChainChangedAll().catch(() => {});
+      checkAllEndpoints(next.endpoints).catch(() => {});
+    },
+  },
+  read: {
+    settings: getSettings,
+    publish: event => emitUiTxStatus(event).catch(() => {}),
+    async overview(message) {
+      const status = await getEngineStatus();
+      const walletId = await siteWalletId(status);
+      const activeOrigin = typeof message.origin === "string" && message.origin.length ? message.origin : null;
+      const activeConnected = activeOrigin ? Boolean(await getPermissionForOrigin(activeOrigin, walletId)) : null;
+      return {
+        status, extra: () => ({ activeOrigin, activeConnected }),
+        options: {
+          engineCall, waitingHost, configure: ensureEngineConfigured,
+          notify: runtimeSendMessage, recheck: recheckUnwatchedSends,
+          siteWalletId: () => walletId, showLockedWallets: true,
+          fallbackSync: { state: "idle", progress: 0, notes: 0, cursorBookmark: "0", cursorBlock: "0", lastError: "", updatedAt: 0 },
+          sync: async info => {
+            const state = info?.state;
+            if (state === "idle" || state === "error" || (state === "done" && Date.now() - Number(info.updatedAt || 0) > 30_000)) {
+              await ensureEngineConfigured();
+              engineCall("dusk_syncShielded", { force: false }).catch(() => {});
+            }
+          },
+        },
+      };
+    },
+  },
+};
+
 // ------------------------------
 // Message bus
 // ------------------------------
@@ -557,6 +631,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "DUSK_ENGINE_READY") {
+    if (!fromEnginePage(sender)) return false;
     handleEngineReady?.(message);
     sendResponse({ ok: true });
     return false;
@@ -568,15 +643,19 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   // The pages ask, to catch a worker of the version before after an update.
   if (message?.type === "DUSK_UI_WORKER_VERSION") {
+    if (!fromWalletPage(sender)) {
+      sendResponse({ error: { code: ERROR_CODES.UNAUTHORIZED, message: "Only the wallet can do that" } });
+      return false;
+    }
     sendResponse({ ok: true, version: WORKER_VERSION });
     return false;
   }
 
   (async () => {
     try {
-      // The password on big sends, and how long a site stays connected, are the
-      // wallet's own pages' to ask and change.
-      if (WALLET_PAGE_COMMANDS.has(message?.type) && !String(sender?.url ?? "").startsWith(runtimeGetURL(""))) {
+      // Fail-closed: everything except explicit content-script messages must
+      // come from one of this extension's own pages.
+      if (!CONTENT_SCRIPT_MESSAGES.has(message?.type) && !fromWalletPage(sender)) {
         throw rpcError(ERROR_CODES.UNAUTHORIZED, "Only the wallet can do that");
       }
       const common = await handleUiCommand(message, {
@@ -589,25 +668,9 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // Switch, add, remove and rename wallets, and change the password.
-      const walletAnswer = await handleWalletCommand(message, {
-        engineCall,
-        ensureEngineConfigured,
-        getEngineStatus: getEngineStatusStrict,
-        lock: (reason = "remove") => lockWallet(reason),
-        beforeSwitch: () => {
-          cancelPendingApprovals(null, "Wallet changed");
-          stopWaitingSends("switched", waitingHost).catch(() => {});
-        },
-        afterSwitch: async ({ oldPerms, oldStatus }) => {
-          await updateActivity();
-          broadcastWalletChanged(oldPerms, oldStatus).catch(() => {});
-          emitUiWalletChanged().catch(() => {});
-        },
-        walletsChanged: emitUiWalletsChanged,
-      });
-      if (walletAnswer) {
-        sendResponse(walletAnswer);
+      const answer = await handleHostCommand(message, extensionHost);
+      if (answer) {
+        sendResponse(answer);
         return;
       }
 
@@ -683,6 +746,9 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
       // Offscreen notifies us when a tx lifecycle event is observed (best-effort).
       if (["DUSK_TX_EXECUTED", "DUSK_TX_REMOVED", "DUSK_TX_UNKNOWN"].includes(message?.type)) {
+        if (!fromEnginePage(sender)) {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Only the wallet can do that");
+        }
         const executed = message.type === "DUSK_TX_EXECUTED";
         const epoch = eventEpoch(message);
         if (executed) sendResponse({ ok: true });
@@ -693,18 +759,6 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         }
         emitUiTxStatus(event).catch(() => {});
         if (!executed) sendResponse({ ok: true });
-        return;
-      }
-
-      if (message?.type === "DUSK_UI_RECHECK_TX") {
-        const hash = String(message.hash ?? "").trim();
-        if (!hash) {
-          throw rpcError(ERROR_CODES.INVALID_PARAMS, "hash is required");
-        }
-
-        const { reconciled, event } = await recheckTx(hash);
-        emitUiTxStatus(event).catch(() => {});
-        sendResponse({ ok: true, result: reconciled });
         return;
       }
 
@@ -756,49 +810,16 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
           }
         }
 
-        // What's asked to be signed, on a node that contradicts the chain it's
-        // fixed to: why not, at once. The engine refuses it again as it signs.
-        const signs = SIGNING_REQUESTS.has(entry.kind);
-        const refusal =
-          signs && status.isUnlocked
-            ? chainRefusal(settings.nodeUrl, settings.chainId, await askNodeChainId(settings.nodeUrl, { timeoutMs: 2_000 }), { required: entry.kind === "send_tx", ahead: true })
-            : "";
-
-        // What pays for a request to send, as the window checks it can: a
-        // read that's slow or fails checks nothing, and the window doesn't wait for it.
-        const accountIndex = perm?.accountIndex ?? status.selectedAccountIndex ?? 0;
-        const payBalance = entry.kind === "send_tx" && status.isUnlocked ? await paysFor(entry.params, Number(accountIndex) || 0, status) : null;
-
+        const record = await approvalRecord(entry, settings, status, perm, {
+          readBalance: (shielded, profileIndex) => shielded
+            ? engineCall("dusk_getShieldedBalance")
+            : engineCall("dusk_getPublicBalance", { profileIndex }),
+        });
         sendResponse({
-          rid: message.rid,
-          kind: entry.kind,
-          origin: entry.origin,
-          params: entry.params,
-          payBalance,
-          // The wallet's network for the approval's header, by its node's
-          // address, the chain ID that node signs for, and whose prover and
-          // archiver it uses.
-          nodeUrl: String(settings?.nodeUrl ?? ""),
-          proverUrl: String(settings?.proverUrl ?? ""),
-          archiverUrl: String(settings?.archiverUrl ?? ""),
-          chainId: settings?.chainId ?? null,
-          chainRefusal: refusal,
-          networkName: networkNameFromNodeUrl(String(settings?.nodeUrl ?? "")),
-          // Above the amount chosen in Settings, its window asks for the password.
-          sendPassword: entry.kind === "send_tx" ? await sendPasswordTerms(entry.params, String(entry.params?.nodeUrl ?? settings?.nodeUrl ?? "")) : null,
-          hasVault: Boolean(vault),
-          isUnlocked: status.isUnlocked,
-          accounts: status.accounts,
-          addresses: status.addresses,
-          accountCount: settings?.accountCount ?? 1,
-          selectedAccountIndex: status.selectedAccountIndex ?? settings?.selectedAccountIndex ?? 0,
+          ...record, rid: message.rid, hasVault: Boolean(vault),
           accountNames,
           duskNames: Object.fromEntries(accounts.filter((a) => names.has(a)).map((a) => [a, names.get(a)])),
           contacts,
-          permissionAccountIndex:
-            perm && perm.accountIndex !== undefined && perm.accountIndex !== null
-              ? Number(perm.accountIndex) || 0
-              : null,
           // With more than one wallet, the name of the one the request is
           // bound to (bindPendingWallet, above), shown beside its profiles.
           walletName: await openWalletName(status),
@@ -813,66 +834,8 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      // UI wants to unlock
-      if (message?.type === "DUSK_UI_UNLOCK") {
-        const password = message.password;
-        const accounts = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const current = await getEngineStatusStrict();
-          if (current?.isUnlocked) {
-            await refreshActivity();
-            return current.accounts ?? [];
-          }
-
-          // Every wallet the password opens (v1's vault moved over first),
-          // the one unlocked last unlocked again.
-          const { wallets } = await unlockVault(password);
-          await ensureEngineConfigured();
-          const result = await unlockEngine(wallets, (await getWalletDirectory().catch(() => ({}))).active);
-          await keepWalletShown(result);
-          // Contacts kept in plain text before they were encrypted move into
-          // this wallet's record now. Unlocking doesn't wait on a failure:
-          // the next read of the contacts moves them.
-          await moveLegacyContacts(engineContactsVault(engineCall)).catch(() => {});
-          await refreshActivity();
-          broadcastProfilesChangedAll().catch(() => {});
-          emitUiLockState(true, "unlock").catch(() => {});
-          return unlockedAccounts(result);
-        });
-
-        sendResponse({ ok: true, accounts });
-        return;
-      }
-
-      // UI wants to lock
-      if (message?.type === "DUSK_UI_LOCK") {
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, () => lockWallet("manual_lock"));
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (message?.type === "DUSK_UI_RESET_WALLET") {
-        await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          // The password first, as for removing a wallet: a reset wipes them all.
-          if (await loadVault()) await checkResetPassword(message.password);
-          await lockWallet("reset");
-          await beginReset();
-          await clearAllPermissions();
-          await clearVault();
-          // Nothing of the old wallet stays: its transactions, shielded notes
-          // and history, its names and addresses, and the node it was on. A
-          // store that can't be cleared fails the reset and keeps it pending
-          // (walletReset.js).
-          await finishReset();
-          // On the default network from now on.
-          invalidateEngineConfig();
-          await ensureEngineConfigured().catch(() => {});
-        });
-        sendResponse({ ok: true });
-        return;
-      }
-
       if (SITE_COMMANDS.has(message?.type)) {
-        const lifecycle = fn => withStorageLock(WALLET_LIFECYCLE_LOCK, fn);
+        const lifecycle = lifecycleLock;
         sendResponse(await handleSiteCommand(message, {
           lifecycle, ownerWrite: lifecycle, getEngineStatus, getEngineStatusStrict, siteWalletId,
           approve(origin, grant, walletId) {
@@ -905,43 +868,6 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         assertScreenWallet(message, status);
         await handleRpc(origin, { method: "dusk_requestProfiles", params: [] });
         sendResponse({ ok: true });
-        return;
-      }
-
-      if (message?.type === "DUSK_UI_CREATE_WALLET" || message?.type === "DUSK_UI_RESTORE_WALLET") {
-        const accounts = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          const result = await installWallet(message, {
-            engineCall, ensureEngineConfigured, getEngineStatusStrict, invalidateEngineConfig,
-            lockWallet, clearVault,
-            walletIdOf: async mnemonic => {
-              await ensureEngineConfigured();
-              return engineCall("engine_walletId", { mnemonic }, { timeoutMs: 120_000 });
-            },
-            unlock: (wallets, wallet) => unlockEngine(wallets, wallet.id),
-          });
-          await refreshActivity();
-          broadcastProfilesChangedAll().catch(() => {});
-          emitUiLockState(true, message.type === "DUSK_UI_RESTORE_WALLET" ? "restore" : "create").catch(() => {});
-          return unlockedAccounts(result);
-        });
-        sendResponse({ ok: true, accounts });
-        return;
-      }
-
-      if (message?.type === "DUSK_UI_SET_NODE_URL") {
-        const { nodeUrl, accept, ...endpoints } = networkChoice(message);
-        const chainId = await chainIdForChoice(nodeUrl, { accept });
-        const saved = await withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-          cancelPendingApprovals(null, "Network changed");
-          const next = await saveNetwork({ ...endpoints, nodeUrl, chainId });
-          invalidateEngineConfig();
-          // Keep the choice even if the engine is offline.
-          await ensureEngineConfigured().catch(() => {});
-          broadcastChainChangedAll().catch(() => {});
-          checkAllEndpoints(next.endpoints).catch(() => {});
-          return next.response;
-        });
-        sendResponse(saved);
         return;
       }
 
@@ -1002,30 +928,6 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      if (message?.type === "DUSK_UI_OVERVIEW") {
-        const vault = await loadVault();
-        const settings = await getSettings();
-        const status = await getEngineStatus();
-        const walletId = await siteWalletId(status);
-        const activeOrigin = typeof message.origin === "string" && message.origin.length ? message.origin : null;
-        const activeConnected = activeOrigin ? Boolean(await getPermissionForOrigin(activeOrigin, walletId)) : null;
-        const overview = await walletOverview({ vault, settings, status }, {
-          engineCall, waitingHost, configure: ensureEngineConfigured,
-          notify: runtimeSendMessage, recheck: recheckUnwatchedSends,
-          siteWalletId: () => walletId, showLockedWallets: true,
-          fallbackSync: { state: "idle", progress: 0, notes: 0, cursorBookmark: "0", cursorBlock: "0", lastError: "", updatedAt: 0 },
-          sync: async info => {
-            const state = info?.state;
-            if (state === "idle" || state === "error" || (state === "done" && Date.now() - Number(info.updatedAt || 0) > 30_000)) {
-              await ensureEngineConfigured();
-              engineCall("dusk_syncShielded", { force: false }).catch(() => {});
-            }
-          },
-        });
-        sendResponse({ ...overview, activeOrigin, activeConnected });
-        return;
-      }
-
       // Where the wallet's last payment within the hour stands, for the tab the
       // wallet runs in in Firefox (engine/keepOpenPage.js): when it was made,
       // and "waiting" for the network, "not_sent", or its record's status.
@@ -1036,7 +938,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
       const payment = await handleSendCommand(message, {
         engineCall, ensureEngineConfigured, getEngineStatus, getEngineStatusStrict, waitingHost,
-        lifecycle: fn => withStorageLock(WALLET_LIFECYCLE_LOCK, fn),
+        lifecycle: lifecycleLock,
         ownerWrite: fn => fn(),
         assertOwner: () => {},
         unknown: info => keepLastSend(info).catch(() => {}),

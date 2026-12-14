@@ -1,8 +1,9 @@
+import { click } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { lookupPrimaryName } from "../../shared/duskNames.js";
 import { walletLabel } from "../../shared/wallets.js";
-import { installFakeDom, settle, visibleText } from "../testing/fakeDom.js";
+import { installFakeDom, visibleText } from "../testing/fakeDom.js";
 import { createAccountMenuController } from "./AccountMenu.js";
 
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -51,8 +52,7 @@ describe("profile switcher", () => {
   it("copies the row's account and says Copied on its button, without switching profile or closing", async () => {
     menu.open(anchor, overview);
     const copy = rows()[1].querySelector(".acct-menu-copy");
-    copy.click();
-    await settle();
+    await click(copy);
     // That row's whole account, exactly, and nothing else.
     expect(dom.clipboard.writeText.mock.calls).toEqual([[ACCOUNTS[1]]]);
     // Said on the button, where the eye is, and not in a toast.
@@ -88,14 +88,12 @@ describe("profile switcher", () => {
     it("switches to another wallet's profile, and picks the open one's by its wallet too", async () => {
       const [savings, open] = two.wallets;
       menu.open(anchor, two);
-      profilesOf(savings)[1].click();
-      await settle();
+      await click(profilesOf(savings)[1]);
       expect(onSelectWalletProfile.mock.calls).toEqual([["k2", 1, { ov: two }]]);
 
       // Another window may have opened another wallet by the click: the row names its own.
       menu.open(anchor, two);
-      profilesOf(open)[1].click();
-      await settle();
+      await click(profilesOf(open)[1]);
       expect(onSelectWalletProfile.mock.calls).toEqual([
         ["k2", 1, { ov: two }],
         ["k1", 1, { ov: two }],

@@ -1,6 +1,7 @@
 import { h } from "../lib/dom.js";
 import { decimalInput } from "./FormControls.js";
-import { amountChoices, amountProblem, parseDuskToLux, safeBigInt } from "../../shared/amount.js";
+import { amountChoices, amountProblem } from "../../shared/amount.js";
+import { readAmount } from "../lib/amountModel.js";
 import { amountQuestionEls } from "./AmountQuestion.js";
 
 let fieldSeq = 0;
@@ -102,26 +103,24 @@ export function amountField({ label, value = "", unit = "DUSK", disabled = false
     mark(asked.question);
   };
 
-  // What's typed, checked as it is typed: the amount in Lux when it can go, or
-  // null with the reason under the field. `wrong` says what keeps an amount
-  // from going: "" for nothing, null where there's nothing to say about it yet.
-  const readLux = ({ empty = "", example, wrong = () => "" } = {}) => {
-    const raw = String(input.value ?? "").trim();
-    if (!raw) {
-      setError(empty);
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseDuskToLux(raw), 0n);
-    } catch {
-      setProblem(raw, example);
-      return null;
-    }
-    const why = lux > 0n ? wrong(lux) : "Enter an amount greater than 0.";
-    setError(why);
-    return why === "" ? lux : null;
+  const readLux = (options) => {
+    const { lux, error, problem } = readAmount(input.value, options);
+    if (problem) setProblem(problem, options?.example);
+    else setError(error);
+    return lux;
   };
 
   return { el, input, error, setError, setProblem, readLux, setValue, focus };
+}
+
+/** Max for transfers and Shield, after reserving the network fee. */
+export function maxButton({ disabled, onclick }) {
+  return h("button", {
+    class: "mini-btn",
+    type: "button",
+    text: "Max",
+    title: "All of it, less the network fee",
+    disabled,
+    onclick,
+  });
 }

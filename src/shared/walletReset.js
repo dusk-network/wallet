@@ -43,33 +43,44 @@ import { forgetNoticeTokens } from "./noticeTokens.js";
 // A reset runs every reset action. Removing one wallet runs only forget
 // actions, each scoped to its ID or accounts. Permissions are cleared by
 // the reset caller before the vault is deleted.
-const stores = () => [
-  { reset: clearTxs, forget: forgetWalletTxs },
+const scoped = forget => ({ reset: () => forget(), forget });
+
+export const storagePolicies = () => [
+  { keys: [STORAGE_KEYS.TXS, STORAGE_KEYS.TXS_EPOCH], reset: clearTxs, forget: forgetWalletTxs },
   { reset: clearShieldedStore, forget: forgetWalletNotes },
   { reset: clearActivityStore, forget: (walletId, accounts) => forgetWalletActivity({ walletId, accounts }) },
-  { reset: clearArrivals, forget: forgetWalletArrivals },
-  { reset: id => id ? keepOnlyContactsOf(id) : clearContacts(), forget: forgetWalletContacts },
-  { reset: keepOnlyAccountNamesOf, forget: forgetAccountNames },
-  { reset: keepOnlyAssetsOf, forget: forgetWalletAssets },
-  { reset: keepOnlyRequestsOf, forget: forgetWalletRequests },
-  { reset: clearWallets },
-  { reset: clearSettings },
-  { reset: clearSiteRecords, forget: forgetWalletSiteRecords },
-  { reset: () => forgetAppArrivals(), forget: forgetAppArrivals },
-  { reset: () => forgetNoticeTokens(), forget: forgetNoticeTokens },
-  { reset: () => forgetSendDrafts(), forget: forgetSendDrafts },
-  { reset: clearWaitingSends, forget: forgetWalletUnsent },
-  { reset: () => forgetKeptBalances(), forget: (_, accounts) => forgetKeptBalances(Array.isArray(accounts) ? accounts : []) },
-  { reset: () => forgetLastSends(), forget: forgetLastSends },
-  { forget: clearPermissions },
-  { forget: forgetWalletWebReceipts },
+  { keys: [STORAGE_KEYS.BRIDGE_ARRIVALS, STORAGE_KEYS.BRIDGE_ARRIVALS_V2], reset: clearArrivals, forget: forgetWalletArrivals },
+  { keys: [STORAGE_KEYS.ADDRESS_BOOK, STORAGE_KEYS.CONTACTS], reset: id => id ? keepOnlyContactsOf(id) : clearContacts(), forget: forgetWalletContacts },
+  { keys: [STORAGE_KEYS.ACCOUNT_NAMES], reset: keepOnlyAccountNamesOf, forget: forgetAccountNames },
+  { keys: [STORAGE_KEYS.ASSETS], reset: keepOnlyAssetsOf, forget: forgetWalletAssets },
+  { keys: [STORAGE_KEYS.PAYMENT_REQUESTS], reset: keepOnlyRequestsOf, forget: forgetWalletRequests },
+  { keys: [STORAGE_KEYS.WALLETS], reset: clearWallets },
+  { keys: [STORAGE_KEYS.SETTINGS], reset: clearSettings },
+  { keys: [STORAGE_KEYS.SITE_RECORDS], reset: clearSiteRecords, forget: forgetWalletSiteRecords },
+  scoped(forgetAppArrivals),
+  { keys: [STORAGE_KEYS.NOTICE_TOKENS], ...scoped(forgetNoticeTokens) },
+  scoped(forgetSendDrafts),
+  { keys: [STORAGE_KEYS.WAITING_SENDS], reset: clearWaitingSends, forget: forgetWalletUnsent },
+  {
+    keys: [STORAGE_KEYS.KEPT_BALANCES, STORAGE_KEYS.KEPT_STAKING, STORAGE_KEYS.KEPT_SOZU],
+    reset: () => forgetKeptBalances(),
+    forget: (_, accounts) => forgetKeptBalances(Array.isArray(accounts) ? accounts : []),
+  },
+  { keys: [STORAGE_KEYS.LAST_SENDS], ...scoped(forgetLastSends) },
+  { keys: [STORAGE_KEYS.PERMISSIONS, STORAGE_KEYS.PERMISSIONS_V2], handledBy: "clearAllPermissions", forget: clearPermissions },
+  { keys: [STORAGE_KEYS.VAULT, STORAGE_KEYS.VAULT_V2, STORAGE_KEYS.UNLOCK_GUARD], handledBy: "clearVault" },
+  { keys: [STORAGE_KEYS.RESET_PENDING], handledBy: "endReset" },
+  { keys: [STORAGE_KEYS.WEB_SESSION], handledBy: "beginDestructiveReset" },
+  { keys: [STORAGE_KEYS.AUTO_LOCK_ACTIVITY], handledBy: "lockWallet" },
+  { keys: [STORAGE_KEYS.WORKER_RELOAD], handledBy: "oldWorker" },
+  { keys: [STORAGE_KEYS.WEB_CONNECT_RECEIPTS], reset: keyedStore(STORAGE_KEYS.WEB_CONNECT_RECEIPTS).clear, forget: forgetWalletWebReceipts },
   ...[STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES,
-    STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD, STORAGE_KEYS.WEB_CONNECT_RECEIPTS]
-    .map(key => ({ reset: keyedStore(key).clear })),
+    STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD]
+    .map(key => ({ keys: [key], reset: keyedStore(key).clear })),
 ];
 
 async function applyToStores(action, id, accounts) {
-  const results = await Promise.allSettled(stores().map(async store => store[action]?.(id, accounts)));
+  const results = await Promise.allSettled(storagePolicies().map(async store => store[action]?.(id, accounts)));
   return results.every(result => result.status === "fulfilled");
 }
 

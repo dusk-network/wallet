@@ -1,3 +1,4 @@
+import { connected, holdStorageLock, settle } from "../shared/fixtures/host.js";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 import { sha256Hex } from "../shared/bytes.js";
@@ -183,17 +184,27 @@ vi.mock("../platform/extensionApi.js", () => ({
   tabsUpdate: async () => ({}),
 }));
 
-async function freshRpc() {
-  vi.resetModules();
-  return (await import("./rpc.js")).handleRpc;
-}
+const DAPP = "https://dapp.example";
 
 function connectDefaultAccount() {
-  perms["https://dapp.example"] = { accountIndex: 0, connectedAt: 1 };
+  perms[DAPP] = { accountIndex: 0, connectedAt: 1 };
+}
+
+function connectSingleAccount(permission = { accountIndex: 0, connectedAt: 1 }) {
+  perms[DAPP] = permission;
+  engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+}
+
+function connectDefaultAccountWithVault() {
+  connectDefaultAccount();
+  vaultValue = { v: 1 };
 }
 
 describe("background rpc handler", () => {
-  beforeEach(() => {
+  let handleRpc;
+  const askDapp = (method, params) => handleRpc(DAPP, { method, params });
+
+  beforeEach(async () => {
     perms = {};
     vaultValue = null;
     settings = {
@@ -206,11 +217,12 @@ describe("background rpc handler", () => {
     verifiedNames = {};
 
     vi.clearAllMocks();
+    vi.resetModules();
+    ({ handleRpc } = await import("./rpc.js"));
   });
 
   it("dusk_getCapabilities is public, and says the wallet's version and network only to a connected site", async () => {
-    const handleRpc = await freshRpc();
-    const ask = (method) => handleRpc("https://dapp.example", { method });
+    const ask = (method) => handleRpc(DAPP, { method });
 
     // Before it connects: what the wallet can do, and nothing of it or its network (E09).
     const before = await ask("dusk_getCapabilities");
@@ -220,7 +232,7 @@ describe("background rpc handler", () => {
     expect(["walletVersion", "chainId", "nodeUrl", "networkName"].filter((key) => key in before)).toEqual([]);
     await expect(ask("dusk_chainId")).resolves.toBeNull();
 
-    perms["https://dapp.example"] = { accountIndex: 0, grants: { publicAccount: true } };
+    perms[DAPP] = { accountIndex: 0, grants: { publicAccount: true } };
     const after = await ask("dusk_getCapabilities");
     expect([after.walletVersion, after.chainId, after.nodeUrl, after.networkName]).toEqual(["9.9.9", "dusk:2", "https://testnet.nodes.dusk.network", "Testnet"]);
     await expect(ask("dusk_chainId")).resolves.toBe("dusk:2");
@@ -228,7 +240,6 @@ describe("background rpc handler", () => {
 
   it("dusk_openPaymentLink opens Send with a web wallet's own request link, needing no connection, on a press", async () => {
     // N21: Sofia's "Open in the Dusk extension" on the web wallet's page.
-    const handleRpc = await freshRpc();
     vaultValue = { v: 1 };
     const link = "https://apps.testnet.dusk.network/wallet/dashboard/send?to=26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927&amount=1&network=testnet";
     const handOver = (context) => handleRpc("https://apps.testnet.dusk.network", { method: "dusk_openPaymentLink", params: { link } }, context);
@@ -242,13 +253,11 @@ describe("background rpc handler", () => {
   });
 
   it.each([
-    ["HTTPS", "https://dapp.example"],
+    ["HTTPS", DAPP],
     ["localhost HTTP", "http://localhost:5173"],
     ["127.0.0.1 HTTP", "http://127.0.0.1:5173"],
     ["IPv6 localhost HTTP", "http://[::1]:5173"],
   ])("accepts dApp RPC from %s origins", async (_label, origin) => {
-    const handleRpc = await freshRpc();
-
     await expect(
       handleRpc(origin, { method: "dusk_getCapabilities" })
     ).resolves.toMatchObject({ provider: "dusk-wallet" });
@@ -260,8 +269,6 @@ describe("background rpc handler", () => {
     ["extension origin", "chrome-extension://abc/page.html"],
     ["missing origin", ""],
   ])("rejects dApp RPC from %s before permission lookup", async (_label, origin) => {
-    const handleRpc = await freshRpc();
-
     await expect(
       handleRpc(origin, { method: "dusk_requestProfiles" })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
@@ -273,32 +280,26 @@ describe("background rpc handler", () => {
   it("rejects dusk_signBlsDigest with METHOD_NOT_FOUND even from a connected origin", async () => {
     // dusk_signBlsDigest is a raw-digest signing oracle: it must never be
     // reachable, whether or not the dApp is connected/permitted.
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signBlsDigest", params: {} })
+      askDapp("dusk_signBlsDigest", {})
     ).rejects.toMatchObject({ code: ERROR_CODES.METHOD_NOT_FOUND });
   });
 
   it("rejects an invented method name with METHOD_NOT_FOUND", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_notARealMethod", params: {} })
+      askDapp("dusk_notARealMethod", {})
     ).rejects.toMatchObject({ code: ERROR_CODES.METHOD_NOT_FOUND });
   });
 
   it("rejects unknown methods before any permission lookup or user approval", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signBlsDigest", params: {} })
+      askDapp("dusk_signBlsDigest", {})
     ).rejects.toMatchObject({ code: ERROR_CODES.METHOD_NOT_FOUND });
 
     // An unknown method must cost nothing: no permission lookup, no approval prompt.
@@ -310,12 +311,10 @@ describe("background rpc handler", () => {
     // dusk_getAddresses is deliberately refused so dApps cannot enumerate shielded
     // addresses. The allowlist must not flatten that into "Unknown method": the
     // method is known, it is declined, and the caller should be told which.
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_getAddresses", params: {} })
+      askDapp("dusk_getAddresses", {})
     ).rejects.toMatchObject({ code: ERROR_CODES.UNSUPPORTED });
   });
 
@@ -323,8 +322,7 @@ describe("background rpc handler", () => {
     // Guards against a typo in the allowlist silently disabling a real method.
     // Other failures (missing permission, locked wallet, invalid params, ...)
     // are expected and fine here -- only METHOD_NOT_FOUND is disallowed.
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     engineStatus = {
       isUnlocked: true,
       accounts: ["acct0", "acct1"],
@@ -333,9 +331,8 @@ describe("background rpc handler", () => {
     };
 
     for (const method of DAPP_RPC_METHODS) {
-      const handleRpc = await freshRpc();
       try {
-        await handleRpc("https://dapp.example", { method, params: {} });
+        await askDapp(method, {});
       } catch (err) {
         expect(err?.code).not.toBe(ERROR_CODES.METHOD_NOT_FOUND);
       }
@@ -343,12 +340,10 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestProfiles rejects when no vault exists (opens onboarding)", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = null;
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_requestProfiles" })
+      handleRpc(DAPP, { method: "dusk_requestProfiles" })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
 
     expect(tabsCreate).toHaveBeenCalled();
@@ -356,59 +351,36 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestProfiles does not grant permission if wallet stays locked", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 0 });
     engineStatus = { isUnlocked: false, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 };
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_requestProfiles" })
+      handleRpc(DAPP, { method: "dusk_requestProfiles" })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
 
     expect(approveOrigin).not.toHaveBeenCalled();
   });
 
   it("does not commit a connection grant during a wallet lifecycle mutation", async () => {
-    vi.resetModules();
-    const [{ handleRpc }, { WALLET_LIFECYCLE_LOCK, withStorageLock }] = await Promise.all([
-      import("./rpc.js"),
-      import("../shared/storageLock.js"),
-    ]);
 
     vaultValue = { v: 1 };
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 0 });
-    let releaseLifecycle;
-    let lifecycleStarted;
-    const started = new Promise((resolve) => { lifecycleStarted = resolve; });
-    const lifecycle = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-      lifecycleStarted();
-      await new Promise((resolve) => { releaseLifecycle = resolve; });
-    });
-    await started;
+    const releaseLifecycle = await holdStorageLock();
 
-    const request = handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const request = handleRpc(DAPP, { method: "dusk_requestProfiles" });
+    await settle();
     expect(approveOrigin).not.toHaveBeenCalled();
 
     engineStatus = { isUnlocked: false, accounts: [], addresses: [], selectedAccountIndex: 0 };
-    releaseLifecycle();
-    await lifecycle;
+    await releaseLifecycle();
     await expect(request).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(approveOrigin).not.toHaveBeenCalled();
   });
 
   it("connected-but-locked dApps can request profiles to trigger unlock and reconnect UX", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
-    perms["https://dapp.example"] = {
-      profileId: "account:0:acct0",
-      accountIndex: 0,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(0);
     engineStatus = {
       isUnlocked: false,
       accounts: ["acct0"],
@@ -426,11 +398,11 @@ describe("background rpc handler", () => {
       return { accountIndex: 0 };
     });
 
-    const profiles = await handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
+    const profiles = await handleRpc(DAPP, { method: "dusk_requestProfiles" });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "connect",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         requestedProfiles: true,
         currentProfileId: "account:0:acct0",
@@ -442,15 +414,13 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestProfiles stores a profile-scoped public-account grant", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 });
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
 
-    const profiles = await handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
+    const profiles = await handleRpc(DAPP, { method: "dusk_requestProfiles" });
     expect(profiles).toEqual([{ profileId: "account:1:acct1", account: "acct1" }]);
-    expect(perms["https://dapp.example"]).toMatchObject({
+    expect(perms[DAPP]).toMatchObject({
       profileId: "account:1:acct1",
       accountIndex: 1,
       grants: { publicAccount: true, shieldedReceiveAddress: false },
@@ -458,20 +428,15 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestProfiles can grant a shielded receive address in one prompt", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 });
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
 
-    const profiles = await handleRpc("https://dapp.example", {
-      method: "dusk_requestProfiles",
-      params: { shieldedReceiveAddress: true, reason: "payment_request" },
-    });
+    const profiles = await askDapp("dusk_requestProfiles", { shieldedReceiveAddress: true, reason: "payment_request" });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "connect",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         requestedProfiles: true,
         shieldedReceiveAddress: true,
@@ -484,58 +449,34 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_profiles returns [] when not connected or locked", async () => {
-    const handleRpc = await freshRpc();
+    expect(await handleRpc(DAPP, { method: "dusk_profiles" })).toEqual([]);
 
-    expect(await handleRpc("https://dapp.example", { method: "dusk_profiles" })).toEqual([]);
-
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: true },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1, true);
     engineStatus = { isUnlocked: false, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
-    expect(await handleRpc("https://dapp.example", { method: "dusk_profiles" })).toEqual([]);
+    expect(await handleRpc(DAPP, { method: "dusk_profiles" })).toEqual([]);
   });
 
   it("dusk_profiles returns only approved fields", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1);
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
-    expect(await handleRpc("https://dapp.example", { method: "dusk_profiles" })).toEqual([
+    expect(await handleRpc(DAPP, { method: "dusk_profiles" })).toEqual([
       { profileId: "account:1:acct1", account: "acct1" },
     ]);
 
-    perms["https://dapp.example"].grants.shieldedReceiveAddress = true;
-    expect(await handleRpc("https://dapp.example", { method: "dusk_profiles" })).toEqual([
+    perms[DAPP].grants.shieldedReceiveAddress = true;
+    expect(await handleRpc(DAPP, { method: "dusk_profiles" })).toEqual([
       { profileId: "account:1:acct1", account: "acct1", shieldedAddress: "addr1" },
     ]);
   });
 
   it("dusk_profiles gives the profile its .dusk name checked lately on the wallet's network", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1);
     const at = Date.now();
     verifiedNames = {
       testnet: { acct0: { name: "zero.dusk", at }, acct1: { name: "one.dusk", at } },
       mainnet: { acct1: { name: "main.dusk", at } },
     };
-    const profiles = () => handleRpc("https://dapp.example", { method: "dusk_profiles" });
+    const profiles = () => handleRpc(DAPP, { method: "dusk_profiles" });
 
     expect(await profiles()).toEqual([{ profileId: "account:1:acct1", account: "acct1", name: "one.dusk" }]);
     settings = { ...settings, nodeUrl: "https://nodes.dusk.network" };
@@ -553,15 +494,7 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_profiles leaves out a name checked ten minutes ago and has it checked again without waiting", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: true },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1, true);
     verifiedNames = { testnet: { acct1: { name: "one.dusk", at: Date.now() - 10 * 60_000 } } };
     // The check never answers; the site's request doesn't wait for it.
     const answer = engineCall.getMockImplementation();
@@ -569,7 +502,7 @@ describe("background rpc handler", () => {
       method === "engine_checkNames" ? new Promise(() => {}) : answer(method, p)
     );
     try {
-      await expect(handleRpc("https://dapp.example", { method: "dusk_profiles" })).resolves.toEqual([
+      await expect(handleRpc(DAPP, { method: "dusk_profiles" })).resolves.toEqual([
         { profileId: "account:1:acct1", account: "acct1", shieldedAddress: "addr1" },
       ]);
     } finally {
@@ -589,19 +522,12 @@ describe("background rpc handler", () => {
       [{ profileId: "account:1:acct1", account: "acct1", name: "main.dusk" }],
     ],
     ["the wallet locks", () => (engineStatus = { ...engineStatus, isUnlocked: false }), []],
-    ["the site's grant is revoked", () => delete perms["https://dapp.example"], []],
+    ["the site's grant is revoked", () => delete perms[DAPP], []],
   ])("dusk_profiles reads the profile again when %s meanwhile", async (_, change, expected) => {
-    const handleRpc = await freshRpc();
     const { profileVisibilityChanged } = await import("./siteNames.js");
     const { readVerifiedNames } = await import("../shared/verifiedNames.js");
 
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1);
     const at = Date.now();
     verifiedNames = { testnet: { acct1: { name: "one.dusk", at } }, mainnet: { acct1: { name: "main.dusk", at } } };
 
@@ -611,7 +537,7 @@ describe("background rpc handler", () => {
     readVerifiedNames.mockImplementationOnce(
       () => new Promise((resolve) => (held.release = () => resolve(verifiedNames)))
     );
-    const profiles = handleRpc("https://dapp.example", { method: "dusk_profiles" });
+    const profiles = handleRpc(DAPP, { method: "dusk_profiles" });
     await vi.waitFor(() => expect(held.release).toBeTypeOf("function"));
     change();
     profileVisibilityChanged();
@@ -621,7 +547,6 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestProfiles answers with no profile when the wallet locks after the approval", async () => {
-    const handleRpc = await freshRpc();
     const { profileVisibilityChanged } = await import("./siteNames.js");
     const { readVerifiedNames } = await import("../shared/verifiedNames.js");
 
@@ -632,33 +557,26 @@ describe("background rpc handler", () => {
     readVerifiedNames.mockImplementationOnce(
       () => new Promise((resolve) => (held.release = () => resolve(verifiedNames)))
     );
-    const profiles = handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
+    const profiles = handleRpc(DAPP, { method: "dusk_requestProfiles" });
     await vi.waitFor(() => expect(held.release).toBeTypeOf("function"));
     engineStatus = { ...engineStatus, isUnlocked: false };
     profileVisibilityChanged();
     held.release();
 
     await expect(profiles).resolves.toEqual([]);
-    expect(perms["https://dapp.example"]).toMatchObject({ profileId: "account:1:acct1" });
+    expect(perms[DAPP]).toMatchObject({ profileId: "account:1:acct1" });
   });
 
   it.each(["dusk_profiles", "dusk_requestProfiles"])(
     "%s answers without a name removed while it read the names",
     async (method) => {
-      const handleRpc = await freshRpc();
       const { readVerifiedNames } = await import("../shared/verifiedNames.js");
       // The background, which hears of each name check (dappEvents.js).
       const { handleVerifiedNamesDiff } = await vi.importActual("./dappEvents.js");
 
       vaultValue = { v: 1 };
       if (method === "dusk_requestProfiles") requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 });
-      perms["https://dapp.example"] = {
-        profileId: "account:1:acct1",
-        accountIndex: 1,
-        grants: { publicAccount: true, shieldedReceiveAddress: false },
-        connectedAt: 1,
-        updatedAt: 1,
-      };
+      perms[DAPP] = connected(1);
       const named = { testnet: { acct1: { name: "one.dusk", at: Date.now() } } };
       verifiedNames = named;
 
@@ -667,7 +585,7 @@ describe("background rpc handler", () => {
       readVerifiedNames.mockImplementationOnce(
         () => new Promise((resolve) => (held.release = () => resolve(named)))
       );
-      const profiles = handleRpc("https://dapp.example", { method });
+      const profiles = handleRpc(DAPP, { method });
       await vi.waitFor(() => expect(held.release).toBeTypeOf("function"));
       verifiedNames = { testnet: { acct1: { name: null, at: Date.now() } } };
       await handleVerifiedNamesDiff(named, verifiedNames);
@@ -678,15 +596,13 @@ describe("background rpc handler", () => {
   );
 
   it("dusk_requestProfiles gives the profile picked in the approval its name, dusk_requestShieldedAddress none", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
     const at = Date.now();
     verifiedNames = { testnet: { acct0: { name: "zero.dusk", at }, acct1: { name: "one.dusk", at } } };
     // The user picks profile 2 in both approvals.
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 }).mockResolvedValueOnce({ accountIndex: 1 });
-    const profiles = await handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
-    const shielded = await handleRpc("https://dapp.example", { method: "dusk_requestShieldedAddress" });
+    const profiles = await handleRpc(DAPP, { method: "dusk_requestProfiles" });
+    const shielded = await handleRpc(DAPP, { method: "dusk_requestShieldedAddress" });
 
     expect(profiles).toEqual([{ profileId: "account:1:acct1", account: "acct1", name: "one.dusk" }]);
     expect(shielded).toEqual({
@@ -698,22 +614,8 @@ describe("background rpc handler", () => {
   });
 
   it("keeps permissions and disconnect scoped to the requesting origin", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://a.example"] = {
-      profileId: "account:0:acct0",
-      accountIndex: 0,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
-    perms["https://b.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: true },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms["https://a.example"] = connected(0);
+    perms["https://b.example"] = connected(1, true);
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
 
     expect(await handleRpc("https://a.example", { method: "dusk_profiles" })).toEqual([
@@ -734,49 +636,33 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_requestShieldedAddress upgrades and returns the connected profile address", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1);
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 });
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_requestShieldedAddress" })
+      handleRpc(DAPP, { method: "dusk_requestShieldedAddress" })
     ).resolves.toEqual({
       address: "addr1",
       account: "acct1",
       profileId: "account:1:acct1",
       chainId: "dusk:2",
     });
-    expect(perms["https://dapp.example"].grants.shieldedReceiveAddress).toBe(true);
+    expect(perms[DAPP].grants.shieldedReceiveAddress).toBe(true);
   });
 
   it("reconnecting the same profile preserves shielded grant and prompts with effective disclosure", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: true },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1, true);
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 1 });
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 1 };
 
-    const profiles = await handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
+    const profiles = await handleRpc(DAPP, { method: "dusk_requestProfiles" });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "connect",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         shieldedReceiveAddress: false,
         effectiveShieldedReceiveAddress: true,
@@ -787,24 +673,16 @@ describe("background rpc handler", () => {
   });
 
   it("reconnecting a different profile does not carry shielded grant unless requested", async () => {
-    const handleRpc = await freshRpc();
-
     vaultValue = { v: 1 };
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: true },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1, true);
     requestUserApproval.mockResolvedValueOnce({ accountIndex: 0 });
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
 
-    const profiles = await handleRpc("https://dapp.example", { method: "dusk_requestProfiles" });
+    const profiles = await handleRpc(DAPP, { method: "dusk_requestProfiles" });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "connect",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         shieldedReceiveAddress: false,
         effectiveShieldedReceiveAddress: false,
@@ -812,29 +690,26 @@ describe("background rpc handler", () => {
       SHOWN
     );
     expect(profiles).toEqual([{ profileId: "account:0:acct0", account: "acct0" }]);
-    expect(perms["https://dapp.example"].grants.shieldedReceiveAddress).toBe(false);
+    expect(perms[DAPP].grants.shieldedReceiveAddress).toBe(false);
   });
 
   it("does not expose profiles through a stale permission", async () => {
-    const handleRpc = await freshRpc();
-    perms["https://dapp.example"] = {
+    perms[DAPP] = {
       profileId: "account:0:another-wallet",
       accountIndex: 0,
       updatedAt: 1,
     };
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_profiles" })
+      handleRpc(DAPP, { method: "dusk_profiles" })
     ).resolves.toEqual([]);
   });
 
   it("dusk_getPublicBalance passes the permitted profileIndex to the engine", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = { accountIndex: 1, connectedAt: 1 };
+    perms[DAPP] = { accountIndex: 1, connectedAt: 1 };
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
 
-    const res = await handleRpc("https://dapp.example", { method: "dusk_getPublicBalance" });
+    const res = await handleRpc(DAPP, { method: "dusk_getPublicBalance" });
     expect(res.__params).toMatchObject({
       profileIndex: 1,
       _approvalContext: { account: "acct1", walletId: "acct0" },
@@ -843,11 +718,9 @@ describe("background rpc handler", () => {
 
   // Marek's: asked for Profile 2's account, the site got Profile 1's balance, to label as Profile 2's.
   it("dusk_getPublicBalance answers for the connected profile alone, and refuses any other account or profile", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
-    const ask = (params) => handleRpc("https://dapp.example", { method: "dusk_getPublicBalance", params });
+    const ask = (params) => askDapp("dusk_getPublicBalance", params);
 
     for (const params of [{ account: "acct1" }, ["acct1"], "acct1", { profileId: "account:1:acct1" }, { account: "acct0", profileId: "account:1:acct1" }]) {
       engineCall.mockClear();
@@ -862,11 +735,9 @@ describe("background rpc handler", () => {
   // Marek's: {address: <Profile 2>}, {accountId: …}, {to: …} and six more forms got the connected profile's balance,
   // as only `account` and `profileId` were read.
   it("dusk_getPublicBalance refuses what it doesn't take, under any key, whatever it holds", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
-    const ask = (params) => handleRpc("https://dapp.example", { method: "dusk_getPublicBalance", params });
+    const ask = (params) => askDapp("dusk_getPublicBalance", params);
     const forms = [
       { address: "acct1" },
       { address: "nonsense" },
@@ -895,11 +766,9 @@ describe("background rpc handler", () => {
   // Marek's, on Firefox for Android: JSON.parse('[{"__proto__":{"account":…}}]') still got the connected profile's
   // balance, where every other shape it doesn't take is refused: the object came with the account on its prototype.
   it("dusk_getPublicBalance reads only what a request holds itself, and refuses one with anything on a prototype", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
-    const ask = (params) => handleRpc("https://dapp.example", { method: "dusk_getPublicBalance", params });
+    const ask = (params) => askDapp("dusk_getPublicBalance", params);
     const onProto = (fields) => Object.create(fields);
     for (const params of [
       [onProto({ account: "acct0" })],
@@ -922,8 +791,6 @@ describe("background rpc handler", () => {
 
   // Whatever the method: nothing in a site's request is read from a prototype.
   it("refuses a request whose parameters hold anything on a prototype, before anything is asked or shown", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
     for (const [method, params] of [
@@ -932,37 +799,24 @@ describe("background rpc handler", () => {
       ["dusk_requestProfiles", [JSON.parse('{"__proto__": {"x": 1}}')]],
     ]) {
       engineCall.mockClear();
-      await expect(handleRpc("https://dapp.example", { method, params })).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
+      await expect(askDapp(method, params)).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
       expect(engineCall).not.toHaveBeenCalled();
     }
   });
 
   it("does not read a replacement wallet balance after context capture", async () => {
-    vi.resetModules();
-    const [{ handleRpc }, { WALLET_LIFECYCLE_LOCK, withStorageLock }] = await Promise.all([
-      import("./rpc.js"),
-      import("../shared/storageLock.js"),
-    ]);
-    perms["https://dapp.example"] = {
+    perms[DAPP] = {
       profileId: "account:0:acct0",
       accountIndex: 0,
       updatedAt: 1,
     };
-    let releaseLifecycle;
-    let lifecycleStarted;
-    const started = new Promise((resolve) => { lifecycleStarted = resolve; });
-    const lifecycle = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-      lifecycleStarted();
-      await new Promise((resolve) => { releaseLifecycle = resolve; });
-    });
-    await started;
+    const releaseLifecycle = await holdStorageLock();
 
-    const request = handleRpc("https://dapp.example", { method: "dusk_getPublicBalance" });
+    const request = handleRpc(DAPP, { method: "dusk_getPublicBalance" });
     await vi.waitFor(() => expect(getEngineStatusStrict).toHaveBeenCalled());
     engineStatus = { isUnlocked: true, accounts: ["wallet-b"] };
     perms = {};
-    releaseLifecycle();
-    await lifecycle;
+    await releaseLifecycle();
 
     await expect(request).rejects.toMatchObject({
       code: ERROR_CODES.UNAUTHORIZED,
@@ -972,28 +826,22 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction overwrites any dApp-supplied profileIndex and records tx meta", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
 
-    const tx = await handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: {
-        kind: "transfer",
-        privacy: "public",
-        to: PUBLIC_ACCOUNT,
-        amount: "1",
-        memo: "hi",
-        profileIndex: 999,
-      },
+    const tx = await askDapp("dusk_sendTransaction", {
+      kind: "transfer",
+      privacy: "public",
+      to: PUBLIC_ACCOUNT,
+      amount: "1",
+      memo: "hi",
+      profileIndex: 999,
     });
 
     expect(tx).toMatchObject({ hash: "0xhash", nonce: "5" });
     expect(requestUserApproval).toHaveBeenCalledWith(
       "send_tx",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         kind: "transfer",
         privacy: "public",
@@ -1017,7 +865,7 @@ describe("background rpc handler", () => {
     expect(putTxMeta).toHaveBeenCalledWith(
       "0xhash",
       expect.objectContaining({
-        origin: "https://dapp.example",
+        origin: DAPP,
         kind: "transfer",
         to: PUBLIC_ACCOUNT,
         privacy: "public",
@@ -1027,13 +875,9 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction tells its approval which of the gas the site chose, and a site can't say otherwise", async () => {
-    const handleRpc = await freshRpc();
     connectDefaultAccount();
     const send = (extra) =>
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", ...extra },
-      });
+      askDapp("dusk_sendTransaction", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", ...extra });
     const asked = () => requestUserApproval.mock.lastCall[2].feeFromSite;
 
     await send({ gas: { limit: "10000000", price: "50" } });
@@ -1047,26 +891,20 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction applies the higher Phoenix transfer gas default", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
-    const result = await handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: {
-        kind: "transfer",
-        privacy: "shielded",
-        to: SHIELDED_ADDRESS,
-        amount: "1",
-      },
+    const result = await askDapp("dusk_sendTransaction", {
+      kind: "transfer",
+      privacy: "shielded",
+      to: SHIELDED_ADDRESS,
+      amount: "1",
     });
 
     expect(result).toEqual({ hash: "0xhash", nonce: "5" });
     expect(requestUserApproval).toHaveBeenCalledWith(
       "send_tx",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         kind: "transfer",
         privacy: "shielded",
@@ -1088,22 +926,16 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction rejects under-floor Phoenix transfer gas before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "transfer",
-          privacy: "shielded",
-          to: SHIELDED_ADDRESS,
-          amount: "1",
-          gas: { limit: "10000000", price: "1" },
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "shielded",
+        to: SHIELDED_ADDRESS,
+        amount: "1",
+        gas: { limit: "10000000", price: "1" },
       })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
@@ -1115,22 +947,16 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction rejects approval override that lowers Phoenix transfer gas", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
     requestUserApproval.mockResolvedValueOnce({ gas: { limit: "10000000", price: "1" } });
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "transfer",
-          privacy: "shielded",
-          to: SHIELDED_ADDRESS,
-          amount: "1",
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "shielded",
+        to: SHIELDED_ADDRESS,
+        amount: "1",
       })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
@@ -1139,7 +965,7 @@ describe("background rpc handler", () => {
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "send_tx",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({ gas: { limit: "50000000", price: "1" } }),
       SHOWN,
       SENDS
@@ -1155,20 +981,17 @@ describe("background rpc handler", () => {
       "5000000",
     ],
   ])("dusk_sendTransaction takes a gas limit without a price for %s and pays the node's price", async (_label, params, limit) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
     gasPriceStats = { average: "4", max: "9", median: "3", min: "1" };
 
-    await expect(handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params })).resolves.toEqual({
+    await expect(askDapp("dusk_sendTransaction", params)).resolves.toEqual({
       hash: "0xhash",
       nonce: "5",
     });
 
     const gas = { limit, price: "3" };
-    expect(requestUserApproval).toHaveBeenCalledWith("send_tx", "https://dapp.example", expect.objectContaining({ gas }), SHOWN, SENDS);
+    expect(requestUserApproval).toHaveBeenCalledWith("send_tx", DAPP, expect.objectContaining({ gas }), SHOWN, SENDS);
     expect(engineCall).toHaveBeenCalledWith("dusk_sendTransaction", expect.objectContaining({ gas }));
   });
 
@@ -1181,12 +1004,12 @@ describe("background rpc handler", () => {
     const priced = async (stats) => {
       vi.resetModules();
       requestUserApproval.mockClear();
-      const { handleRpc } = await import("./rpc.js");
+      ({ handleRpc } = await import("./rpc.js"));
       connectDefaultAccount();
       vaultValue = { v: 1 };
       engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
       gasPriceStats = stats;
-      await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params });
+      await askDapp("dusk_sendTransaction", params);
       return requestUserApproval.mock.calls.at(-1)?.[2]?.gas?.price;
     };
     expect(await priced({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toBe("1");
@@ -1194,8 +1017,6 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction can unlock in the approval window", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: false, accounts: [] };
     requestUserApproval.mockImplementationOnce(async (_kind, _origin, _params, shown) => {
@@ -1204,15 +1025,10 @@ describe("background rpc handler", () => {
       return null;
     });
 
-    await expect(handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" },
-    })).resolves.toMatchObject({ hash: "0xhash" });
+    await expect(askDapp("dusk_sendTransaction", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" })).resolves.toMatchObject({ hash: "0xhash" });
   });
 
   it("dusk_sendTransaction rejects if the wallet locks after approval and before send", async () => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
     requestUserApproval.mockImplementationOnce(async () => {
@@ -1221,14 +1037,11 @@ describe("background rpc handler", () => {
     });
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "transfer",
-          privacy: "public",
-          to: PUBLIC_ACCOUNT,
-          amount: "1",
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "public",
+        to: PUBLIC_ACCOUNT,
+        amount: "1",
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
 
@@ -1239,8 +1052,7 @@ describe("background rpc handler", () => {
   it.each(["account", "network", "permission"]) (
     "dusk_sendTransaction rejects when %s changes during approval",
     async (changed) => {
-      const handleRpc = await freshRpc();
-      perms["https://dapp.example"] = {
+      perms[DAPP] = {
         profileId: "account:0:acct0",
         accountIndex: 0,
         updatedAt: 1,
@@ -1249,18 +1061,15 @@ describe("background rpc handler", () => {
       requestUserApproval.mockImplementationOnce(async () => {
         if (changed === "account") engineStatus.accounts[0] = "other-wallet";
         if (changed === "network") settings.nodeUrl = "https://nodes.dusk.network";
-        if (changed === "permission") perms["https://dapp.example"].updatedAt = 2;
+        if (changed === "permission") perms[DAPP].updatedAt = 2;
         return null;
       });
 
-      await expect(handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "transfer",
-          privacy: "public",
-          to: PUBLIC_ACCOUNT,
-          amount: "1",
-        },
+      await expect(askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "public",
+        to: PUBLIC_ACCOUNT,
+        amount: "1",
       })).rejects.toMatchObject({
         code: ERROR_CODES.UNAUTHORIZED,
         message: "Wallet changed while awaiting approval",
@@ -1270,34 +1079,18 @@ describe("background rpc handler", () => {
   );
 
   it("rejects a resolved approval if reset wins the lifecycle lock", async () => {
-    vi.resetModules();
-    const [{ handleRpc }, { WALLET_LIFECYCLE_LOCK, withStorageLock }] = await Promise.all([
-      import("./rpc.js"),
-      import("../shared/storageLock.js"),
-    ]);
-    perms["https://dapp.example"] = {
+    perms[DAPP] = {
       profileId: "account:0:acct0",
       accountIndex: 0,
       updatedAt: 1,
     };
-    let releaseLifecycle;
-    let lifecycleStarted;
-    const started = new Promise((resolve) => { lifecycleStarted = resolve; });
-    const lifecycle = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
-      lifecycleStarted();
-      await new Promise((resolve) => { releaseLifecycle = resolve; });
-    });
-    await started;
+    const releaseLifecycle = await holdStorageLock();
 
-    const request = handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const request = askDapp("dusk_sendTransaction", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" });
+    await settle();
     engineStatus = { isUnlocked: true, accounts: ["wallet-b"] };
     perms = {};
-    releaseLifecycle();
-    await lifecycle;
+    await releaseLifecycle();
 
     await expect(request).rejects.toMatchObject({
       code: ERROR_CODES.UNAUTHORIZED,
@@ -1307,10 +1100,7 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction preserves user rejection error codes", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
     requestUserApproval.mockRejectedValueOnce(
       Object.assign(new Error("User rejected the request"), {
         code: ERROR_CODES.USER_REJECTED,
@@ -1318,14 +1108,11 @@ describe("background rpc handler", () => {
     );
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "transfer",
-          privacy: "public",
-          to: PUBLIC_ACCOUNT,
-          amount: "1",
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "public",
+        to: PUBLIC_ACCOUNT,
+        amount: "1",
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.USER_REJECTED });
 
@@ -1333,58 +1120,41 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_signMessage overwrites dApp-supplied profile/account indexes before engine calls", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = {
-      profileId: "account:1:acct1",
-      accountIndex: 1,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(1);
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"] };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: {
-          message: "0x1234",
-          profileIndex: 999,
-          accountIndex: 999,
-        },
+      askDapp("dusk_signMessage", {
+        message: "0x1234",
+        profileIndex: 999,
+        accountIndex: 999,
       })
     ).resolves.toMatchObject({ ok: true });
 
     const call = engineCall.mock.calls.find(([m]) => m === "dusk_signMessage");
     expect(call).toBeTruthy();
     expect(call[1]).toMatchObject({
-      origin: "https://dapp.example",
+      origin: DAPP,
       profileIndex: 1,
     });
     expect(call[1]).not.toHaveProperty("accountIndex");
   });
 
   it("dusk_signMessage sends canonical readable preview metadata for approval without changing engine input", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
     const message = new TextEncoder().encode("Sign in to Dusk Wallet");
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: {
-          message,
-          display: { messageHash: "fake", messagePreview: { text: "fake" } },
-        },
+      askDapp("dusk_signMessage", {
+        message,
+        display: { messageHash: "fake", messagePreview: { text: "fake" } },
       })
     ).resolves.toMatchObject({ ok: true });
 
     const expectedHash = await sha256Hex(message);
     expect(requestUserApproval).toHaveBeenCalledWith(
       "sign_message",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         chainId: "dusk:2",
         messageHash: `0x${expectedHash}`,
@@ -1404,7 +1174,7 @@ describe("background rpc handler", () => {
 
     const enginePayload = engineCall.mock.calls.find(([m]) => m === "dusk_signMessage")?.[1];
     expect(enginePayload).toMatchObject({
-      origin: "https://dapp.example",
+      origin: DAPP,
       chainId: "dusk:2",
       message,
       profileIndex: 0,
@@ -1415,21 +1185,15 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_signMessage labels binary approval payloads as opaque bytes", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: { message: Uint8Array.from([0xff, 0xfe, 0xfd]) },
-      })
+      askDapp("dusk_signMessage", { message: Uint8Array.from([0xff, 0xfe, 0xfd]) })
     ).resolves.toMatchObject({ ok: true });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "sign_message",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         messageLen: 3,
         messagePreview: expect.objectContaining({
@@ -1443,83 +1207,39 @@ describe("background rpc handler", () => {
   });
 
   it("custody-sensitive methods reject while locked and do not call the engine", async () => {
-    const handleRpc = await freshRpc();
-
-    perms["https://dapp.example"] = {
-      profileId: "account:0:acct0",
-      accountIndex: 0,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(0);
     engineStatus = { isUnlocked: false, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: { message: "0x1234" },
-      })
+      askDapp("dusk_signMessage", { message: "0x1234" })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(engineCall).not.toHaveBeenCalledWith("dusk_signMessage", expect.anything());
   });
 
-  it("dusk_signMessage rejects if the wallet locks after approval and before signing", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+  it.each([
+    ["dusk_signMessage", { message: "0x1234" }],
+    ["dusk_signAuth", { nonce: "nonce-1", statement: "Sign in" }],
+  ])("%s rejects if the wallet locks after approval and before signing", async (method, params) => {
+    connectSingleAccount();
     requestUserApproval.mockImplementationOnce(async () => {
       engineStatus = { isUnlocked: false, accounts: ["acct0"] };
       return null;
     });
-
-    await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: { message: "0x1234" },
-      })
-    ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
-
-    expect(engineCall).not.toHaveBeenCalledWith("dusk_signMessage", expect.anything());
-  });
-
-  it("dusk_signAuth rejects if the wallet locks after approval and before signing", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
-    requestUserApproval.mockImplementationOnce(async () => {
-      engineStatus = { isUnlocked: false, accounts: ["acct0"] };
-      return null;
-    });
-
-    await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signAuth",
-        params: { nonce: "nonce-1", statement: "Sign in" },
-      })
-    ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
-
-    expect(engineCall).not.toHaveBeenCalledWith("dusk_signAuth", expect.anything());
+    await expect(askDapp(method, params)).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
+    expect(engineCall).not.toHaveBeenCalledWith(method, expect.anything());
   });
 
   it("dusk_watchAsset rejects if the wallet locks after approval and before asset writes", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
     requestUserApproval.mockImplementationOnce(async () => {
       engineStatus = { isUnlocked: false, accounts: ["acct0"] };
       return null;
     });
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_watchAsset",
-        params: {
-          type: "DRC20",
-          options: { contractId: `0x${"02".repeat(32)}` },
-        },
+      askDapp("dusk_watchAsset", {
+        type: "DRC20",
+        options: { contractId: `0x${"02".repeat(32)}` },
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
 
@@ -1529,13 +1249,10 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction rejects unsupported tx kinds for dApps", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: { kind: "shield" } })
+      askDapp("dusk_sendTransaction", { kind: "shield" })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNSUPPORTED });
   });
 
@@ -1558,35 +1275,27 @@ describe("background rpc handler", () => {
     ["zero gas", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "0", price: "1" } }],
     ["decimal gas", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "1.5", price: "1" } }],
   ])("dusk_sendTransaction rejects transfer with %s", async (_label, params) => {
-    const handleRpc = await freshRpc();
-
     connectDefaultAccount();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 };
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params })
+      askDapp("dusk_sendTransaction", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("send_tx", expect.anything(), expect.anything());
   });
 
   it("dusk_sendTransaction validates contract_call privacy", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "contract_call",
-          privacy: "nope",
-          contractId: "0x" + "02".padEnd(64, "0"),
-          fnName: "x",
-          fnArgs: "0x",
-          amount: "0",
-          deposit: "0",
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "contract_call",
+        privacy: "nope",
+        contractId: "0x" + "02".padEnd(64, "0"),
+        fnName: "x",
+        fnArgs: "0x",
+        amount: "0",
+        deposit: "0",
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
   });
@@ -1601,53 +1310,41 @@ describe("background rpc handler", () => {
     ["partial gas", { contractId: `0x${"02".repeat(32)}`, fnName: "stake", fnArgs: "0x", amount: "0", deposit: "0", gas: { price: "1" } }],
     ["memo", { contractId: `0x${"02".repeat(32)}`, fnName: "stake", fnArgs: "0x", amount: "0", deposit: "0", memo: "not allowed" }],
   ])("dusk_sendTransaction rejects contract_call with %s before approval", async (_label, tx) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "contract_call",
-          privacy: "public",
-          ...tx,
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "contract_call",
+        privacy: "public",
+        ...tx,
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("send_tx", expect.anything(), expect.anything());
   });
 
   it("dusk_sendTransaction approval shows canonical contract call context", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
     requestUserApproval.mockImplementationOnce(async () => {
       engineStatus = { isUnlocked: false, accounts: ["acct0"] };
       return null;
     });
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "contract_call",
-          privacy: "shielded",
-          contractId: `0x${"AB".repeat(32)}`,
-          fnName: "transfer",
-          fnArgs: "0x1234",
-          amount: "0",
-          deposit: "5",
-          display: { spender: "untrusted-display-only" },
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "contract_call",
+        privacy: "shielded",
+        contractId: `0x${"AB".repeat(32)}`,
+        fnName: "transfer",
+        fnArgs: "0x1234",
+        amount: "0",
+        deposit: "5",
+        display: { spender: "untrusted-display-only" },
       })
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "send_tx",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         kind: "contract_call",
         privacy: "shielded",
@@ -1666,25 +1363,19 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction rejects under-floor shielded contract-call gas before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: {
-          kind: "contract_call",
-          privacy: "shielded",
-          contractId: `0x${"ab".repeat(32)}`,
-          fnName: "transfer",
-          fnArgs: "0x1234",
-          amount: "0",
-          deposit: "5",
-          gas: { limit: "50000000", price: "1" },
-        },
+      askDapp("dusk_sendTransaction", {
+        kind: "contract_call",
+        privacy: "shielded",
+        contractId: `0x${"ab".repeat(32)}`,
+        fnName: "transfer",
+        fnArgs: "0x1234",
+        amount: "0",
+        deposit: "5",
+        gas: { limit: "50000000", price: "1" },
       })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
@@ -1696,18 +1387,12 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction passes on and records the kind it checked, however the site spelled it", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
     const call = { privacy: "public", contractId: `0x${"ab".repeat(32)}`, fnName: "transfer", fnArgs: "0x1234", amount: "0", deposit: "0" };
-    await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: { ...call, kind: "CONTRACT_CALL" } });
-    await handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: { kind: "Transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" },
-    });
+    await askDapp("dusk_sendTransaction", { ...call, kind: "CONTRACT_CALL" });
+    await askDapp("dusk_sendTransaction", { kind: "Transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" });
 
     const sent = engineCall.mock.calls.filter(([m]) => m === "dusk_sendTransaction").map(([, p]) => p.kind);
     const asked = requestUserApproval.mock.calls.filter(([type]) => type === "send_tx").map(([, , p]) => p.kind);
@@ -1722,23 +1407,17 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction strips shielded contract-call nullifiers from provider response", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
-    const result = await handleRpc("https://dapp.example", {
-      method: "dusk_sendTransaction",
-      params: {
-        kind: "contract_call",
-        privacy: "shielded",
-        contractId: `0x${"ab".repeat(32)}`,
-        fnName: "transfer",
-        fnArgs: "0x1234",
-        amount: "0",
-        deposit: "5",
-      },
+    const result = await askDapp("dusk_sendTransaction", {
+      kind: "contract_call",
+      privacy: "shielded",
+      contractId: `0x${"ab".repeat(32)}`,
+      fnName: "transfer",
+      fnArgs: "0x1234",
+      amount: "0",
+      deposit: "5",
     });
 
     expect(result).toEqual({ hash: "0xhash", nonce: "5" });
@@ -1755,13 +1434,11 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction keeps where a deposit to DuskEVM pays on its record, read from its call", async () => {
-    const handleRpc = await freshRpc();
     const { duskEvmContracts } = await import("@dusk-network/networks/duskevm");
     const { default: fixtures } = await import("../shared/fixtures/duskevm-bridge-calls.json");
     const deposit = fixtures.calls.find((c) => c.name === "deposit-shoot");
 
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
     const call = {
@@ -1773,49 +1450,43 @@ describe("background rpc handler", () => {
       amount: "0",
       deposit: deposit.expected.amountLux,
     };
-    await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: call });
+    await askDapp("dusk_sendTransaction", call);
     expect(putTxMeta).toHaveBeenLastCalledWith("0xhash", expect.objectContaining({ bridgeTo: deposit.expected.to }), { epoch: 7 });
 
     // One that sends other DUSK than it bridges keeps none.
-    await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: { ...call, deposit: "1" } });
+    await askDapp("dusk_sendTransaction", { ...call, deposit: "1" });
     expect(putTxMeta.mock.lastCall[1].bridgeTo).toBeUndefined();
   });
 
   it("dusk_sendTransaction keeps the .dusk name a registration registers on its record, read from its call", async () => {
-    const handleRpc = await freshRpc();
     const { calls } = (await import("../shared/fixtures/dusk-domains-registrations.json")).default;
     const [alice] = calls;
 
-    connectDefaultAccount();
-    vaultValue = { v: 1 };
+    connectDefaultAccountWithVault();
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
 
     const call = { kind: "contract_call", privacy: "public", contractId: `0x${alice.contractId}`, fnName: "register", fnArgs: alice.data, amount: "0", deposit: "10000000000" };
-    await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: call });
+    await askDapp("dusk_sendTransaction", call);
     expect(putTxMeta).toHaveBeenLastCalledWith("0xhash", expect.objectContaining({ registeredName: "alice.dusk" }), { epoch: 7 });
 
     // Arguments that don't read keep none.
-    await handleRpc("https://dapp.example", { method: "dusk_sendTransaction", params: { ...call, fnArgs: "0x00ff" } });
+    await askDapp("dusk_sendTransaction", { ...call, fnArgs: "0x00ff" });
     expect(putTxMeta.mock.lastCall[1].registeredName).toBeUndefined();
   });
 
   it("dusk_sendTransaction keeps a .dusk name's reservation on the records of its reservation and its registration", async () => {
-    const handleRpc = await freshRpc();
     const { calls, reservations } = (await import("../shared/fixtures/dusk-domains-registrations.json")).default;
     const [account] = Object.keys((await import("../shared/fixtures/activity-testnet.json")).default.accounts);
     const reserve = reservations.find((c) => c.name === "shpongle.dusk");
     const register = calls.find((c) => c.name === "shpongle.dusk");
 
     // The account that reserved shpongle.dusk on Testnet, then registered it.
-    perms["https://dapp.example"] = { accountIndex: 0, connectedAt: 1, profileId: `account:0:${account}` };
+    perms[DAPP] = { accountIndex: 0, connectedAt: 1, profileId: `account:0:${account}` };
     vaultValue = { v: 1 };
     engineStatus = { isUnlocked: true, accounts: [account], addresses: ["addr0"] };
 
     const send = (c, over = {}) =>
-      handleRpc("https://dapp.example", {
-        method: "dusk_sendTransaction",
-        params: { kind: "contract_call", privacy: "public", contractId: `0x${c.contractId}`, fnName: c.fnName, fnArgs: c.data, amount: "0", ...over },
-      });
+      askDapp("dusk_sendTransaction", { kind: "contract_call", privacy: "public", contractId: `0x${c.contractId}`, fnName: c.fnName, fnArgs: c.data, amount: "0", ...over });
     await send(reserve);
     expect(putTxMeta).toHaveBeenLastCalledWith("0xhash", expect.objectContaining({ reservation: reserve.data }), { epoch: 7 });
     await send(register, { deposit: "10000000000" });
@@ -1841,16 +1512,10 @@ describe("background rpc handler", () => {
     ["negative DRC721 tokenId", { type: "DRC721", options: { contractId: `0x${"02".repeat(32)}`, tokenId: "-1" } }],
     ["oversized DRC721 tokenId", { type: "DRC721", options: { contractId: `0x${"02".repeat(32)}`, tokenId: "18446744073709551616" } }],
   ])("dusk_watchAsset rejects %s before approval", async (_label, params) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_watchAsset",
-        params,
-      })
+      askDapp("dusk_watchAsset", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("watch_asset", expect.anything(), expect.anything());
   });
@@ -1863,16 +1528,10 @@ describe("background rpc handler", () => {
     ["non-local HTTP node URL", { nodeUrl: "http://node.example:8080" }],
     ["private LAN HTTP node URL", { nodeUrl: "http://192.168.1.20:8080" }],
   ])("dusk_switchNetwork rejects %s before approval", async (_label, params) => {
-    const handleRpc = await freshRpc();
-
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_switchNetwork",
-        params,
-      })
+      askDapp("dusk_switchNetwork", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("switch_network", expect.anything(), expect.anything());
   });
@@ -1883,21 +1542,15 @@ describe("background rpc handler", () => {
     ["127.0.0.1 custom node", "http://127.0.0.1:8080"],
     ["IPv6 localhost custom node", "http://[::1]:8080"],
   ])("dusk_switchNetwork accepts %s", async (_label, nodeUrl) => {
-    const handleRpc = await freshRpc();
-
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_switchNetwork",
-        params: { nodeUrl },
-      })
+      askDapp("dusk_switchNetwork", { nodeUrl })
     ).resolves.toBeNull();
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "switch_network",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         to: expect.objectContaining({ nodeUrl }),
       }),
@@ -1910,15 +1563,12 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_switchNetwork names a custom node Custom with its host, whatever its name looks like or it was known as", async () => {
-    vi.resetModules();
     const { noteChainId } = await import("../shared/nodeNetwork.js");
-    const { handleRpc } = await import("./rpc.js");
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     noteChainId("https://hostile-node.example", 1);
 
     for (const nodeUrl of ["https://hostile-node.example", "https://nodes.dusk.network.evil.example", "https://testnet.evil.example"]) {
-      await handleRpc("https://dapp.example", { method: "dusk_switchNetwork", params: { nodeUrl } });
+      await askDapp("dusk_switchNetwork", { nodeUrl });
       const [, , { to }] = requestUserApproval.mock.lastCall;
       expect(to).toMatchObject({ nodeUrl, host: new URL(nodeUrl).host, networkName: "Custom" });
       expect(to.chainId).not.toMatch(/^dusk:[0-3]$/);
@@ -1927,46 +1577,35 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_switchNetwork keeps the chain ID a node was added with: it's asked nothing, and a site can't change it", async () => {
-    const handleRpc = await freshRpc();
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     settings = { ...settings, nodeChains: { "https://node.example": 3 } };
     readChainId.mockClear();
 
-    await handleRpc("https://dapp.example", { method: "dusk_switchNetwork", params: { nodeUrl: "https://node.example" } });
+    await askDapp("dusk_switchNetwork", { nodeUrl: "https://node.example" });
     expect(readChainId).not.toHaveBeenCalled();
     expect(setSettings).toHaveBeenCalledWith({ nodeUrl: "https://node.example", chainId: 3 });
   });
 
   it("dusk_switchNetwork asks a site's node nothing when the user declines the switch", async () => {
-    const handleRpc = await freshRpc();
-
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     requestUserApproval.mockRejectedValueOnce(Object.assign(new Error("User rejected"), { code: 4001 }));
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_switchNetwork", params: { nodeUrl: "https://node.example" } })
+      askDapp("dusk_switchNetwork", { nodeUrl: "https://node.example" })
     ).rejects.toThrow("User rejected");
     expect(readChainId).not.toHaveBeenCalled();
     expect(setSettings).not.toHaveBeenCalled();
   });
 
   it("dusk_switchNetwork returns null without approval when target preset URL matches current settings", async () => {
-    const handleRpc = await freshRpc();
-
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     settings = {
       ...settings,
       nodeUrl: "https://testnet.nodes.dusk.network",
     };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_switchNetwork",
-        params: { chainId: "dusk:2" },
-      })
+      askDapp("dusk_switchNetwork", { chainId: "dusk:2" })
     ).resolves.toBeNull();
 
     expect(requestUserApproval).not.toHaveBeenCalledWith("switch_network", expect.anything(), expect.anything());
@@ -1974,20 +1613,14 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_switchNetwork treats a trailing slash as the current node", async () => {
-    const handleRpc = await freshRpc();
-
-    vaultValue = { v: 1 };
-    connectDefaultAccount();
+    connectDefaultAccountWithVault();
     settings = {
       ...settings,
       nodeUrl: "http://127.0.0.1:18181",
     };
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_switchNetwork",
-        params: { nodeUrl: "http://127.0.0.1:18181/" },
-      })
+      askDapp("dusk_switchNetwork", { nodeUrl: "http://127.0.0.1:18181/" })
     ).resolves.toBeNull();
 
     expect(requestUserApproval).not.toHaveBeenCalledWith("switch_network", expect.anything(), expect.anything());
@@ -1995,16 +1628,10 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_signMessage rejects malformed message params before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: { message: { not: "bytes" } },
-      })
+      askDapp("dusk_signMessage", { message: { not: "bytes" } })
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("sign_message", expect.anything(), expect.anything());
   });
@@ -2020,13 +1647,10 @@ describe("background rpc handler", () => {
     ["an object with a value out of range", { 0: 72, 1: 300 }],
     ["an empty object, as an ArrayBuffer arrives from Chrome", {}],
   ])("dusk_signMessage refuses %s before approval instead of guessing its bytes", async (_label, message) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signMessage", params: { message } })
+      askDapp("dusk_signMessage", { message })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
       message: expect.stringContaining("To sign text, send its UTF-8 bytes as 0x-hex."),
@@ -2042,19 +1666,16 @@ describe("background rpc handler", () => {
     ["an array of byte values", [...new TextEncoder().encode("Hello, Dusk!")]],
     ["a Uint8Array as Chrome's extension messaging delivers it", JSON.parse(JSON.stringify(new TextEncoder().encode("Hello, Dusk!")))],
   ])("dusk_signMessage reads %s as the bytes it encodes", async (_label, message) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signMessage", params: { message } })
+      askDapp("dusk_signMessage", { message })
     ).resolves.toMatchObject({ ok: true });
 
     const bytes = new TextEncoder().encode("Hello, Dusk!");
     expect(requestUserApproval).toHaveBeenCalledWith(
       "sign_message",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         messageHash: `0x${await sha256Hex(bytes)}`,
         messageLen: 12,
@@ -2065,31 +1686,19 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_signMessage rejects missing message before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signMessage",
-        params: {},
-      })
+      askDapp("dusk_signMessage", {})
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("sign_message", expect.anything(), expect.anything());
   });
 
   it("dusk_signAuth rejects missing nonce before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signAuth",
-        params: { statement: "Sign in" },
-      })
+      askDapp("dusk_signAuth", { statement: "Sign in" })
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("sign_auth", expect.anything(), expect.anything());
   });
@@ -2099,40 +1708,28 @@ describe("background rpc handler", () => {
     ["oversized statement", { nonce: "n", statement: "s".repeat(281) }],
     ["invalid expiresAt", { nonce: "n", expiresAt: "not a date" }],
   ])("dusk_signAuth rejects %s before approval", async (_label, params) => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signAuth",
-        params,
-      })
+      askDapp("dusk_signAuth", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalledWith("sign_auth", expect.anything(), expect.anything());
   });
 
   it("dusk_signAuth includes nonce and normalized expiry in approval and engine payload", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDefaultAccount();
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount();
 
     await expect(
-      handleRpc("https://dapp.example", {
-        method: "dusk_signAuth",
-        params: {
-          nonce: "nonce-1",
-          statement: "Sign in",
-          expiresAt: "2026-05-11T12:00:00Z",
-        },
+      askDapp("dusk_signAuth", {
+        nonce: "nonce-1",
+        statement: "Sign in",
+        expiresAt: "2026-05-11T12:00:00Z",
       })
     ).resolves.toMatchObject({ ok: true });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "sign_auth",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         chainId: "dusk:2",
         nonce: "nonce-1",
@@ -2144,7 +1741,7 @@ describe("background rpc handler", () => {
     expect(engineCall).toHaveBeenCalledWith(
       "dusk_signAuth",
       expect.objectContaining({
-        origin: "https://dapp.example",
+        origin: DAPP,
         chainId: "dusk:2",
         nonce: "nonce-1",
         statement: "Sign in",
@@ -2193,33 +1790,21 @@ describe("background rpc handler", () => {
   }
 
   function connectDapp(accountIndex = 0) {
-    perms["https://dapp.example"] = {
-      profileId: `account:${accountIndex}:acct${accountIndex}`,
-      accountIndex,
-      grants: { publicAccount: true, shieldedReceiveAddress: false },
-      connectedAt: 1,
-      updatedAt: 1,
-    };
+    perms[DAPP] = connected(accountIndex);
   }
 
   it("dusk_signTypedData returns the exact spec section 13 result shape", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams();
-    const result = await handleRpc("https://dapp.example", {
-      method: "dusk_signTypedData",
-      params,
-    });
+    const result = await askDapp("dusk_signTypedData", params);
 
     const expectedDigest = hashTypedDataHex({
       domain: TYPED_DATA_DOMAIN,
       types: TYPED_DATA_TYPES,
       primaryType: TYPED_DATA_PRIMARY_TYPE,
       message: TYPED_DATA_MESSAGE,
-      origin: "https://dapp.example",
+      origin: DAPP,
     });
 
     expect(Object.keys(result).sort()).toEqual(
@@ -2228,7 +1813,7 @@ describe("background rpc handler", () => {
     expect(result).toEqual({
       account: PUBLIC_ACCOUNT,
       publicKeyHex: `0x${"ab".repeat(96)}`,
-      origin: "https://dapp.example",
+      origin: DAPP,
       chainId: "dusk:2",
       primaryType: "Mail",
       digestHex: expectedDigest,
@@ -2237,7 +1822,7 @@ describe("background rpc handler", () => {
 
     expect(requestUserApproval).toHaveBeenCalledWith(
       "sign_typed_data",
-      "https://dapp.example",
+      DAPP,
       expect.objectContaining({
         domain: TYPED_DATA_DOMAIN,
         types: TYPED_DATA_TYPES,
@@ -2256,49 +1841,37 @@ describe("background rpc handler", () => {
     // wallet assembles made a caller-supplied origin mandatory, so every
     // conforming dApp got INVALID_PARAMS while the suite stayed green. Pin the
     // documented shape so the contract and the code cannot drift apart again.
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams();
     expect(params).not.toHaveProperty("origin");
 
-    const result = await handleRpc("https://dapp.example", {
-      method: "dusk_signTypedData",
-      params,
-    });
+    const result = await askDapp("dusk_signTypedData", params);
 
-    expect(result.origin).toBe("https://dapp.example");
+    expect(result.origin).toBe(DAPP);
     expect(result.digestHex).toBe(
       hashTypedDataHex({
         domain: TYPED_DATA_DOMAIN,
         types: TYPED_DATA_TYPES,
         primaryType: TYPED_DATA_PRIMARY_TYPE,
         message: TYPED_DATA_MESSAGE,
-        origin: "https://dapp.example",
+        origin: DAPP,
       })
     );
   });
 
   it("dusk_signTypedData ignores a dApp-supplied params.origin when computing the digest", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams({ origin: "https://attacker.example" });
-    const result = await handleRpc("https://dapp.example", {
-      method: "dusk_signTypedData",
-      params,
-    });
+    const result = await askDapp("dusk_signTypedData", params);
 
     const digestWithHandlerOrigin = hashTypedDataHex({
       domain: TYPED_DATA_DOMAIN,
       types: TYPED_DATA_TYPES,
       primaryType: TYPED_DATA_PRIMARY_TYPE,
       message: TYPED_DATA_MESSAGE,
-      origin: "https://dapp.example",
+      origin: DAPP,
     });
     const digestWithAttackerOrigin = hashTypedDataHex({
       domain: TYPED_DATA_DOMAIN,
@@ -2313,33 +1886,27 @@ describe("background rpc handler", () => {
     expect(digestWithHandlerOrigin).not.toBe(digestWithAttackerOrigin);
 
     expect(result.digestHex).toBe(digestWithHandlerOrigin);
-    expect(result.origin).toBe("https://dapp.example");
+    expect(result.origin).toBe(DAPP);
   });
 
   it.each(["dusk:999", " dusk:2 "])("dusk_signTypedData rejects non-matching domain.chainId %s before approval", async (chainId) => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams({ domain: { chainId } });
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
 
   it("dusk_signTypedData rejects an unknown params.version before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams({ version: 2 });
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
@@ -2367,13 +1934,10 @@ describe("background rpc handler", () => {
       typedDataParams({ message: { to: "alice", contents: "\ud800" } }),
     ],
   ])("dusk_signTypedData rejects %s with INVALID_PARAMS before approval", async (_label, params) => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS });
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
@@ -2385,42 +1949,34 @@ describe("background rpc handler", () => {
     ["bytes32", "0x11", "E_BYTES32_LENGTH"],
     ["uint8[64][64][64]", Array(64).fill(Array(64).fill(Array(64).fill(0))), "E_COMPLEXITY"],
   ])("dusk_signTypedData maps %s validation/resource errors before approval", async (type, value, code) => {
-    const handleRpc = await freshRpc();
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
     const params = typedDataParams({
       types: { Mail: [{ name: "value", type }] },
       message: { value },
     });
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS, data: { code } });
     expect(requestUserApproval).not.toHaveBeenCalled();
     expect(engineCall).not.toHaveBeenCalledWith("dusk_signTypedData", expect.anything());
   });
 
   it("dusk_signTypedData rejects a payload exceeding the policy floor before approval", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
 
     const params = typedDataParams({
       message: { to: "alice", contents: "a".repeat(70_000) },
     });
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.INVALID_PARAMS, data: { code: "E_POLICY_LIMIT" } });
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
 
   it("dusk_signTypedData rejects if the network changes while approval is pending", async () => {
-    const handleRpc = await freshRpc();
-
-    connectDapp(0);
-    engineStatus = { isUnlocked: true, accounts: ["acct0"] };
+    connectSingleAccount(connected(0));
     requestUserApproval.mockImplementationOnce(async () => {
       // Simulate the user switching networks while the approval popup is open.
       // The context captured before approval recorded the old nodeUrl, so
@@ -2435,42 +1991,36 @@ describe("background rpc handler", () => {
     // request, the wallet moved out from under an approval it had already
     // granted. Same classification the sibling sign_* methods use.
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(engineCall).not.toHaveBeenCalledWith("dusk_signTypedData", expect.anything());
   });
 
   it("dusk_signTypedData rejects an unconnected origin with UNAUTHORIZED", async () => {
-    const handleRpc = await freshRpc();
-
     engineStatus = { isUnlocked: true, accounts: ["acct0"] };
     const params = typedDataParams();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(requestUserApproval).not.toHaveBeenCalled();
   });
 
   it("dusk_signTypedData rejects a locked wallet", async () => {
-    const handleRpc = await freshRpc();
-
     connectDapp(0);
     engineStatus = { isUnlocked: false, accounts: ["acct0"] };
     const params = typedDataParams();
 
     await expect(
-      handleRpc("https://dapp.example", { method: "dusk_signTypedData", params })
+      askDapp("dusk_signTypedData", params)
     ).rejects.toMatchObject({ code: ERROR_CODES.UNAUTHORIZED });
     expect(engineCall).not.toHaveBeenCalledWith("dusk_signTypedData", expect.anything());
   });
 
   it("dusk_requestProfiles rejects and does not restore a shielded grant revoked while locked", async () => {
-    const handleRpc = await freshRpc();
-
     // Pre-existing vault & permission with shieldedReceiveAddress granted, wallet currently locked.
     vaultValue = { version: 2 };
-    perms["https://dapp.example"] = {
+    perms[DAPP] = {
       profileId: "account:0:acct0",
       accountIndex: 0,
       grants: { publicAccount: true, shieldedReceiveAddress: true },
@@ -2481,19 +2031,19 @@ describe("background rpc handler", () => {
 
     requestUserApproval.mockImplementationOnce(async (_kind, _origin, _params, shown) => {
       // Settings revokes the site while the popup is locked, then the user unlocks and approves.
-      delete perms["https://dapp.example"];
+      delete perms[DAPP];
       engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["shielded0"] };
       showsWallet(shown);
       return { accountIndex: 0 };
     });
 
-    await expect(handleRpc("https://dapp.example", { method: "dusk_requestProfiles" })).rejects.toMatchObject({
+    await expect(handleRpc(DAPP, { method: "dusk_requestProfiles" })).rejects.toMatchObject({
       code: ERROR_CODES.UNAUTHORIZED,
       message: "Wallet changed while awaiting approval",
     });
     expect(requestUserApproval).toHaveBeenCalledTimes(1);
     expect(approveOrigin).not.toHaveBeenCalled();
-    expect(perms["https://dapp.example"]).toBeUndefined();
+    expect(perms[DAPP]).toBeUndefined();
   });
 
   it("dusk_sendTransaction persists unclear tx metadata with connectRequestId and invokes onExecuteError on ambiguous send failure", async () => {
@@ -2533,7 +2083,7 @@ describe("background rpc handler", () => {
 
     await expect(
       customRpc(
-        "https://dapp.example",
+        DAPP,
         {
           method: "dusk_sendTransaction",
           params: {
@@ -2545,7 +2095,7 @@ describe("background rpc handler", () => {
         },
         {
           onExecuteError,
-          txMetaExtras: { connectRequestId: "req-ambiguous-1", siteOrigin: "https://dapp.example" },
+          txMetaExtras: { connectRequestId: "req-ambiguous-1", siteOrigin: DAPP },
         }
       )
     ).rejects.toThrow("Connection reset after broadcast");
@@ -2557,7 +2107,7 @@ describe("background rpc handler", () => {
         status: "unknown",
         recoveryReason: "handover_unclear",
         connectRequestId: "req-ambiguous-1",
-        siteOrigin: "https://dapp.example",
+        siteOrigin: DAPP,
         signedTx: "deadbeef",
         nonce: "7",
       }),
@@ -2566,8 +2116,7 @@ describe("background rpc handler", () => {
   });
 
   it("pins request.expected (chainId and account) on signing and sending RPCs before and after approval", async () => {
-    const handleRpc = await freshRpc();
-    const origin = "https://dapp.example";
+    const origin = DAPP;
     perms[origin] = { accountIndex: 0, grants: { publicAccount: true } };
     // Simulate a pinned integer settings.chainId to ensure CAIP-2 comparison uses chainIdFromNodeUrl.
     settings = {

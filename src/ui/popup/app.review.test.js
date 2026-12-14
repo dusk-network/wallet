@@ -1,13 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT as A, SECOND as B, makeOverview } from "../test-helpers/wallet.js";
+import { ANDROID_WEBVIEW, exactly, flush as drain, freezeDate, messages, visibility } from "../test-helpers/dom.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
+import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, visibleText } from "../testing/fakeDom.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 // Deposits' arrivals, read as the popup draws: held for wallet B, to stop a
@@ -20,20 +18,11 @@ vi.mock("../../shared/bridgeArrival.js", async (importOriginal) => ({
   }),
 }));
 
-const A =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const B =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const TO =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck929";
-const wallet = (account, key) => ({
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: "https://testnet.nodes.dusk.network",
+const wallet = (account, key) => makeOverview({
   accounts: [account],
   accountCount: 1,
-  selectedAccountIndex: 0,
   balance: { value: "1500000000000" },
   shieldedBalance: { value: "0", spendable: "0" },
   txs: [],
@@ -50,9 +39,7 @@ afterEach(() => {
   arrivals.gate = null;
 });
 
-const flush = async () => {
-  for (let i = 0; i < 8; i++) await settle();
-};
+const flush = () => drain(8);
 
 // A Review's Confirm, whatever it says: the one button at the Review's end (FormControls.js reviewActions).
 const confirmOf = (root) => root.querySelector(".review-actions button");
@@ -66,9 +53,6 @@ const paymentStatus = (t) => {
   const el = t.app.querySelector(".tx-hero-status");
   return el ? { ok: el.classList.contains("is-ok"), word: el.textContent } : null;
 };
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // What a row says, found by its label (a string, or a pattern for a label that may be worded otherwise); null for none.
 const rowValue = (root, label) => {
   const row = root.querySelectorAll(".kv").find((kv) => {
@@ -83,8 +67,6 @@ const finalStep = (t) => {
   return step ? { done: step.classList.contains("is-done"), sub: step.querySelector(".step-sub")?.textContent ?? "" } : null;
 };
 
-// The popup on `route` with wallet A open; `t.open` is what the wallet's
-// overview says, `t.deliver` the wallet's own messages to the popup.
 // The extension's session store, which outlives a popup: what's in `kept`, as browser.storage.session holds it.
 const sessionArea = (kept) => ({
   get: async (key) => Object.fromEntries([key].flat().filter((k) => kept.has(k)).map((k) => [k, structuredClone(kept.get(k))])),
@@ -102,14 +84,15 @@ const pageSession = (kept = new Map()) => {
   return kept;
 };
 
+// The popup on `route` with wallet A open; `t.open` is what the wallet's
+// overview says, `t.deliver` the wallet's own messages to the popup.
 async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session, nav } = {}) {
   const dom = installPopupDom({ pill: false });
-  const { app } = dom;
   if (history) dom.window.history = history(dom.window);
   // The app on an Android phone: Tauri's bridge to the wrapper.
   if (tauri) {
     dom.window.__TAURI_INTERNALS__ = tauri;
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36" });
+    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: ANDROID_WEBVIEW });
   }
   // `nav`: the full page's tabs and brand (full.html), each going to its page.
   if (nav) {
@@ -125,45 +108,48 @@ async function popupOn(route, extra = {}, answer = async () => undefined, { hist
     brand.className = "brand-home";
     dom.document.body.append(tabs, brand);
   }
-  let onMessage = null;
-  vi.stubGlobal("browser", {
-    runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
+  const browser = {
     // `tab`: the page in a tab of its own, as the extension's full page.
     ...(tab ? { tabs: { getCurrent: async () => tab } } : {}),
     // `session`: the extension's session store, as it outlives the page.
     ...(session ? { storage: { session: sessionArea(session) } } : {}),
-  });
-  vi.resetModules();
-  const { send } = await import("../../wallet/bus.js");
-  const t = { dom, app, send, open: wallet(A, "wa") };
-  send.mockReset();
-  send.mockImplementation(async (message) => {
+  };
+  const t = { dom, app: dom.app, open: wallet(A, "wa") };
+  const respond = async (message) => {
     const answered = await answer(message, t);
     if (answered !== undefined) return answered;
     if (message.type === "DUSK_UI_OVERVIEW") return t.open;
     if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { ok: true, result: { min: "1", median: "1", max: "1" } };
     if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ab".repeat(32) } };
     return { ok: true, result: null };
-  });
-  const { state } = await import("./state.js");
-  Object.assign(state, { route, ...extra });
-  const { render } = await import("./app.js");
-  await render();
+  };
+  return Object.assign(t, await mountPopupApp(dom, { initial: { route, ...extra }, answer: respond, browser, turns: 8 }));
+}
+
+const review = () => ({
+  addressBook: { loaded: true, items: [] },
+  draft: { to: TO, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" },
+});
+
+async function refresh(t) {
+  await t.render({ forceRefresh: true });
   await flush();
-  return Object.assign(t, {
-    state,
-    render,
-    deliver: (message, sender = {}, sendResponse = () => {}) => onMessage(message, sender, sendResponse),
-    asked: (type) => send.mock.calls.map(([m]) => m).filter((m) => m.type === type),
-  });
+}
+
+async function pressAndWait(button) {
+  button.click();
+  await flush();
+}
+
+const sendField = (t, name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
+async function openSend(t) {
+  await pressAndWait(t.app.querySelectorAll("button").find((b) => b.textContent === "Send" && b.closest(".action-bar, .dashboard-top-actions")));
+  expect(t.state.route).toBe("send");
 }
 
 describe("a Review drawn for wallet A, with wallet B opened in another window", () => {
   it("sends nothing from the old Confirm pressed while the popup reads B but still shows A", async () => {
-    const t = await popupOn("confirm", {
-      addressBook: { loaded: true, items: [] },
-      draft: { to: TO, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" },
-    });
+    const t = await popupOn("confirm", review());
     const { app, send, state } = t;
     const confirm = confirmOf(app);
     expect(confirm).toBeTruthy();
@@ -179,12 +165,11 @@ describe("a Review drawn for wallet A, with wallet B opened in another window", 
     expect(app.contains(confirm)).toBe(true);
 
     pastClickGuard();
-    confirm.click();
-    await flush();
+    await pressAndWait(confirm);
     arrivals.gate.resolve();
     await flush();
 
-    expect(send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
+    expect(messages(send, "DUSK_UI_SEND_TX")).toEqual([]);
     expect([state.route, state.sent?.phase]).toEqual(["sent", "not_sent"]);
     // With why.
     expect(state.sent?.error).toBeTruthy();
@@ -192,10 +177,6 @@ describe("a Review drawn for wallet A, with wallet B opened in another window", 
 });
 
 describe("a Review's Confirm, the moment the Review is up", () => {
-  const review = () => ({
-    addressBook: { loaded: true, items: [] },
-    draft: { to: TO, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" },
-  });
   const confirm = (t) => confirmOf(t.app);
 
   it("ignores a click as a double-click on Review lands there, sends one a moment later, and a redraw doesn't hold it again", async () => {
@@ -204,16 +185,14 @@ describe("a Review's Confirm, the moment the Review is up", () => {
     t.state.route = "confirm";
     await t.render();
     await flush();
-    confirm(t).click();
-    await flush();
+    await pressAndWait(confirm(t));
     expect([t.asked("DUSK_UI_SEND_TX"), t.state.route, confirm(t).disabled]).toEqual([[], "confirm", false]);
 
     // A moment on, drawn again meanwhile (a poll), it's the same Review: Confirm sends.
     pastClickGuard();
     await t.render();
     await flush();
-    confirm(t).click();
-    await flush();
+    await pressAndWait(confirm(t));
     expect(t.asked("DUSK_UI_SEND_TX")).toHaveLength(1);
   });
 
@@ -221,31 +200,24 @@ describe("a Review's Confirm, the moment the Review is up", () => {
     const t = await popupOn("confirm", review());
     pastClickGuard();
     t.open = { ...wallet(A, "wa"), isUnlocked: false };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     expect(confirm(t)).toBeNull();
 
     pastClickGuard();
     t.open = wallet(A, "wa");
-    await t.render({ forceRefresh: true });
-    await flush();
-    confirm(t).click();
-    await flush();
+    await refresh(t);
+    await pressAndWait(confirm(t));
     expect(t.asked("DUSK_UI_SEND_TX")).toEqual([]);
 
     pastClickGuard();
-    confirm(t).click();
-    await flush();
+    await pressAndWait(confirm(t));
     expect(t.asked("DUSK_UI_SEND_TX")).toHaveLength(1);
   });
 });
 
 describe("a Review's From line", () => {
   it("names the wallet the Review was drawn for, which its Confirm sends from", async () => {
-    const t = await popupOn("confirm", {
-      addressBook: { loaded: true, items: [] },
-      draft: { to: TO, privacy: "public", amountDusk: "1", amountLux: "1000000000", memo: "" },
-    });
+    const t = await popupOn("confirm", review());
     const from = () => rowValue(t.app.querySelector(".send-review"), "From");
     expect(from()).toBe("Wallet 1 · Profile 1 · Public");
 
@@ -255,8 +227,7 @@ describe("a Review's From line", () => {
     await flush();
     expect(from()).toBe("Wallet 2 · Profile 1 · Public");
     pastClickGuard();
-    confirmOf(t.app).click();
-    await flush();
+    await pressAndWait(confirmOf(t.app));
     expect(t.asked("DUSK_UI_SEND_TX")).toEqual([expect.objectContaining({ walletId: B })]);
   });
 });
@@ -337,8 +308,7 @@ describe("a payment Home says wasn't sent, its Review closed", () => {
     const first = await popupOn("home", { addressBook: { loaded: true, items: [] } }, undefined, { session });
     first.open = { ...first.open, waitingSends: [unsent] };
     await first.render({ forceRefresh: true });
-    first.app.querySelectorAll(".home-waiting--unsent button").find((b) => b.textContent === "Send it now").click();
-    await flush();
+    await pressAndWait(first.app.querySelectorAll(".home-waiting--unsent button").find((b) => b.textContent === "Send it now"));
     expect(first.state.route).toBe("confirm");
     first.dom.window.dispatchEvent(fakeEvent("pagehide"));
     await flush();
@@ -362,19 +332,16 @@ describe("a payment Home says wasn't sent, its Review closed", () => {
     const backFromReview = async (edit) => {
       pageSession();
       const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, withUnsent, { session });
-      t.app.querySelectorAll(".home-waiting--unsent button").find((b) => b.textContent === "Send it now").click();
-      await flush();
+      await pressAndWait(t.app.querySelectorAll(".home-waiting--unsent button").find((b) => b.textContent === "Send it now"));
       expect(t.state.route).toBe("confirm");
-      t.app.querySelector(".subnav-back").click();
-      await flush();
+      await pressAndWait(t.app.querySelector(".subnav-back"));
       expect(t.state.route).toBe("send");
       if (edit) {
         field(t, "Amount").value = "0.2";
         field(t, "Amount").dispatchEvent(fakeEvent("input"));
       }
       // The popup closed: out of sight, then gone.
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       t.dom.window.dispatchEvent(fakeEvent("pagehide"));
       await flush();
       pageSession();
@@ -419,28 +386,20 @@ describe("a half-typed Send", () => {
   it("is gone once it's sent", async () => {
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null });
     const button = (text) => t.app.querySelectorAll("button").find((b) => b.textContent === text);
-    const field = (name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
+    const field = (name) => sendField(t, name);
     const type = (name, value) => {
       field(name).value = value;
       field(name).dispatchEvent(fakeEvent("input"));
     };
-    const openSend = async () => {
-      t.app.querySelectorAll("button").find((b) => b.textContent === "Send" && b.closest(".action-bar, .dashboard-top-actions")).click();
-      await flush();
-      expect(t.state.route).toBe("send");
-    };
-    await openSend();
+    await openSend(t);
     type("To", B);
     type("Amount", "0.02");
-    button("Review").click();
-    await flush();
+    await pressAndWait(button("Review"));
     pastClickGuard();
-    confirmOf(t.app).click();
-    await flush();
+    await pressAndWait(confirmOf(t.app));
     expect(t.asked("DUSK_UI_SEND_TX")).toHaveLength(1);
-    button("Done").click();
-    await flush();
-    await openSend();
+    await pressAndWait(button("Done"));
+    await openSend(t);
     expect(["To", "Amount"].map((name) => field(name).value)).toEqual(["", ""]);
   });
 });
@@ -451,13 +410,8 @@ describe("a request's Send", () => {
   it("isn't kept once left with Back, and leaves nothing to pay on another network", async () => {
     let history;
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, undefined, { history: (win) => (history = pageHistory(win)) });
-    const field = (name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
+    const field = (name) => sendField(t, name);
     const values = () => ["To", "Amount", "Memo"].map((name) => field(name).value);
-    const openSend = async () => {
-      t.app.querySelectorAll("button").find((b) => b.textContent === "Send" && b.closest(".action-bar, .dashboard-top-actions")).click();
-      await flush();
-      expect(t.state.route).toBe("send");
-    };
     const { makePaymentLink } = await import("@dusk-network/app-core/payment-links");
     const pasteLink = async () => {
       field("To").value = makePaymentLink({ amount: "0.02", memo: "satay", network: "testnet", to: B }).dusk;
@@ -465,18 +419,16 @@ describe("a request's Send", () => {
       await flush();
       expect(values()).toEqual([B, "0.02", "satay"]);
     };
-    await openSend();
+    await openSend(t);
     await pasteLink();
     // What the link filled in says so, with the network it pays on.
     const filledNote = () => visibleText(t.app.querySelector(".send-filled-note"));
     // Edited, and Review and back, it's still the link's.
     field("Memo").value = "satay twice";
     field("Memo").dispatchEvent(fakeEvent("input"));
-    t.app.querySelectorAll("button").find((b) => b.textContent === "Review").click();
-    await flush();
+    await pressAndWait(t.app.querySelectorAll("button").find((b) => b.textContent === "Review"));
     expect(t.state.route).toBe("confirm");
-    t.app.querySelector(".subnav-back").click();
-    await flush();
+    await pressAndWait(t.app.querySelector(".subnav-back"));
     expect(values()).toEqual([B, "0.02", "satay twice"]);
     expect(filledNote()).toMatch(/Testnet/);
     // Amélie's and Chen's: the phone's Back threw the link's payment away without a word. It asks.
@@ -488,8 +440,7 @@ describe("a request's Send", () => {
     await flush();
     expect([question(t), t.state.route, ...values(), history.closed]).toEqual([null, "send", B, "0.02", "satay twice", false]);
     // Asked again, Stay keeps it too.
-    t.app.querySelector(".subnav-back").click();
-    await flush();
+    await pressAndWait(t.app.querySelector(".subnav-back"));
     stay(t);
     await flush();
     expect([question(t), t.state.route, ...values()]).toEqual([null, "send", B, "0.02", "satay twice"]);
@@ -499,15 +450,14 @@ describe("a request's Send", () => {
     leave(t);
     await flush();
     expect(t.state.route).toBe("home");
-    await openSend();
+    await openSend(t);
     expect(values()).toEqual(["", "", ""]);
     expect(filledNote()).toBe("");
 
     await pasteLink();
     // Mainnet, the form still open: nothing of the request stays to pay there.
     t.open = { ...t.open, nodeUrl: "https://nodes.dusk.network", networkName: "Mainnet" };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     expect([t.state.route, ...values()]).toEqual(["send", "", "", ""]);
     // Saying why, the only thing said under the fields: the request's network, Testnet, and the one it's on, Mainnet,
     // each in its place; and as the wallet's own words have it.
@@ -582,7 +532,7 @@ describe("a request link the extension's tab opened with", () => {
     const t = await popupOn("send", { addressBook: { loaded: true, items: [] } }, undefined, {
       history: (win) => (history = addressedHistory(win, `/full.html?route=send&link=${encodeURIComponent(link)}`)),
     });
-    const field = (name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
+    const field = (name) => sendField(t, name);
     expect(["To", "Amount", "Memo"].map((name) => field(name).value)).toEqual([B, "0.02", "Cadeau"]);
     return { t, history, button: (text) => t.app.querySelectorAll("button").find((b) => b.textContent === text) };
   };
@@ -788,13 +738,11 @@ describe("coming back to the wallet during a payment", () => {
     const { WENT_AFTER_ALL_TEXT } = await import("./views/sent.js");
     const toast = () => t.dom.document.body.querySelector(".toast")?.textContent ?? "";
     const back = async () => {
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       await flush();
     };
     t.open = { ...t.open, txs: [record] };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     // Listed nowhere: no row of it, nor a word that it's not sent yet.
     expect(t.app.querySelectorAll(".tx-row")).toEqual([]);
     expect(t.app.textContent).not.toContain("Held");
@@ -833,8 +781,7 @@ describe("coming back to the wallet during a payment", () => {
     expect(t.asked("DUSK_UI_RECHECK_TX")).toEqual([]);
 
     // Home pressed, then back once it's through: the page shows again.
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "visible");
     await flush();
     expect(t.asked("DUSK_UI_RECHECK_TX").map((m) => m.hash)).toEqual([HASH]);
     // Completed, with its real fee.
@@ -866,8 +813,7 @@ describe("the app on a phone", () => {
     const values = (t) => ["To", "Amount", "Memo"].map((name) => field(t, name)?.value);
     const filled = { to: B, amountDusk: "0.01", memo: "Deep link test", requestChainId: "dusk:2", filledFrom: "link", filledIn: true };
     const open = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: filled }, undefined, { tauri: tauriBridge() });
-    open.dom.document.visibilityState = "hidden";
-    open.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(open.dom.document, "hidden");
     // Kept on the phone for that: the payment, never a password.
     expect(JSON.stringify([...kept.values()])).toContain(B);
     expect(JSON.stringify([...kept.values()])).not.toMatch(/password/i);
@@ -879,13 +825,11 @@ describe("the app on a phone", () => {
     expect(visibleText(back.app.querySelector(".send-filled-note"))).toMatch(/Testnet/);
 
     // Left with Back, once Leave is pressed: the next Send, begun by hand on Home, is empty.
-    back.app.querySelector(".subnav-back").click();
-    await flush();
+    await pressAndWait(back.app.querySelector(".subnav-back"));
     leave(back);
     await flush();
     expect(back.state.route).toBe("home");
-    back.app.querySelectorAll("button.action-btn").find((b) => b.textContent.trim() === "Send").click();
-    await flush();
+    await pressAndWait(back.app.querySelectorAll("button.action-btn").find((b) => b.textContent.trim() === "Send"));
     expect(back.state.route).toBe("send");
     expect(values(back)).toEqual(["", "", ""]);
   });
@@ -913,10 +857,8 @@ describe("the app on a phone", () => {
     // What was read while the app was away: the node offline, the send not heard of.
     t.open = { ...t.open, txs: [record], networkStatus: { nodeStatus: "offline", nodeUrl: t.open.nodeUrl } };
     const comeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -998,11 +940,9 @@ describe("the app on a phone", () => {
       (m.sent !== null && (m.sent !== "sent" || !/look/i.test(m.step))) ||
       (m.payment !== null && (m.payment.ok !== completed.ok || m.payment.word !== completed.word));
     const leaveAndComeBack = async (how) => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       away = how;
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       shown.push(now());
       for (let i = 0; i < 6; i++) {
         await flush();
@@ -1060,10 +1000,8 @@ describe("the app on a phone", () => {
     };
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, answer, { tauri: bridge });
     const comeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -1108,10 +1046,8 @@ describe("the app on a phone", () => {
     t.open = { ...t.open, txs: [record] };
     await t.render({ forceRefresh: true });
     const leaveAndComeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -1143,8 +1079,7 @@ describe("the app on a phone", () => {
     const kept = new Map();
     vi.stubGlobal("localStorage", { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) });
     const typed = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: { to: B, amountDusk: "0.02", memo: "satay" } }, undefined, { tauri: tauriBridge() });
-    typed.dom.document.visibilityState = "hidden";
-    typed.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(typed.dom.document, "hidden");
     // Opened on another profile: not its Send.
     const profileTwo = async (message, t) => (message.type === "DUSK_UI_OVERVIEW" ? { ...t.open, selectedAccountIndex: 1 } : undefined);
     const other = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, profileTwo, { tauri: tauriBridge() });
@@ -1155,14 +1090,11 @@ describe("the app on a phone", () => {
     t.state.route = "confirm";
     await t.render();
     await flush();
-    t.dom.document.visibilityState = "hidden";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "hidden");
+    visibility(t.dom.document, "visible");
     await flush();
     pastClickGuard();
-    confirmOf(t.app).click();
-    await flush();
+    await pressAndWait(confirmOf(t.app));
     expect(t.asked("DUSK_UI_SEND_TX")).toHaveLength(1);
     const after = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, undefined, { tauri: tauriBridge() });
     expect(after.state.route).toBe("home");
@@ -1180,13 +1112,11 @@ describe("the app on a phone", () => {
     };
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, locks, { tauri: bridge });
     const hide = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       await flush();
     };
     const show = async () => {
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       await flush();
     };
     // Off, as it starts: nothing locks.
@@ -1240,19 +1170,16 @@ describe("the app on a phone", () => {
     const t = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: filled }, locks, { tauri: tauriBridge() });
     t.open = { ...t.open, lockOnLeave: true };
     await t.render({ forceRefresh: true });
-    const field = (name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
+    const field = (name) => sendField(t, name);
     expect(["To", "Amount", "Memo"].map((name) => field(name).value)).toEqual([B, "0.01", "Deep link test"]);
 
-    t.dom.document.visibilityState = "hidden";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "hidden");
     await flush();
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "visible");
     await flush();
     expect(t.asked("DUSK_UI_LOCK")).toHaveLength(1);
     t.app.querySelector("#unlock-password").value = "the password";
-    t.app.querySelectorAll("button").find((b) => b.textContent === "Unlock").click();
-    await flush();
+    await pressAndWait(t.app.querySelectorAll("button").find((b) => b.textContent === "Unlock"));
     expect(t.state.route).toBe("send");
     expect(["To", "Amount", "Memo"].map((name) => field(name).value)).toEqual([B, "0.01", "Deep link test"]);
     // Still said to be the link's, for the network it pays on.
@@ -1264,7 +1191,7 @@ describe("the app on a phone", () => {
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, undefined, { tauri: bridge });
     await flush();
     // Send's fields, each by its name: undefined while Send isn't drawn.
-    const values = () => ["To", "Amount", "Memo"].map((name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name)?.value);
+    const values = () => ["To", "Amount", "Memo"].map((name) => sendField(t, name)?.value);
     expect(t.state.route).toBe("send");
     expect(values()).toEqual([B, "0.01", "Deep link test"]);
 
@@ -1306,8 +1233,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
   const opened = async (link, answers = {}) => {
     const bridge = tauriBridge({ "plugin:deep-link|get_current": [link], ...answers });
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, async (message) => (message.type === "DUSK_UI_OVERVIEW" ? fresh : undefined), { tauri: bridge });
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     return { t, bridge };
   };
   const waiting = (t) => {
@@ -1318,8 +1244,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
   afterEach(() => vi.useRealTimers());
 
   it("says on the setup screen that a payment link waits, for which network and since when, or hands it to the browser", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 17, 7, 2));
+    freezeDate(new Date(2026, 10, 17, 7, 2));
     const { t } = await opened(WEB, { open_in_browser: true });
     expect(t.state.route).toBe("onboard_welcome");
     // Chen's: it didn't say Testnet; Sofía's: nor when it was opened.
@@ -1328,8 +1253,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
     expect(t.state.draft).toMatchObject({ to: B, memo: "Les tulipes", linkSetup: true });
     // Open in browser instead: handed to the phone's browser, never to the app, which Android gives these links to,
     // and nothing of it left here to pay too.
-    t.app.querySelector(".onboard-link button").click();
-    await flush();
+    await pressAndWait(t.app.querySelector(".onboard-link button"));
     expect(t.dom.window.__TAURI_INTERNALS__.invoke).toHaveBeenCalledWith("open_in_browser", { url: WEB }, undefined);
     expect([waiting(t), t.state.draft]).toEqual(["", null]);
   });
@@ -1349,8 +1273,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
       vi.setSystemTime(new Date(2026, 10, 17, 7, 2 + minutes));
       t.send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? { ...t.open, nodeUrl: "https://testnet.nodes.dusk.network" } : message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { ok: true, result: { min: "1", median: "1", max: "1" } } : { ok: true, result: null }));
       t.state.route = "send";
-      await t.render({ forceRefresh: true });
-      await flush();
+      await refresh(t);
       if (filled) {
         expect(t.state.route).toBe("send");
         // For which network, and when the link was opened.
@@ -1365,8 +1288,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
 
   it("offers a dusk: link to the browser as its web wallet's link", async () => {
     const { t } = await opened(`dusk:public-${B}@dusk:2?amount=0.001&memo=Les+tulipes`, { open_in_browser: true });
-    t.app.querySelector(".onboard-link button").click();
-    await flush();
+    await pressAndWait(t.app.querySelector(".onboard-link button"));
     expect(t.dom.window.__TAURI_INTERNALS__.invoke).toHaveBeenCalledWith("open_in_browser", { url: WEB }, undefined);
   });
 });
@@ -1392,8 +1314,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
   };
   const unlock = async (t) => {
     t.app.querySelector("#unlock-password").value = "the password";
-    t.app.querySelectorAll("button").find((b) => b.textContent === "Unlock").click();
-    await flush();
+    await pressAndWait(t.app.querySelectorAll("button").find((b) => b.textContent === "Unlock"));
   };
   // What Send says of what the link filled in.
   const filledNote = (t) => visibleText(t.app.querySelector(".send-filled-note"));
@@ -1403,8 +1324,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
   // Sofía's: a link opened while the wallet was locked filled Send in after a later unlock from the app's icon, even
   // one opened long before by someone else on a shared phone, saying nothing of where or when it came from.
   it("says on Send when it was opened, once unlocked within ten minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 15, 23, 59));
     await unlock(t);
@@ -1417,8 +1337,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
 
   // Astra's: unlocked at minute 8 and the form edited, a redraw at minute 10 threw the payment away.
   it("keeps it once it opened after an unlock in time, edited, through redraws past ten minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 15, 23, 59));
     await unlock(t);
@@ -1426,16 +1345,14 @@ describe("a payment link opened in the app while the wallet's locked", () => {
     memo().value = "Factura 2026-153, paid";
     memo().dispatchEvent(fakeEvent("input"));
     vi.setSystemTime(new Date(2026, 10, 16, 0, 5));
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     expect([t.state.route, t.app.querySelector(".to-input-wrap textarea").value, memo().value]).toEqual(["send", B, "Factura 2026-153, paid"]);
     expect(filledNote(t)).toMatch(/Testnet/);
     expect(filledNote(t)).toMatch(exactly("23:51"));
   });
 
   it("goes Home as usual on an unlock past ten minutes, the link's payment gone", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 16, 0, 2));
     await unlock(t);
@@ -1458,7 +1375,7 @@ describe("a request link handed to the wallet's tab open already", () => {
       },
       tab: { id: 7 },
     });
-    const values = () => ["To", "Amount", "Memo"].map((name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name)?.value);
+    const values = () => ["To", "Amount", "Memo"].map((name) => sendField(t, name)?.value);
     const answered = vi.fn();
 
     // Another tab's link: this page's left as it is.
@@ -1487,7 +1404,7 @@ describe("a request link handed to a wallet tab opened with another", () => {
       history: (win) => (history = addressedHistory(win, `/full.html?route=send&link=${encodeURIComponent(before)}`)),
       tab: { id: 7 },
     });
-    const values = () => ["To", "Amount", "Memo"].map((name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name)?.value);
+    const values = () => ["To", "Amount", "Memo"].map((name) => sendField(t, name)?.value);
     expect(values()).toEqual([B, "0.02", "Cadeau"]);
     t.deliver({ type: "DUSK_UI_OPEN_LINK", tabId: 7, link: handed }, {}, vi.fn());
     await flush();
@@ -1517,8 +1434,7 @@ describe("a field typed in while the wallet draws its screen again", () => {
     field.value = "sa";
     field.dispatchEvent(fakeEvent("input"));
     t.open = { ...t.open, isUnlocked: false };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     expect(t.app.contains(field)).toBe(false);
   });
 });
@@ -1557,8 +1473,7 @@ describe("a payment held as its account sent something else while it waited", ()
     const sending = { phase: "sending", sendId: "s1", waits: true, title: "Send", amountLux: "10000000", startedAt: Date.now() - 5_000 };
     const t = await popupOn("sent", { addressBook: { loaded: true, items: [] }, sent: sending }, answer);
     t.open = { ...t.open, waitingSends: [record] };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     // What its step says: that it checks what the account sent ("Checking what your account sent…"), in the
     // wallet's own words too.
     const { CHECKING_MEANWHILE_TEXT } = await import("../lib/waiting.js");
@@ -1590,15 +1505,13 @@ describe("leaving Send or its Review by a tab or the brand", () => {
   for (const route of ["send", "confirm"]) {
     it(`asks "Leave this payment?" from ${route}: Stay keeps it, Leave clears it`, async () => {
       const t = await popupOn(route, typed(), undefined, { nav: true });
-      tab(t, "activity").click();
-      await flush();
+      await pressAndWait(tab(t, "activity"));
       expect(question(t)?.textContent).toMatch(/Leave this payment\?/);
       stay(t);
       await flush();
       expect([question(t), t.state.route, t.state.draft?.memo]).toEqual([null, route, "lunch"]);
 
-      t.dom.document.querySelector(".brand-home").click();
-      await flush();
+      await pressAndWait(t.dom.document.querySelector(".brand-home"));
       expect(question(t)).toBeTruthy();
       leave(t);
       await flush();
@@ -1608,8 +1521,7 @@ describe("leaving Send or its Review by a tab or the brand", () => {
 
   it("goes at once from a Send with nothing in it", async () => {
     const t = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: { privacy: "public" } }, undefined, { nav: true });
-    tab(t, "contacts").click();
-    await flush();
+    await pressAndWait(tab(t, "contacts"));
     expect([question(t), t.state.route]).toEqual([null, "contacts"]);
   });
 
@@ -1625,17 +1537,14 @@ describe("leaving Send or its Review by a tab or the brand", () => {
     };
     const t = await popupOn("confirm", typed(), answer, { nav: true });
     t.open = { ...t.open, sendPasswordLimit: "10000000000" };
-    await t.render({ forceRefresh: true });
-    await flush();
+    await refresh(t);
     pastClickGuard();
 
-    confirmOf(t.app).click();
-    await flush();
+    await pressAndWait(confirmOf(t.app));
     expect(resolveAsk).toBeTypeOf("function");
 
     // Clicking a tab opens "Leave this payment?" while the password check is still pending.
-    tab(t, "activity").click();
-    await flush();
+    await pressAndWait(tab(t, "activity"));
     expect(question(t)?.textContent).toMatch(/Leave this payment\?/);
 
     // Resolving the check behind the prompt must NOT send the transaction.

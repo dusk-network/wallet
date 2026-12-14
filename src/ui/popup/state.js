@@ -1,3 +1,4 @@
+import { emptyAddressBook } from "./contactVisit.js";
 import { isOptionsPage } from "./env.js";
 import { requestDraftOf } from "../lib/requestLink.js";
 import { routeFromPathname } from "../../web/routes.js";
@@ -25,37 +26,7 @@ export const ONBOARD_ROUTES = new Set([
   "onboard_import",
 ]);
 
-/**
- * The address book's state with nothing of any wallet in it: no contacts
- * read, no form filled in.
- */
-export function emptyAddressBook() {
-  return {
-    // "manage" | "pick"
-    mode: "manage",
-    // route to return to when exiting contacts
-    fromRoute: null,
-    // When picking, which route to return to after selecting
-    pickReturnRoute: null,
-    // Prefill values when adding a new contact
-    prefillAddress: "",
-    prefillName: "",
-    // UI state
-    view: "list", // "list" | "detail" | "edit"
-    query: "",
-    loaded: false,
-    loading: false,
-    error: null,
-    items: null,
-    detailId: null,
-    // edit form
-    editId: null,
-    editReturnView: "list",
-    editName: "",
-    editAddress: "",
-    editShielded: false,
-  };
-}
+export { emptyAddressBook };
 
 export const state = {
   // home | send | confirm | convert | convert_confirm | stake | stake_confirm | sozu_confirm

@@ -20,14 +20,13 @@
 
 import { contactsNamespace } from "./contactsCrypto.js";
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { keyedStore } from "./keyedStore.js";
+import { isObject, keyedStore } from "./keyedStore.js";
 
 const RECORDS = STORAGE_KEYS.CONTACTS;
 const PLAIN = STORAGE_KEYS.ADDRESS_BOOK;
 const LIMIT = 200;
 
 const { locked: one, read: readRecords } = keyedStore(RECORDS);
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /**
  * A contact, in the shape the web wallet's contacts share: a name, the

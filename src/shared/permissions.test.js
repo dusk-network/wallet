@@ -25,11 +25,15 @@ vi.mock("./storage.js", () => {
   };
 });
 
-async function loadPermissionsModule() {
-  const storageMod = await import("./storage.js");
-  const permissionsMod = await import("./permissions.js");
-  return { storageMod, permissionsMod };
-}
+let permissionsMod, storageMod;
+
+beforeEach(async () => {
+  vi.resetModules();
+  storageMod = await import("./storage.js");
+  permissionsMod = await import("./permissions.js");
+  storageMod.__resetStore();
+  vi.clearAllMocks();
+});
 
 // Two wallets' profiles, by wallet ID (each one's first public account).
 const W1 = ["w1acct0", "w1acct1"];
@@ -42,21 +46,12 @@ const grant = (accounts, index, shielded = false) => ({
 const unlocked = (accounts) => ({ isUnlocked: true, accounts, addresses: accounts.map((a) => `addr-${a}`) });
 
 describe("permissions", () => {
-  beforeEach(async () => {
-    vi.resetModules();
-    const { storageMod } = await loadPermissionsModule();
-    storageMod.__resetStore();
-    vi.clearAllMocks();
-  });
-
   it("returns empty permissions by default", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await expect(permissionsMod.getPermissions(W1[0])).resolves.toEqual({});
     await expect(permissionsMod.getPermissions()).resolves.toEqual({});
   });
 
   it("approves origin and records timestamp", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(123456);
 
     const res = await permissionsMod.approveOrigin("https://example.com", grant(W1, 1), W1[0]);
@@ -68,7 +63,6 @@ describe("permissions", () => {
   });
 
   it("needs the wallet a connection is of; without one, a disconnect is from the connections from before", async () => {
-    const { storageMod, permissionsMod } = await loadPermissionsModule();
     expect(() => permissionsMod.approveOrigin("https://example.com", grant(W1, 0))).toThrow("walletId is required");
     await permissionsMod.approveOrigin("https://example.com", grant(W1, 0), W1[0]);
     storageMod.__getStore().dusk_permissions_v1 = { "https://example.com": grant(W1, 0), "https://other.example": grant(W1, 1) };
@@ -78,13 +72,11 @@ describe("permissions", () => {
   });
 
   it("gets permission for origin", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://example.com", grant(W1, 1, true), W1[0]);
     await expect(permissionsMod.getPermissionForOrigin("https://example.com", W1[0])).resolves.toMatchObject(grant(W1, 1, true));
   });
 
   it("preserves shielded grant only when reconnecting the same profile", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://example.com", grant(W1, 1, true), W1[0]);
 
     const same = await permissionsMod.approveOrigin("https://example.com", grant(W1, 1), W1[0]);
@@ -95,7 +87,6 @@ describe("permissions", () => {
   });
 
   it("does not lose concurrent grants", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await Promise.all([
       permissionsMod.approveOrigin("https://a.example", { accountIndex: 0 }, W1[0]),
       permissionsMod.approveOrigin("https://b.example", { accountIndex: 1 }, W1[0]),
@@ -111,7 +102,6 @@ describe("permissions", () => {
   });
 
   it("revokes origin, of its wallet only", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://example.com", grant(W1, 0), W1[0]);
     await permissionsMod.approveOrigin("https://example.com", grant(W2, 0), W2[0]);
     await permissionsMod.revokeOrigin("https://example.com", W1[0]);
@@ -120,7 +110,6 @@ describe("permissions", () => {
   });
 
   it("forgets a site that disconnects itself on every wallet, and on the connections from before", async () => {
-    const { storageMod, permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://site.example", grant(W1, 0), W1[0]);
     await permissionsMod.approveOrigin("https://site.example", grant(W2, 1), W2[0]);
     await permissionsMod.approveOrigin("https://other.example", grant(W2, 0), W2[0]);
@@ -133,7 +122,6 @@ describe("permissions", () => {
   });
 
   it("clears one wallet's sites, or every wallet's for a reset", async () => {
-    const { storageMod, permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://example.com", grant(W1, 0), W1[0]);
     await permissionsMod.approveOrigin("https://example.org", grant(W1, 1), W1[0]);
     await permissionsMod.approveOrigin("https://example.org", grant(W2, 1), W2[0]);
@@ -155,7 +143,6 @@ describe("permissions", () => {
   });
 
   it("a site connected to one wallet sees nothing of another unless it's connected there too", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     const site = "https://shop.example";
     await permissionsMod.approveOrigin(site, grant(W1, 1), W1[0]);
     const seen = async (accounts) =>
@@ -173,7 +160,6 @@ describe("permissions", () => {
   });
 
   it("moves the connections from before under the wallet whose profiles they are", async () => {
-    const { storageMod, permissionsMod } = await loadPermissionsModule();
     const at = { connectedAt: 1, updatedAt: 2 };
     const legacy = {
       "https://a.example": { ...grant(W1, 0), ...at },
@@ -217,7 +203,6 @@ describe("permissionProfileState", () => {
   const status = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"] };
 
   it("gives the profile its verified .dusk name and no other profile's", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     const state = (names, shielded = false) =>
       permissionsMod.permissionProfileState(perm, status, shielded, names).profile;
 
@@ -238,7 +223,6 @@ describe("permissionProfileState", () => {
   });
 
   it("gives no profile, so no name, while locked or through a stale permission", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     const names = new Map([["acct0", "zero.dusk"], ["acct1", "one.dusk"]]);
 
     expect(permissionsMod.permissionProfileState(perm, { ...status, isUnlocked: false }, true, names)).toEqual({
@@ -257,9 +241,7 @@ describe("a connection set to last a while", () => {
   const DAY = 24 * 60 * 60_000;
   let now;
 
-  beforeEach(async () => {
-    const { storageMod } = await loadPermissionsModule();
-    storageMod.__resetStore();
+  beforeEach(() => {
     now = 1_000_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
   });
@@ -269,7 +251,6 @@ describe("a connection set to last a while", () => {
   });
 
   it("is a connection until its time is up, and after it's as if there was none", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://a.example", { ...grant(W1, 0), lastsMs: DAY }, W1[0]);
     await expect(permissionsMod.getPermissionForOrigin("https://a.example", W1[0])).resolves.toMatchObject({ lastsMs: DAY, expiresAt: now + DAY });
     now += DAY - 1;
@@ -281,7 +262,6 @@ describe("a connection set to last a while", () => {
   });
 
   it("goes on as it's set through another approval; once its time is up, the next is new", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://a.example", { ...grant(W1, 0), lastsMs: DAY }, W1[0]);
     now += 1_000;
     // Sharing more, or another profile, moves no end, whatever new sites are set to now.
@@ -299,7 +279,6 @@ describe("a connection set to last a while", () => {
   });
 
   it("is set from now, or until it's disconnected, without touching what a waiting request is checked by", async () => {
-    const { permissionsMod } = await loadPermissionsModule();
     await permissionsMod.approveOrigin("https://a.example", grant(W1, 0), W1[0]);
     const { updatedAt } = await permissionsMod.getPermissionForOrigin("https://a.example", W1[0]);
     now += 5_000;
@@ -314,7 +293,6 @@ describe("a connection set to last a while", () => {
   });
 
   it("names the next end of any wallet's, and takes out those that came, leaving the others alone", async () => {
-    const { storageMod, permissionsMod } = await loadPermissionsModule();
     await expect(permissionsMod.nextConnectionEnd()).resolves.toBeNull();
     await permissionsMod.approveOrigin("https://soon.example", { ...grant(W1, 0), lastsMs: DAY }, W1[0]);
     await permissionsMod.approveOrigin("https://later.example", { ...grant(W2, 0), lastsMs: 7 * DAY }, W2[0]);

@@ -1,5 +1,5 @@
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
-import { noteSiteRequest } from "../shared/siteRecords.js";
+import { answerApproval, approvalQueue, recordAnswer } from "../wallet/approvals.js";
 import { activeWalletId } from "../shared/wallets.js";
 import {
   getExtensionApi,
@@ -33,7 +33,8 @@ import {
  *
  * @type {Map<string, { kind: string, origin: string, params: any, shown: { walletId: string }, createdAt:number, windowId?: number, tabId?: number, backTo?: number, resolve: (v:any)=>void, reject:(e:any)=>void }>}
  */
-export const pendingApprovals = new Map();
+const queue = approvalQueue();
+export const pendingApprovals = queue.pending;
 
 const MAX_PENDING = 20;
 const APPROVAL_TTL_MS = 5 * 60_000;
@@ -43,7 +44,7 @@ const APPROVAL_TTL_MS = 5 * 60_000;
 // of the answer.
 function keepAnswer(entry, answer) {
   const walletId = entry.shown?.walletId || activeWalletId().catch(() => "");
-  noteSiteRequest(walletId, entry.origin, { kind: entry.kind, params: entry.params, answer, asked: entry.asked, id: entry.shown?.rid }).catch(() => {});
+  recordAnswer(entry, answer, walletId);
 }
 
 // Its window or its tab goes; a tab's site comes back to the front, only
@@ -233,10 +234,8 @@ const sameAsked = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? nu
 
 // `code`: the person's refusal, or a wallet that couldn't ask at all (INTERNAL).
 function rejectPending(rid, entry, message, answer = "cancelled", code = ERROR_CODES.USER_REJECTED) {
-  if (!entry) return;
-  pendingApprovals.delete(rid);
+  if (!queue.take(entry, rid)) return;
   endKept(rid, entry, { code, message }).catch(() => {});
-  clearTimeout(entry.timer);
   closeShown(entry);
   keepAnswer(entry, answer);
   entry.reject(rpcError(code, message));
@@ -290,14 +289,11 @@ export async function requestUserApproval(kind, origin, params, shown = { wallet
   // The request's ID goes with what it shows (`shown.rid`): what comes of an
   // approved send is said on that request's record, whatever the site asks after.
   const wait = (rid, entry) =>
-    new Promise((resolve, reject) => {
-      Object.assign(entry, { resolve, reject });
-      if (entry.shown && typeof entry.shown === "object") entry.shown.rid = rid;
+    queue.wait(rid, entry, () => {
       entry.timer = setTimeout(
         () => rejectPending(rid, entry, "Approval request expired", "expired"),
         Math.max(0, entry.createdAt + APPROVAL_TTL_MS - Date.now())
       );
-      pendingApprovals.set(rid, entry);
     });
 
   // Asked again after a stop: the approval still open takes it up, when it
@@ -447,30 +443,10 @@ export function bindPendingWallet(rid, walletId) {
   return false;
 }
 
-// An approval that must pass `beforeApprove` first: one at a time, and it stands
-// only while the request is still waiting.
-async function approveChecked(rid, entry, message) {
-  if (entry.checking) return { ok: false, error: "Unknown request" };
-  entry.checking = true;
-  try {
-    await entry.beforeApprove(message);
-  } catch (error) {
-    return { ok: false, error: { code: error?.code, message: error?.message ?? String(error), data: error?.data } };
-  } finally {
-    entry.checking = false;
-  }
-  if (pendingApprovals.get(rid) !== entry) return { ok: false, error: "Unknown request" };
-  return decided(rid, entry, message);
-}
-
 export function resolvePendingDecision(message) {
-  const { rid, decision } = message || {};
-  const entry = pendingApprovals.get(rid);
-  if (!entry) {
-    return { ok: false, error: "Unknown request" };
-  }
-  if (decision === "approve" && entry.beforeApprove) return approveChecked(rid, entry, message);
-  return decided(rid, entry, message);
+  const entry = pendingApprovals.get(message?.rid);
+  if (entry && message.decision === "approve") return queue.approve(entry, message, decided);
+  return queue.take(entry) ? decided(entry, message) : { ok: false, error: "Unknown request" };
 }
 
 // Approved sends shown in a tab (Firefox for Android), till their hand-over
@@ -515,11 +491,10 @@ export function closeSaidApproval(rid) {
   return true;
 }
 
-async function decided(rid, entry, message) {
+async function decided(entry, message) {
+  const { rid } = entry;
   const { decision } = message;
   const approve = decision === "approve";
-  pendingApprovals.delete(rid);
-  clearTimeout(entry.timer);
   // Answered for good before anything is signed or sent: a stop after this
   // takes nothing up again, whatever came of it. Not kept so, nothing goes.
   const noted = endKept(rid, entry, approve ? { code: 4900, message: LOST_TEXT } : REJECTED);
@@ -541,19 +516,7 @@ async function decided(rid, entry, message) {
   }
   keepAnswer(entry, approve ? "approved" : "rejected");
 
-  if (approve) {
-    // Optionally accept user edited parameters (e.g. gas overrides).
-    // If none were provided, resolve with null.
-    entry.resolve(
-      message && Object.prototype.hasOwnProperty.call(message, "approvedParams")
-        ? message.approvedParams
-        : null
-    );
-    return { ok: true };
-  }
-
-  entry.reject(rpcError(REJECTED.code, REJECTED.message));
-  return { ok: true };
+  return answerApproval(entry, message);
 }
 
 /**

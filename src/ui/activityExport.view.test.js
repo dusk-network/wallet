@@ -1,3 +1,6 @@
+import { depositEvent } from "./test-helpers/sozu.js";
+import { ACCOUNT, SECOND as SAVINGS } from "./test-helpers/wallet.js";
+import { click, exactly, freezeDate } from "./test-helpers/dom.js";
 import { CSV_COLUMNS } from "@dusk-network/app-core/export";
 import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
@@ -5,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
 import { entryOf } from "../shared/fixtures/rows.js";
-import { installFakeDom, isShown, settle, visibleText } from "./testing/fakeDom.js";
+import { installFakeDom, isShown, settle } from "./testing/fakeDom.js";
 import { recordedEvm, recordedMigration } from "./testing/recordedEvm.js";
 import { activityView } from "./popup/views/activityView.js";
 import { txDetailsView } from "./popup/views/txDetails.js";
@@ -43,8 +46,6 @@ process.env.TZ = "UTC";
 const NOW = new Date("2026-10-23T09:00:00Z");
 const NODE = "https://testnet.nodes.dusk.network";
 
-const ACCOUNT = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const SAVINGS = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 const FAUCET = "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi";
 const EVM = "0xAB84EDFFd745AF9420ac74FeC73121FBEE9fC86F";
@@ -105,8 +106,7 @@ function page(pathname) {
 const ON_MAINNET = { ov: { nodeUrl: "https://nodes.dusk.network", networkName: "Mainnet" }, shielded: { walletId: ACCOUNT, nodeUrl: "https://nodes.dusk.network", entries: [], profileIndex: 0 } };
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
+  freezeDate(NOW);
   vi.clearAllMocks();
   archive.query.mockImplementation(async () => ({}));
 });
@@ -170,10 +170,18 @@ const panel = () => body().querySelector("#activity-export");
 // Export, and Save CSV, its panel's one button: by where they are, not their words.
 const exportToggle = () => body().querySelector(".activity-export-toggle");
 const saveCsv = () => panel().querySelector("button");
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 const fieldError = () => panel().querySelectorAll(".field-error").filter(isShown).map((el) => el.textContent).join("");
+
+function openExport(options) {
+  const view = setup(options);
+  exportToggle().click();
+  return view;
+}
+
+function fullExport(options) {
+  page("/full.html");
+  return openExport(options);
+}
 
 // The file saved, by its columns' names.
 async function linesOf(i = 0) {
@@ -199,11 +207,8 @@ const pickPeriod = (value) => {
 
 describe("Activity's Export", () => {
   it("saves the whole of the profile's history, read first, in Koinly's columns", async () => {
-    page("/full.html");
-    const { actions, history } = setup();
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    const { actions, history } = fullExport();
+    await click(saveCsv());
     expect(history.sync).toHaveBeenCalled();
     expect(saved).toHaveLength(1);
     expect(saved[0].blob.type).toBe("text/csv;charset=utf-8");
@@ -236,11 +241,8 @@ describe("Activity's Export", () => {
   });
 
   it("marks a transfer between the person's own profiles, which isn't income", async () => {
-    page("/full.html");
-    setup();
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    fullExport();
+    await click(saveCsv());
     const own = (await linesOf()).find((l) => l.TxHash === "c3".repeat(32));
     expect(own).toMatchObject({ "Counterparty Name": "Profile 2", "Internal Transfer": "yes", Tag: "", Description: "Transfer to own profile Profile 2" });
   });
@@ -251,25 +253,20 @@ describe("Activity's Export", () => {
       ov: { accounts: [ACCOUNT], addresses: [ADDRESS], wallets: [{ key: "w1", n: 1, active: true, accounts: [ACCOUNT] }, { key: "w2", n: 2, name: "Savings", accounts: [SAVINGS], accountNames: { 0: "Rainy day" } }] },
     });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === "c3".repeat(32))).toMatchObject({ "Counterparty Name": "Savings · Rainy day", "Internal Transfer": "yes" });
   });
 
   it("holds a quarter, and says when there's nothing in it", async () => {
-    page("/full.html");
-    setup();
-    exportToggle().click();
+    fullExport();
     pickPeriod("2026-3");
     expect(body().querySelector("#activity-export-period").value).toBe("2026-3");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).map((l) => l.TxHash)).toEqual(["c2".repeat(32), "c3".repeat(32)]);
 
     exportToggle().click();
     pickPeriod("2025-1");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     expect(fieldError()).not.toBe("");
     // Still open, to pick another.
@@ -277,47 +274,38 @@ describe("Activity's Export", () => {
   });
 
   it("holds any dates, both days whole, and says what's wrong with them", async () => {
-    page("/full.html");
-    setup();
-    exportToggle().click();
+    fullExport();
     pickPeriod("dates");
     const day = (id, value) => {
       const input = body().querySelector(`#${id}`);
       input.value = value;
       input.dispatchEvent(new Event("input"));
     };
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(fieldError()).not.toBe("");
     day("activity-export-from", "2026-10-23");
     day("activity-export-to", "2026-10-01");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     // Round 3: said the right way round, never "The last day is after the first".
     expect(fieldError()).toBe("The first day is after the last.");
     expect(saved).toHaveLength(0);
     day("activity-export-to", "2026-10-23");
     day("activity-export-from", "2026-10-23");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     expect((await linesOf()).map((l) => l.TxHash)).toContain("c1".repeat(32));
     expect((await linesOf()).map((l) => l.TxHash)).not.toContain("c2".repeat(32));
   });
 
   it("adds the user's contact names only when asked, reading them first, and says so when it can't", async () => {
-    page("/full.html");
-    const { state, actions } = setup({ contacts: [{ name: "Marta", address: FAUCET }] });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    const { state, actions } = fullExport({ contacts: [{ name: "Marta", address: FAUCET }] });
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === "c1".repeat(32))["Counterparty Name"]).toBe("");
 
     exportToggle().click();
     choose("activity-export-contacts");
     expect(state.activityExport.withContacts).toBe(true);
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf(1)).find((l) => l.TxHash === "c1".repeat(32))["Counterparty Name"]).toBe("Marta");
 
     // The page's own read of the contacts is still out: it waits for them.
@@ -325,8 +313,7 @@ describe("Activity's Export", () => {
     const read = Promise.withResolvers();
     listAddressBook.mockReturnValueOnce(read.promise);
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(2);
     expect(saveCsv().disabled).toBe(true);
     read.resolve([{ id: "1", name: "Marta", address: FAUCET }]);
@@ -336,8 +323,7 @@ describe("Activity's Export", () => {
     // They can't be read: nothing saved, and it says so.
     listAddressBook.mockRejectedValueOnce(new Error("Wallet locked"));
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(3);
     expect(fieldError()).not.toBe("");
     // Said saved for the three files alone.
@@ -362,8 +348,7 @@ describe("Activity's Export", () => {
       },
     });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(history.sync).toHaveBeenCalledTimes(3);
     expect(history.fillDetails.mock.calls[0][0].map((e) => e.hash)).toEqual(["c2".repeat(32)]);
     expect(saved).toHaveLength(1);
@@ -382,11 +367,8 @@ describe("Activity's Export", () => {
       expect(fieldError()).toBe(CHANGED);
     };
     const exporting = async (options) => {
-      page("/full.html");
-      setup(options);
-      exportToggle().click();
-      saveCsv().click();
-      await settle();
+      fullExport(options);
+      await click(saveCsv());
     };
 
     it.each([
@@ -448,27 +430,20 @@ describe("Activity's Export", () => {
       expect(fieldError()).toMatch(/nothing was saved/i);
       expect(fieldError()).not.toMatch(/wallet changed/i);
     };
-    setup({ history: { sync: vi.fn(async () => Promise.reject(new Error("offline"))) } });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    openExport({ history: { sync: vi.fn(async () => Promise.reject(new Error("offline"))) } });
+    await click(saveCsv());
     expect(saved).toHaveLength(0);
     expectHalfRead();
 
-    setup({ history: { read: vi.fn(async () => ({ entries: [], state: {}, complete: false, coveredTo: 0 })) } });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    openExport({ history: { read: vi.fn(async () => ({ entries: [], state: {}, complete: false, coveredTo: 0 })) } });
+    await click(saveCsv());
     expect(saved).toHaveLength(0);
     expectHalfRead();
   });
 
   it("says what it left out, and that shielded activity is still coming", async () => {
-    page("/full.html");
-    const { actions } = setup({ shielded: { walletId: ACCOUNT, nodeUrl: NODE, entries: [], profileIndex: 0, pending: true }, entries: [...WHOLE, { hash: "c9".repeat(32), direction: "in", counterparty: FAUCET, payer: false, value: "5", detailsAt: 0, timestamp: null, success: null }] });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    const { actions } = fullExport({ shielded: { walletId: ACCOUNT, nodeUrl: NODE, entries: [], profileIndex: 0, pending: true }, entries: [...WHOLE, { hash: "c9".repeat(32), direction: "in", counterparty: FAUCET, payer: false, value: "5", detailsAt: 0, timestamp: null, success: null }] });
+    await click(saveCsv());
     const said = actions.showToast.mock.calls.at(-1)[0];
     // The one line left out, and the shielded activity still to come.
     expect(said).toMatch(exactly("1"));
@@ -494,17 +469,14 @@ describe("Activity's Export", () => {
         return { ok: true, status: 200, json: async () => ({ prices }) };
       })
     );
-    const { actions } = setup(ON_MAINNET);
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    const { actions } = openExport(ON_MAINNET);
+    await click(saveCsv());
     expect(asked).toEqual([]);
     expect((await linesOf()).every((l) => l["Net Worth Amount"] === "" && l["Net Worth Currency"] === "")).toBe(true);
 
     exportToggle().click();
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const lines = await linesOf(1);
     expect(lines.find((l) => l.TxHash === "c1".repeat(32))).toMatchObject({ "Net Worth Amount": "0.62500000", "Net Worth Currency": "EUR" });
     // No price near that time: its columns stay empty, and it says how many lines have none.
@@ -522,11 +494,9 @@ describe("Activity's Export", () => {
     page("/full.html");
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "de-DE" });
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 429, json: async () => ({}) })));
-    const { actions } = setup({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
-    exportToggle().click();
+    const { actions } = openExport({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     // Said: lines with no value in euros, the currency named, written here; as an extra check, by the app's own name for it.
     expect(actions.showToast.mock.calls.at(-1)[0]).toMatch(exactly("euro"));
@@ -549,11 +519,9 @@ describe("Activity's Export", () => {
         return { ok: false, status: 429, json: async () => ({}) };
       })
     );
-    setup({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
-    exportToggle().click();
+    openExport({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(asked.length).toBeGreaterThan(0);
     for (const url of asked) expect(url).toContain(`vs_currency=${vs}&from=`);
   });
@@ -564,13 +532,11 @@ describe("Activity's Export", () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "fr-FR" });
     const asked = [];
     vi.stubGlobal("fetch", vi.fn(async (url, init) => (init?.body ? rpc(url, init) : (asked.push(String(url)), { ok: true, status: 200, json: async () => ({ prices: [[SUMMER, 0.25]] }) }))));
-    const { state } = setup();
-    exportToggle().click();
+    const { state } = openExport();
     // Ticked before, as on Mainnet: Testnet's file has none all the same.
     state.activityExport.fiat = true;
     expect(body().querySelector("#activity-export-value")).toBeNull();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(asked).toEqual([]);
     expect((await linesOf()).every((l) => l["Net Worth Amount"] === "" && l["Net Worth Currency"] === "")).toBe(true);
   });
@@ -580,13 +546,11 @@ describe("Activity's Export", () => {
     setup();
     const firstBytes = async (i) => [...new Uint8Array(await saved[i].blob.arrayBuffer()).slice(0, 3)];
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await firstBytes(0)).toEqual([0x44, 0x61, 0x74]);
     exportToggle().click();
     choose("activity-export-excel");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await firstBytes(1)).toEqual([0xef, 0xbb, 0xbf]);
   });
 
@@ -695,8 +659,7 @@ describe("Activity's Export", () => {
     page("/full.html");
     vi.stubGlobal("fetch", onChains(route.chain.rpcUrl));
     const deposit = { hash: "d5".repeat(32), kind: TX_KIND.CONTRACT_CALL, contractId: duskEvmContracts(2).bridge, fnName: "depositETHToWithValue", amount: "0", deposit: "500000000", bridgeTo: owner, status: "executed", submittedAt: payout.at - 86_400_000, profileIndex: 0 };
-    const viaDuskEvm = setup({ entries: [paidOut], ov: { nodeUrl: MAINNET, networkName: "Mainnet", txs: [deposit] }, shielded: { walletId: ACCOUNT, nodeUrl: MAINNET, entries: [], profileIndex: 0 } });
-    exportToggle().click();
+    const viaDuskEvm = openExport({ ...ON_MAINNET, entries: [paidOut], ov: { ...ON_MAINNET.ov, txs: [deposit] } });
     saveCsv().click();
     await vi.waitFor(() => expect(viaDuskEvm.actions.showToast).toHaveBeenCalled());
     expect(paidThere(await linesOf()).map(([hash]) => hash)).toEqual([approval, migration]);
@@ -706,13 +669,11 @@ describe("Activity's Export", () => {
   it("says fees it couldn't read on their chains are just that, where the wallet has no other profile", async () => {
     const route = routes(networks.mainnet).find((r) => r.id === "bsc-to-dusk");
     const { migration, owner, payout } = recordedMigration;
-    const MAINNET = "https://nodes.dusk.network";
     const paidOut = { hash: payout.hash, direction: "in", counterparty: route.payoutAccount, payer: false, value: payout.value, memo: migration, timestamp: payout.at, blockHeight: 5_684_134 };
     const toastWith = async (accounts) => {
       page("/full.html");
       vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
-      const { actions } = setup({ entries: [bridgedTo(owner, payout.at - 86_400_000), paidOut], ov: { nodeUrl: MAINNET, networkName: "Mainnet", txs: [], accounts }, shielded: { walletId: ACCOUNT, nodeUrl: MAINNET, entries: [], profileIndex: 0 } });
-      exportToggle().click();
+      const { actions } = openExport({ ...ON_MAINNET, entries: [bridgedTo(owner, payout.at - 86_400_000), paidOut], ov: { ...ON_MAINNET.ov, txs: [], accounts } });
       saveCsv().click();
       await vi.waitFor(() => expect(actions.showToast).toHaveBeenCalled());
       return actions.showToast.mock.calls.at(-1)[0];
@@ -790,12 +751,10 @@ describe("Activity's Export", () => {
         const json = answer.map(([origin, sender, block_height]) => ({ origin, block_height, events: [{ target: networks.mainnet.contracts.transfer, topic: "moonlight", data: { sender, receiver: service.account, memo: hex(other) } }] }));
         return Object.fromEntries([...query.matchAll(/(m\d+): transactionsByMemo/g)].map(([, alias]) => [alias, { json }]));
       });
-    const MAINNET = "https://nodes.dusk.network";
     const exportOnce = async () => {
       page("/full.html");
       vi.stubGlobal("fetch", onChains(route.chain.rpcUrl, recorded));
-      const { actions } = setup({ entries: [bridgedTo(owner, payout.at - 86_400_000), toOther, paidOut], ov: { nodeUrl: MAINNET, networkName: "Mainnet", txs: [] }, shielded: { walletId: ACCOUNT, nodeUrl: MAINNET, entries: [], profileIndex: 0 } });
-      exportToggle().click();
+      const { actions } = openExport({ ...ON_MAINNET, entries: [bridgedTo(owner, payout.at - 86_400_000), toOther, paidOut], ov: { ...ON_MAINNET.ov, txs: [] } });
       saveCsv().click();
       await vi.waitFor(() => expect(actions.showToast).toHaveBeenCalled());
       const lines = await linesOf();
@@ -846,8 +805,7 @@ describe("Activity's Export", () => {
     const deposit = { hash: "d6".repeat(32), kind: TX_KIND.CONTRACT_CALL, contractId: duskEvmContracts(2).bridge, fnName: "depositETHToWithValue", amount: "0", deposit: "500000000", bridgeTo: other, status: "executed", submittedAt: payout.at - 43_200_000, profileIndex: 0 };
     page("/full.html");
     vi.stubGlobal("fetch", onChains(route.chain.rpcUrl, recorded));
-    const viaDuskEvm = setup({ entries: [bridgedTo(owner, payout.at - 86_400_000), paidOut], ov: { nodeUrl: MAINNET, networkName: "Mainnet", txs: [deposit] }, shielded: { walletId: ACCOUNT, nodeUrl: MAINNET, entries: [], profileIndex: 0 } });
-    exportToggle().click();
+    const viaDuskEvm = openExport({ ...ON_MAINNET, entries: [bridgedTo(owner, payout.at - 86_400_000), paidOut], ov: { ...ON_MAINNET.ov, txs: [deposit] } });
     saveCsv().click();
     await vi.waitFor(() => expect(viaDuskEvm.actions.showToast).toHaveBeenCalled());
     expect(paidThere(await linesOf())).toEqual(owners);
@@ -857,25 +815,12 @@ describe("Activity's Export", () => {
   it("makes a stake with Sozu a trade of DUSK for stDUSK, with its deposit fee, as the pool's event says it", async () => {
     page("/full.html");
     const pool = networks.testnet.sozu.fallbacks.pool;
-    // What the pool's deposit event holds: amount, fee, stake and supply, as
-    // little-endian u64s, then the account it names, a key, to 8 bytes.
-    const u64 = (n) => {
-      const bytes = [];
-      let left = BigInt(n);
-      for (let i = 0; i < 8; i += 1) {
-        bytes.push(Number(left & 0xffn).toString(16).padStart(2, "0"));
-        left >>= 8n;
-      }
-      return bytes.join("");
-    };
     const hash = "d1".repeat(32);
     archive.query.mockImplementation(async () => ({
-      h0: { json: [{ origin: hash, events: [{ target: pool, topic: "deposit", data: `${[100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}` }] }] },
+      h0: { json: [{ origin: hash, events: [{ target: pool, topic: "deposit", data: depositEvent() }] }] },
     }));
-    setup({ entries: [{ hash, kind: TX_KIND.CONTRACT_CALL, contractId: pool, counterparty: pool, fnName: "sozu_stake", value: "100000000000", fee: "5000000", timestamp: AT, blockHeight: 4_700_000 }] });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    openExport({ entries: [{ hash, kind: TX_KIND.CONTRACT_CALL, contractId: pool, counterparty: pool, fnName: "sozu_stake", value: "100000000000", fee: "5000000", timestamp: AT, blockHeight: 4_700_000 }] });
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === hash)).toMatchObject({
       "Sent Amount": "100",
       "Sent Currency": "DUSK",
@@ -888,12 +833,10 @@ describe("Activity's Export", () => {
 
   it("hands what the popup asks to a new full view tab, which makes the file once", async () => {
     page("/popup.html");
-    setup();
-    exportToggle().click();
+    openExport();
     pickPeriod("2026-3");
     choose("activity-export-contacts");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     // The popup saves nothing itself: what's asked goes to the tab it opens.
     expect(saved).toHaveLength(0);
     const [[items]] = storageSessionSet.mock.calls;
@@ -937,16 +880,12 @@ describe("Activity's Export", () => {
       delete kept[key];
     });
     page("/popup.html");
-    setup();
-    exportToggle().click();
+    openExport();
     pickPeriod("2026-3");
-    saveCsv().click();
-    await settle();
-    setup();
-    exportToggle().click();
+    await click(saveCsv());
+    openExport();
     pickPeriod("2026-4");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const handed = Object.values(kept);
     expect(handed).toHaveLength(2);
     expect(new Set(handed.map((h) => h.id)).size).toBe(2);
@@ -984,8 +923,7 @@ describe("Activity's Export", () => {
     setup();
     tabsCreate.mockRejectedValueOnce(new Error("Couldn't open a tab"));
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const [[items]] = storageSessionSet.mock.calls;
     expect(storageSessionRemove).toHaveBeenCalledWith(Object.keys(items)[0]);
     expect(close).not.toHaveBeenCalled();
@@ -1016,11 +954,8 @@ describe("A token in Activity's Export", () => {
   const lineOf = async (hash) => (await linesOf()).find((line) => line.TxHash === hash);
 
   it("is what it moved, to whom, in the file's own columns, with its fee, as the chain and the wallet say it", async () => {
-    page("/full.html");
-    setup({ ov: { txs: [record] }, entries: [called] });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    fullExport({ ov: { txs: [record] }, entries: [called] });
+    await click(saveCsv());
     expect(await lineOf(record.hash)).toMatchObject({
       "Sent Amount": "123.4567891",
       "Sent Currency": "TKN",
@@ -1033,21 +968,15 @@ describe("A token in Activity's Export", () => {
   });
 
   it("goes by the user's contact name for its recipient, only when asked", async () => {
-    page("/full.html");
-    setup({ ov: { txs: [record] }, entries: [called], contacts: [{ name: "Faucet shop", address: FAUCET }] });
-    exportToggle().click();
+    fullExport({ ov: { txs: [record] }, entries: [called], contacts: [{ name: "Faucet shop", address: FAUCET }] });
     choose("activity-export-contacts");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await lineOf(record.hash))["Counterparty Name"]).toBe("Faucet shop");
   });
 
   it("marks one to another of the person's profiles, which isn't income", async () => {
-    page("/full.html");
-    setup({ ov: { txs: [{ ...record, asset: { ...ASSET, to: SAVINGS } }] }, entries: [called] });
-    exportToggle().click();
-    saveCsv().click();
-    await settle();
+    fullExport({ ov: { txs: [{ ...record, asset: { ...ASSET, to: SAVINGS } }] }, entries: [called] });
+    await click(saveCsv());
     expect(await lineOf(record.hash)).toMatchObject({ Counterparty: SAVINGS, "Internal Transfer": "yes", "Sent Currency": "TKN" });
   });
 });
