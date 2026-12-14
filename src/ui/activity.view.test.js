@@ -397,9 +397,14 @@ describe("Home's Activity rail fold", () => {
     const state = { route: "home", addressBook: { loaded: true, items: [] } };
     const actions = { render: async () => document.body.replaceChildren(activityRail(ov, { state, actions })) };
     await actions.render();
-    for (const label of ["Hide activity", "Show activity"]) {
+    for (const [label, controls] of [
+      ["Hide activity", "home-rail-body"],
+      ["Show activity", null],
+    ]) {
       const fold = document.body.querySelector(".rail-fold");
       expect(fold.getAttribute("aria-label")).toBe(label);
+      expect(fold.getAttribute("aria-controls")).toBe(controls);
+      expect(Boolean(document.getElementById("home-rail-body"))).toBe(Boolean(controls));
       fold.focus();
       fold.click();
       await new Promise((r) => setTimeout(r, 0));

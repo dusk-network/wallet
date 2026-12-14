@@ -155,7 +155,7 @@ export function activityRail(ov, { state, actions, staking = false } = {}) {
       class: "rail-fold",
       type: "button",
       "aria-expanded": String(!folded),
-      "aria-controls": `${key}-rail-body`,
+      "aria-controls": folded ? undefined : `${key}-rail-body`,
       "aria-label": toggle,
       title: toggle,
       onclick: () => {
