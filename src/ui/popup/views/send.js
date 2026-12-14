@@ -10,7 +10,7 @@ import {
 import { TX_KIND } from "../../../shared/constants.js";
 import { bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../../../shared/bridgeCalls.js";
 import { BLOCKED_TITLE, blockedRecipient } from "../../../shared/recipientBlocklist.js";
-import { ProfileGenerator } from "@dusk/w3sper";
+import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
 import { h, setChildren } from "../../lib/dom.js";
 import { joinedAddress } from "../../lib/recipient.js";
 import { shortAddress } from "../../lib/strings.js";
@@ -706,7 +706,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   // Review follow it. True when Review can go ahead.
   const showNameAddress = (result) => {
     const recipient = nameRecipient(result);
-    const t = ProfileGenerator.typeOf(recipient);
+    const t = classifyDuskIdentifier(recipient);
     const allowed = showSelfNote(recipient);
     detectedRecipientType = t;
     const sendable = allowed && (t === "account" || shieldedCovers);
@@ -761,7 +761,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     if (String(to.value || "").trim() !== v) return false;
     // The transfer type follows from the address it sends to, as for a pasted one.
     const recipient = result.ok ? nameRecipient(result) : "";
-    const t = recipient ? ProfileGenerator.typeOf(recipient) : null;
+    const t = recipient ? classifyDuskIdentifier(recipient) : null;
     if (t !== "account" && t !== "address") {
       shownName = null;
       hideRecipientBadge(toTypePill);
@@ -918,7 +918,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   // in, from a link opened again too, as Review says it.
   const sayAgain = () => {
     const recipient = String(to.value ?? "").trim();
-    const kind = recipient ? ProfileGenerator.typeOf(recipient) : "";
+    const kind = recipient ? classifyDuskIdentifier(recipient) : "";
     let lux = null;
     try {
       lux = kind === "account" || kind === "address" ? parseDuskToLux(String(amount.value ?? "")) : null;
@@ -1087,7 +1087,7 @@ export function sendFormView(ov, { state, actions } = {}) {
           duskName = { name: result.name, nodeUrl: String(ov?.nodeUrl ?? ""), to: recipient };
         }
 
-        const recType = ProfileGenerator.typeOf(recipient);
+        const recType = classifyDuskIdentifier(recipient);
         if (recType !== "account" && recType !== "address") {
           const named = suggestionsFor(toVal);
           throw new Error(named.contacts.length ? "Tap the contact above to use it." : named.profiles.length ? "Tap the profile above to use it." : NOT_AN_ADDRESS_TEXT);
@@ -1385,7 +1385,7 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     return form;
   }
 
-  const recType = ProfileGenerator.typeOf(String(d.to || "").trim());
+  const recType = classifyDuskIdentifier(String(d.to || "").trim());
   // Public or shielded follows the recipient: Contacts can replace it after
   // the draft's privacy was set.
   const privacy = recType === "address" ? "shielded" : "public";

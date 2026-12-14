@@ -52,6 +52,20 @@ function walletOf(status) {
   return String(status.accounts?.[0] ?? "");
 }
 
+function sameUnlockSession(entry, status) {
+  if (Number.isInteger(entry?.unlockGeneration) && status?.unlockGeneration !== entry.unlockGeneration) return false;
+  if (Number.isInteger(entry?.hostGeneration) && status?.hostGeneration !== entry.hostGeneration) return false;
+  return true;
+}
+
+async function readStrictStatus(host, { markUnsent = true } = {}) {
+  try {
+    return await host.getEngineStatusStrict();
+  } catch (error) {
+    throw markUnsent ? markSent(error, { sent: false }) : error;
+  }
+}
+
 async function sendPayment(message, host) {
   const { engineCall, waitingHost, assertOwner } = host;
   const sendId = String(message.params?.kind ?? "").toLowerCase() === TX_KIND.TRANSFER ? validId(message.sendId) : "";
@@ -61,20 +75,25 @@ async function sendPayment(message, host) {
   let granted;
   // Take the password ticket before queuing. Recheck its terms under the
   // lifecycle lock on each new signature, even after the ticket expires.
-  const taking = await host.getEngineStatus();
-  if (taking?.isUnlocked && (!expected || expected === walletOf(taking))) {
+  const entry = host.entryStatus ?? await readStrictStatus(host);
+  if (entry?.isUnlocked && (!expected || expected === walletOf(entry))) {
     granted = await sendPasswordOnce(await sendParams(reviewed, host), undefined, {
-      ticket, walletId: walletOf(taking), nodeUrl: (await getSettings()).nodeUrl,
+      ticket, walletId: walletOf(entry), nodeUrl: (await getSettings()).nodeUrl,
     });
   }
 
   let made;
   const attempt = ({ waited = false, resend = false, found = null } = {}) => host.lifecycle(async () => {
     assertOwner();
-    const status = await host.getEngineStatus();
+    const status = await readStrictStatus(host, { markUnsent: !found && !resend });
     const walletId = walletOf(status);
     if (expected && expected !== walletId) {
       throw rpcError(ERROR_CODES.UNAUTHORIZED, "The wallet changed while you reviewed it.");
+    }
+    // A confirmed handover (`found`) only records what is already on-chain.
+    // A stale `resend` marks `gone: true` so waitingSends ends it and unblocks the queue.
+    if (!found && (!entry?.isUnlocked || !sameUnlockSession(entry, status))) {
+      throw markSent(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked"), resend ? { sent: false, gone: true } : { sent: false });
     }
     const txEpoch = await getTxEpoch();
     const write = { epoch: txEpoch, ...host.submissionWrite };
@@ -130,9 +149,15 @@ async function sendPayment(message, host) {
 // Replay the exact bytes only for a transaction the node never saw. Keep
 // following an ambiguous handover until either it or another uses its nonce.
 async function resendPayment(hash, host) {
+  const entry = host.entryStatus ?? await readStrictStatus(host);
+  if (!entry?.isUnlocked) throw markSent(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked"), { sent: false });
   const { record, result, txEpoch } = await host.lifecycle(async () => {
     host.assertOwner();
-    const walletId = walletOf(await host.getEngineStatusStrict());
+    const status = await readStrictStatus(host);
+    const walletId = walletOf(status);
+    if (!sameUnlockSession(entry, status)) {
+      throw markSent(rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked"), { sent: false });
+    }
     const meta = await getTxMeta(hash);
     if (!meta?.signedTx || meta.status !== "unsent" || meta.dontSendAt || String(meta.walletId ?? "") !== walletId) {
       throw rpcError(ERROR_CODES.INVALID_PARAMS, "This send can't be sent again from here.");
@@ -143,6 +168,7 @@ async function resendPayment(hash, host) {
     const result = await host.engineCall("dusk_rebroadcastTx", {
       hex: meta.signedTx, hash, nonce: meta.nonce, account: meta.account,
       profileIndex: Number(meta.profileIndex) || 0, nodeUrl: meta.nodeUrl, at: meta.submittedAt, txEpoch,
+      ...(Number.isInteger(status?.unlockGeneration) ? { unlockGeneration: status.unlockGeneration } : {}),
     }).catch(async error => {
       if (error?.data?.replaced) await patch({ status: "not_sent", recoveryReason: "replaced", signedTx: undefined }).catch(() => {});
       else if (error?.data?.sent === "unknown") await patch({ status: "unknown", recoveryReason: "handover_unclear", lastCheckedAt: Date.now() }).catch(() => {});

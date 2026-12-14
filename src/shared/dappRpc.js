@@ -32,6 +32,7 @@ import {
   validateTypedDataParams,
 } from "@dusk/typed-data";
 import { checkPolicyLimits } from "@dusk/typed-data/policy";
+import { isAccount } from "@dusk-network/networks/account";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import {
   DAPP_LIMITS,
@@ -401,7 +402,7 @@ function validateTransferPrivacy(params) {
   }
   const to = String(params?.to ?? "").trim();
   const toType = to ? classifyDuskIdentifier(to) : "";
-  if (privacyRaw === "public" && toType !== "account") {
+  if (privacyRaw === "public" && (toType !== "account" || !isAccount(to))) {
     throw rpcError(ERROR_CODES.INVALID_PARAMS, "Public transfer requires a public recipient account");
   }
   if (privacyRaw === "shielded" && toType !== "address") {
@@ -905,6 +906,7 @@ function validateSend({ params }) {
     normalizedParams = {
       ...normalizedParams,
       privacy: validateTransferPrivacy(params),
+      to: String(params.to ?? "").trim(),
       amount: validateU64(params.amount, "amount", { required: true, allowZero: false }),
       memo: validateMemo(params.memo),
       gas: validateGasShape(params.gas),
@@ -927,10 +929,24 @@ function validateSend({ params }) {
       );
     }
 
+    let normalizedTo = normalizedParams.to;
+    if (normalizedTo !== undefined && normalizedTo !== null && normalizedTo !== "") {
+      const trimmedTo = typeof normalizedTo === "string" ? normalizedTo.trim() : "";
+      const toType = trimmedTo ? classifyDuskIdentifier(trimmedTo) : "";
+      if (privacy === "public" && (toType !== "account" || !isAccount(trimmedTo))) {
+        throw rpcError(ERROR_CODES.INVALID_PARAMS, "Public contract_call requires a public recipient account");
+      }
+      if (privacy === "shielded" && toType !== "address") {
+        throw rpcError(ERROR_CODES.INVALID_PARAMS, "Shielded contract_call requires a shielded recipient address");
+      }
+      normalizedTo = trimmedTo;
+    }
+
     validateFnArgs(normalizedParams.fnArgs);
     normalizedParams = {
       ...normalizedParams,
       privacy,
+      ...(normalizedTo !== undefined ? { to: normalizedTo } : {}),
       contractId: validateContractId(normalizedParams.contractId),
       fnName: validateFnName(normalizedParams.fnName),
       amount: validateU64(normalizedParams.amount, "amount"),

@@ -8,6 +8,13 @@ import phoenix from "./fixtures/phoenix-testnet.json";
 import { aggregateReply, envelopeCalls } from "./fixtures/multicallCodec.js";
 import { networks } from "@dusk-network/networks";
 
+const VALID_PUBLIC_ACCOUNT =
+  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
+const OFF_CURVE_PUBLIC_ACCOUNT =
+  "m6P85Y7p6eRvcJjautg8WRs54wQ6zhLDVQ5S1XdQqxF6zD72HMp9W76BYwfPXVwM4fuaUsQqUmDPaB9SEd2JdvzcLkqbUXUWqVcbYchYUpD4wXbi1TbGE6TvvyZYsufbrJL";
+const VALID_SHIELDED_ADDRESS =
+  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+
 function noteCount(value) {
   const bytes = new ArrayBuffer(8);
   new DataView(bytes).setBigUint64(0, value, true);
@@ -121,8 +128,8 @@ vi.mock("@dusk/w3sper", () => {
 
     static typeOf(value) {
       const s = String(value ?? "");
-      if (s.startsWith("addr")) return "address";
-      if (s.startsWith("acct")) return "account";
+      if (s.startsWith("addr") || s === VALID_SHIELDED_ADDRESS) return "address";
+      if (s.startsWith("acct") || s === VALID_PUBLIC_ACCOUNT || s === OFF_CURVE_PUBLIC_ACCOUNT) return "account";
       return "undefined";
     }
   }
@@ -963,7 +970,7 @@ describe("walletEngine", () => {
         await engine.getPublicBalance();
         await engine.getPublicBalance();
         expect(reads).toHaveLength(5);
-        await engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct0", amount: "1" });
+        await engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" });
         await engine.getPublicBalance();
         expect(reads).toHaveLength(6);
       } finally {
@@ -978,7 +985,7 @@ describe("walletEngine", () => {
         nonces.push(tx.nonceValue);
         return { hash: `0xhash${nonces.length}`, nonce: tx.nonceValue + 1n };
       });
-      const send = () => engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct0", amount: "1" });
+      const send = () => engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" });
       try {
         // The node still has wallet 1's first send pending: its account's nonce reads 0.
         await engine.unlockWallets({ wallets, walletKey: "w1" });
@@ -1301,7 +1308,7 @@ describe("walletEngine", () => {
     await engine.unlockWithMnemonic(MNEMONIC);
     await store.clearNotes(NETWORK_KEY, WALLET_ID, 0);
     await store.putNotesMap(NETWORK_KEY, WALLET_ID, 0, new Map([[new Uint8Array([0xaa]), new Uint8Array([0x01])]]));
-    const send = { kind: "transfer", privacy: "shielded", to: "addr0", amount: "1", profileIndex: 0 };
+    const send = { kind: "transfer", privacy: "shielded", to: VALID_SHIELDED_ADDRESS, amount: "1", profileIndex: 0 };
     const reviewed = { walletId: WALLET_ID, profileIndex: 0, account: "acct0", nodeUrl: NETWORK_KEY };
 
     await expect(
@@ -1352,7 +1359,7 @@ describe("walletEngine", () => {
     const result = await engine.sendTransaction({
       kind: "transfer",
       privacy: "public",
-      to: "acct0",
+      to: VALID_PUBLIC_ACCOUNT,
       amount: "1",
       memo: "hi",
       gas: { limit: "1", price: "1" },
@@ -1364,7 +1371,7 @@ describe("walletEngine", () => {
     const tx = globalThis.__W3SPER_LAST_EXEC_TX__;
     expect(tx).toBeTruthy();
     expect(tx.profile?.account?.toString?.()).toBe("acct1");
-    expect(tx.toValue).toBe("acct0");
+    expect(tx.toValue).toBe(VALID_PUBLIC_ACCOUNT);
     expect(tx.memoValue).toBe("hi");
   });
 
@@ -1382,20 +1389,48 @@ describe("walletEngine", () => {
     await unlockAccounts(2);
 
     await expect(
-      engine.sendTransaction({ kind: "transfer", to: "acct0", amount: "1" })
+      engine.sendTransaction({ kind: "transfer", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
     ).rejects.toThrow(/privacy is required/i);
     await expect(
-      engine.sendTransaction({ kind: "transfer", privacy: " ", to: "acct0", amount: "1" })
+      engine.sendTransaction({ kind: "transfer", privacy: " ", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
     ).rejects.toThrow(/privacy is required/i);
     await expect(
-      engine.sendTransaction({ kind: "transfer", privacy: "private", to: "acct0", amount: "1" })
+      engine.sendTransaction({ kind: "transfer", privacy: "private", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
     ).rejects.toThrow(/Invalid privacy/);
     await expect(
-      engine.sendTransaction({ kind: "transfer", privacy: "public", to: "addr0", amount: "1" })
+      engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_SHIELDED_ADDRESS, amount: "1" })
     ).rejects.toThrow(/Public transfer requires/);
     await expect(
-      engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: "acct0", amount: "1" })
+      engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: VALID_PUBLIC_ACCOUNT, amount: "1" })
     ).rejects.toThrow(/Shielded transfer requires/);
+  });
+
+  it("rejects flag-valid off-curve Moonlight recipients and padded raw recipients before openSendGate", async () => {
+    await unlockAccounts(1);
+    const executeSpy = vi.fn();
+    globalThis.__W3SPER_EXECUTE_IMPL__ = executeSpy;
+
+    await expect(
+      engine.sendTransaction({ kind: "transfer", privacy: "public", to: OFF_CURVE_PUBLIC_ACCOUNT, amount: "1" })
+    ).rejects.toThrow(/Public transfer requires/);
+    await expect(
+      engine.sendTransaction({
+        kind: "contract_call",
+        privacy: "public",
+        to: OFF_CURVE_PUBLIC_ACCOUNT,
+        contractId: "11".repeat(32),
+        fnName: "transfer",
+        fnArgs: "0x",
+        amount: "0",
+        deposit: "0",
+      })
+    ).rejects.toThrow(/Public contract_call requires/);
+    // Pre-cancel sendId so validation MUST reject before openSendGate() consumes the cancellation.
+    engine.cancelSend({ sendId: "padded-send" });
+    await expect(
+      engine.sendTransaction({ kind: "transfer", privacy: "public", to: ` ${VALID_PUBLIC_ACCOUNT} `, amount: "1", sendId: "padded-send" })
+    ).rejects.toThrow(/Invalid recipient/);
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 
   it("serializes transactions against their initially selected profile", async () => {
@@ -1416,8 +1451,8 @@ describe("walletEngine", () => {
       return { hash: `0xhash${profiles.length}`, nonce: tx.nonceValue + 1n };
     });
 
-    const first = engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct0", amount: "1" });
-    const second = engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct0", amount: "1" });
+    const first = engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" });
+    const second = engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" });
     await firstStarted;
     expect(profiles).toEqual([0]);
     await engine.selectAccountIndex({ index: 1 });
@@ -1440,7 +1475,7 @@ describe("walletEngine", () => {
       await firstGate;
       return { hash: "0xhash", nonce: 1 };
     });
-    const params = { kind: "transfer", privacy: "public", to: "acct0", amount: "1" };
+    const params = { kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" };
 
     const first = engine.sendTransaction(params);
     const second = engine.sendTransaction(params);
@@ -1488,13 +1523,13 @@ describe("walletEngine", () => {
     const first = engine.sendTransaction({
       kind: "transfer",
       privacy: "shielded",
-      to: "addr0",
+      to: VALID_SHIELDED_ADDRESS,
       amount: "1",
     });
     const second = engine.sendTransaction({
       kind: "transfer",
       privacy: "shielded",
-      to: "addr0",
+      to: VALID_SHIELDED_ADDRESS,
       amount: "1",
     });
 
@@ -1526,7 +1561,7 @@ describe("walletEngine", () => {
       await executed.promise;
       return { hash: "0xlate", nullifiers: [new Uint8Array([0xaa])] };
     });
-    const send = engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: "addr0", amount: "1" });
+    const send = engine.sendTransaction({ kind: "transfer", privacy: "shielded", to: VALID_SHIELDED_ADDRESS, amount: "1" });
     await started.promise;
     // Reset meanwhile: locked, then unlocked again (here with the same accounts).
     engine.lock();
@@ -1552,7 +1587,7 @@ describe("walletEngine", () => {
     const result = await engine.sendTransaction({
       kind: "contract_call",
       privacy: "shielded",
-      to: "addr0",
+      to: VALID_SHIELDED_ADDRESS,
       amount: "0",
       deposit: "0",
       contractId: "00".repeat(32),
@@ -1791,7 +1826,7 @@ describe("walletEngine", () => {
       expect(reads()).toBe(2);
       await engine.getDrc20Balance({ contractId: TOKEN, profileIndex: 1 });
       expect(reads()).toBe(3);
-      await engine.sendTransaction({ kind: "transfer", privacy: "public", to: "acct0", amount: "1" });
+      await engine.sendTransaction({ kind: "transfer", privacy: "public", to: VALID_PUBLIC_ACCOUNT, amount: "1" });
       await engine.getDrc20Balance({ contractId: TOKEN });
       expect(reads()).toBe(4);
     } finally {

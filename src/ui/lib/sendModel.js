@@ -1,7 +1,7 @@
 import { isAccount } from "@dusk-network/networks/account";
 import { duskNameLookAlike } from "@dusk-network/app-core/names";
 import { MAX_MEMO_BYTES, chainLabel, networkMismatch } from "@dusk-network/app-core/payment-links";
-import { ProfileGenerator } from "@dusk/w3sper";
+import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";
 import { asDuskName, isDuskName } from "@duskdomains/sdk/names";
 import { formatDuskExact } from "../../shared/amount.js";
 import { networkTextOf } from "../../shared/nodeNetwork.js";
@@ -123,7 +123,7 @@ export function recipientKind(value, { names, isRequest, suggestions }) {
   const alike = names && asDuskName(value) ? null : duskNameLookAlike(value);
   if (alike) return { error: alike.words };
   if (isDuskName(value)) return { name: value };
-  const type = ProfileGenerator.typeOf(value);
+  const type = classifyDuskIdentifier(value);
   if (type === "account" && !isAccount(value)) return { error: NOT_AN_ADDRESS_TEXT };
   if (type === "account" || type === "address") return { type };
   if (EVM_ADDRESS.test(value)) return { error: EVM_ADDRESS_TEXT };

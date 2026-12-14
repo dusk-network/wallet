@@ -1,4 +1,4 @@
-import { ProfileGenerator } from "@dusk/w3sper";
+import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";
 
 /**
  * A recipient as typed, joined up if spaces or line breaks, as a chat app can
@@ -7,6 +7,6 @@ import { ProfileGenerator } from "@dusk/w3sper";
  */
 export function joinedAddress(text) {
   const joined = text.replace(/\s+/g, "");
-  const type = ProfileGenerator.typeOf(joined);
+  const type = classifyDuskIdentifier(joined);
   return type === "account" || type === "address" ? joined : text;
 }

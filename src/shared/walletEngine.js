@@ -13,8 +13,10 @@ import {
   useAsProtocolDriver,
 } from "@dusk/w3sper";
 import { networks } from "@dusk-network/networks";
+import { isAccount } from "@dusk-network/networks/account";
 import { readSozuStatus } from "@dusk-network/networks/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
+import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import { signProfileTypedDataDigest } from "./blsDigest.js";
 import { MAX_ACCOUNT_COUNT, TX_KIND } from "./constants.js";
 import { ERROR_CODES } from "./errors.js";
@@ -913,6 +915,10 @@ export function isUnlocked() {
   return state.unlocked;
 }
 
+export function getUnlockGeneration() {
+  return unlockGeneration;
+}
+
 function invalidateShieldedSync() {
   state.shielded.controller?.abort();
   state.shielded.controller = null;
@@ -1726,10 +1732,11 @@ export function handedOverTx({ hash } = {}) {
  * @param {{ hex?: string, hash?: string, nonce?: string, account?: string, profileIndex?: number, nodeUrl?: string, at?: number }} params
  * @returns {Promise<{ hash: string, nonce: string }>}
  */
-export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, nodeUrl, at } = {}) {
+export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, nodeUrl, at, unlockGeneration: expectedGen } = {}) {
   const id = String(hash ?? "");
   const refused = () => markSent(new Error("This send can't be sent again from here."), { sent: false });
-  if (!state.unlocked || !id || !/^\d+$/.test(String(nonce ?? "")) || !account) throw refused();
+  const generation = Number.isInteger(expectedGen) ? expectedGen : unlockGeneration;
+  if (!state.unlocked || generation !== unlockGeneration || !id || !/^\d+$/.test(String(nonce ?? "")) || !account) throw refused();
   if (nodeUrl && nodeUrl !== String(engineConfig.nodeUrl ?? "")) {
     throw markSent(new Error("This send waits for the network it was made for."), { sent: false, unreachable: true });
   }
@@ -1739,7 +1746,7 @@ export async function rebroadcastTx({ hex, hash, nonce, account, profileIndex, n
   const wallet = getWalletId();
   const on = String(engineConfig.nodeUrl ?? "");
   const stillHere = () => {
-    if (!state.unlocked || getWalletId() !== wallet || String(engineConfig.nodeUrl ?? "") !== on) throw refused();
+    if (!state.unlocked || generation !== unlockGeneration || getWalletId() !== wallet || String(engineConfig.nodeUrl ?? "") !== on) throw refused();
   };
   // Where the node has it, or may: its nonce taken, as a send's is, the next
   // one made after it (Astra's: after a lock and an unlock the wallet knew no
@@ -3361,11 +3368,16 @@ function paymentBuilder(kind, params, profile) {
   if (!call && !privacy) throw new Error('Transfer privacy is required: expected "public" or "shielded"');
   if (privacy !== "shielded" && privacy !== "public") throw new Error('Invalid privacy: expected "public" or "shielded"');
   const shielded = privacy === "shielded";
-  const to = call ? String(params.to || (shielded ? profile.address : profile.account)) : params.to;
-  const type = ProfileGenerator.typeOf(to);
-  if (!call && type !== "address" && type !== "account") throw new Error("Invalid recipient: expected a Dusk account or shielded address");
-  if (shielded && type !== "address") throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
-  if (!shielded && type !== "account") throw new Error(`Public ${kind} requires a public recipient (base58 account)`);
+  const explicitTo = !call || (params.to !== undefined && params.to !== null && params.to !== "");
+  const rawTo = explicitTo ? params.to : (shielded ? profile.address : profile.account);
+  const to = String(rawTo ?? "");
+  if (explicitTo) {
+    const untrimmed = typeof rawTo !== "string" || rawTo !== rawTo.trim();
+    const type = untrimmed ? "" : classifyDuskIdentifier(to);
+    if (!call && type !== "address" && type !== "account") throw new Error("Invalid recipient: expected a Dusk account or shielded address");
+    if (shielded && type !== "address") throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
+    if (!shielded && (type !== "account" || !isAccount(to))) throw new Error(`Public ${kind} requires a public recipient (base58 account)`);
+  }
 
   if (!call) {
     const amount = BigInt(params.amount);

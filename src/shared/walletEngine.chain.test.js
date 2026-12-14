@@ -560,6 +560,45 @@ describe("any other public transaction handed over without a clear answer, kept 
     expect(node.signed).toHaveLength(signed);
   });
 
+  it("isn't sent once the wallet locks and reopens the same wallet while the node is asked of it", async () => {
+    await unlockOn(TESTNET);
+    answering();
+    node.drops = /\/propagate$/;
+    const call = await engine.sendTransaction(KINDS["a public contract call, as Sozu's and a token's"]()).catch((e) => e);
+    node.drops = null;
+    const kept = engine.handedOverTx({ hash: call.data.hash });
+    const signed = node.signed.length;
+    const origFetch = globalThis.fetch;
+    const hitNode = Promise.withResolvers();
+    const releaseNode = Promise.withResolvers();
+    let held = false;
+    vi.stubGlobal("fetch", async (...args) => {
+      if (!held) {
+        held = true;
+        hitNode.resolve();
+        await releaseNode.promise;
+      }
+      return origFetch(...args);
+    });
+    const pending = engine.rebroadcastTx({ ...kept, hash: call.data.hash, nodeUrl: TESTNET });
+    await hitNode.promise;
+    engine.lock();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    releaseNode.resolve();
+    await expect(pending).rejects.toMatchObject({ data: { sent: false } });
+    expect(engine.isUnlocked()).toBe(true);
+    expect(node.signed).toHaveLength(signed);
+
+    // Calling rebroadcastTx with a stale unlockGeneration rejects immediately before contacting the node.
+    const staleGen = engine.getUnlockGeneration() - 1;
+    const fetchSpy = vi.fn(origFetch);
+    vi.stubGlobal("fetch", fetchSpy);
+    await expect(
+      engine.rebroadcastTx({ ...kept, hash: call.data.hash, nodeUrl: TESTNET, unlockGeneration: staleGen })
+    ).rejects.toMatchObject({ data: { sent: false } });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("keeps nothing of a payment from Send, which its queue follows, nor of one that went", async () => {
     await unlockOn(TESTNET);
     engine.setHandOverHook(async () => {});

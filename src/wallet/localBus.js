@@ -726,9 +726,6 @@ function localHost(message, entryLifecycleGen) {
  */
 export async function localSend(message) {
   try {
-    // Capture page lifecycle generation synchronously before ANY await (including lockIfIdle)
-    // so a pagehide firing at any point during unlock/create/restore/reset aborts cleanly.
-    const entryLifecycleGen = IS_WEB_BUILD ? webSession.lifecycleGen() : null;
     // Web tab lifecycle hooks (reconcile on visibility/pageshow; in-memory teardown on pagehide).
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_WEB_RECONCILE") {
       webSession.reconcile();
@@ -748,6 +745,19 @@ export async function localSend(message) {
       lastActivity = Date.now();
       return { ok: true };
     }
+    // Capture page lifecycle generation, web session, and engine status synchronously before
+    // ANY await (including lockIfIdle) so a pagehide, lock, or lock+reopen aborts cleanly.
+    const entryLifecycleGen = IS_WEB_BUILD ? webSession.lifecycleGen() : null;
+    const entrySession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
+    const entryStatus = engineStatus();
+    const assertEntryOwner = () => {
+      if (!IS_WEB_BUILD) return;
+      if (!entrySession) {
+        webSession.reconcile();
+        throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+      }
+      assertWebOwner(entrySession);
+    };
     // Gone long enough without one: locked before anything is answered.
     await lockIfIdle().catch(() => {});
     if (message?.type === "DUSK_UI_SET_AUTO_LOCK") {
@@ -779,8 +789,7 @@ export async function localSend(message) {
       return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_SEND_PASSWORD") {
-      const originSession = webSession.currentSessionId();
-      assertWebOwner(originSession);
+      assertEntryOwner();
       return await runWebOwner(
         async () => {
           const status = engineStatus();
@@ -788,27 +797,26 @@ export async function localSend(message) {
           const limit = message.limitLux === null ? null : String(message.limitLux ?? "");
           if (limit !== null && !/^\d+$/.test(limit)) throw rpcError(ERROR_CODES.INVALID_PARAMS, "That isn't an amount.");
           await checkVaultPassword(message.password, status.walletKey);
-          assertWebOwner(originSession);
+          assertEntryOwner();
           await setSendPasswordLimit(limit);
           return { ok: true };
         },
-        { notify: true, expectedSessionId: originSession }
+        { notify: true, expectedSessionId: entrySession }
       );
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SEND_PASSWORD_PROVE") {
-      const originSession = webSession.currentSessionId();
-      assertWebOwner(originSession);
+      assertEntryOwner();
       return await runWebOwner(
         async () => {
           const res = await handleUiCommand(message, uiCtx);
-          if (!webSession.isCurrentOwner(originSession)) {
+          if (!webSession.isCurrentOwner(entrySession)) {
             clearSendPasswordTickets();
             webSession.reconcile();
             throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
           }
           return res;
         },
-        { expectedSessionId: originSession }
+        { expectedSessionId: entrySession }
       );
     }
     if (IS_WEB_BUILD && WEB_OWNER_UI_COMMANDS.has(message?.type)) {
@@ -922,22 +930,21 @@ export async function localSend(message) {
       return { ok: true, result: { patched: true } };
     }
 
-    const originSession = IS_WEB_BUILD ? webSession.currentSessionId() : null;
     const payment = await handleSendCommand(message, {
-      ...uiCtx, getEngineStatusStrict: engineStatus, waitingHost,
+      ...uiCtx, getEngineStatusStrict: engineStatus, waitingHost, entryStatus,
       lifecycle: withLifecycleLock,
-      ownerWrite: fn => runWebOwner(fn, { expectedSessionId: originSession }),
-      assertOwner: () => assertWebOwner(originSession),
-      fence: IS_WEB_BUILD ? () => webSession.isCurrentOwner(originSession) : undefined,
+      ownerWrite: fn => runWebOwner(fn, { expectedSessionId: entrySession }),
+      assertOwner: assertEntryOwner,
+      fence: IS_WEB_BUILD ? () => Boolean(entrySession) && webSession.isCurrentOwner(entrySession) : undefined,
       lock: false,
       // Already under the lifecycle lock. A submission made before pagehide
       // still needs its receipt while this lease remains authoritative.
       submissionWrite: {
         lock: false, useDefaultFence: !IS_WEB_BUILD,
-        fence: IS_WEB_BUILD ? () => webSession.isAuthoritativeOwner(originSession) : undefined,
+        fence: IS_WEB_BUILD ? () => Boolean(entrySession) && webSession.isAuthoritativeOwner(entrySession) : undefined,
       },
       waitingChanged: tellWaitingForApp,
-      submitted: (hash, info) => followSent(hash, { ...info, originSession }),
+      submitted: (hash, info) => followSent(hash, { ...info, originSession: entrySession }),
     });
     return payment ?? { ok: false, error: "Unknown message" };
   } catch (err) {

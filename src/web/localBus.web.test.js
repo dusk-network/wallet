@@ -57,13 +57,16 @@ vi.mock("../shared/walletEngine.js", () => ({
     ].map((n) => [n, vi.fn(async () => ({}))])
   ),
   isUnlocked: () => engine.unlocked,
+  getUnlockGeneration: () => engine.generation ?? 1,
   lock: () => {
+    engine.generation = (engine.generation ?? 1) + 1;
     engine.unlocked = false;
     engine.held = [];
     engine.key = "";
     engine.wallet = "";
   },
   unlockWallets: async ({ wallets, walletKey }) => {
+    engine.generation = (engine.generation ?? 1) + 1;
     const chosen = wallets.find((w) => w.id === walletKey) ?? wallets[0];
     engine.held = wallets.map(({ id, n, mnemonic }) => ({ id, n, mnemonic }));
     engine.key = chosen.id;
@@ -1755,5 +1758,82 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect((await localSend({ type: "DUSK_UI_CLEAR_PERMISSIONS", walletId, siteWallets: [walletId] })).ok).toBe(true);
     expect(await getPermissions(walletId)).toEqual({});
     expect(posted).toContainEqual({ type: "sync" });
+  });
+
+  it("refuses all web-fenced send and send-password commands when a lock+reopen or unlock happens during the pre-command idle check", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { rebroadcastTx } = await import("../shared/walletEngine.js");
+    const { putTxMeta } = await import("../shared/txStore.js");
+    const created = await localSend(createWallet());
+    expect(created.ok).toBe(true);
+    const walletId = created.accounts[0];
+    const hash = "e9".repeat(32);
+    await putTxMeta(hash, {
+      status: "unsent",
+      kind: "stake",
+      privacy: "public",
+      walletId,
+      account: walletId,
+      nonce: "5",
+      signedTx: "ab12",
+      profileIndex: 0,
+      nodeUrl: "https://testnet.nodes.dusk.network",
+    });
+
+    const cases = [
+      ["DUSK_UI_RESEND_TX", { type: "DUSK_UI_RESEND_TX", hash }],
+      ["DUSK_UI_SEND_TX", { type: "DUSK_UI_SEND_TX", walletId, params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } }],
+      ["DUSK_UI_DROP_TX", { type: "DUSK_UI_DROP_TX", hash }],
+      ["DUSK_UI_CANCEL_SEND", { type: "DUSK_UI_CANCEL_SEND", sendId: "send-00000001" }],
+      ["DUSK_UI_SEND_HELD", { type: "DUSK_UI_SEND_HELD", sendId: "send-00000001" }],
+      ["DUSK_UI_DROP_UNSENT", { type: "DUSK_UI_DROP_UNSENT", sendId: "send-00000001" }],
+      ["DUSK_UI_SET_SEND_PASSWORD", { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "1000" }],
+      ["DUSK_UI_SEND_PASSWORD_PROVE", { type: "DUSK_UI_SEND_PASSWORD_PROVE", password: PASSWORD, summary: "test" }],
+    ];
+
+    for (const [label, msg] of cases) {
+      rebroadcastTx.mockClear();
+      engine.sendTransaction.mockClear();
+      let reopened = false;
+      settingsHooks.beforeGetSettings = async () => {
+        settingsHooks.beforeGetSettings = null;
+        expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
+        expect((await localSend(unlockWallet())).ok).toBe(true);
+        reopened = true;
+      };
+      const res = await localSend(msg);
+      expect(reopened, label).toBe(true);
+      expect(res.error?.message, label).toMatch(/wallet locked/i);
+      expect(rebroadcastTx, label).not.toHaveBeenCalled();
+      expect(engine.sendTransaction, label).not.toHaveBeenCalled();
+    }
+
+    // Fail-closed when entrySession is null: dispatch synchronously right BEFORE webSession.claim()
+    // writes WEB_SESSION, so localSend() captures entrySession === null, yields on lockIfIdle(), and
+    // resumes AFTER claim() has already made webSession.isCurrentOwner(null) === true.
+    for (const msg of [
+      { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "1000" },
+      { type: "DUSK_UI_SEND_TX", walletId, params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } },
+    ]) {
+      engine.sendTransaction.mockClear();
+      expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
+      let racing = null;
+      const origSetItem = env.localStorage.setItem.bind(env.localStorage);
+      env.localStorage.setItem = (key, value) => {
+        if (key === STORAGE_KEYS.WEB_SESSION && !racing) {
+          racing = localSend(msg);
+        }
+        return origSetItem(key, value);
+      };
+      try {
+        expect((await localSend(unlockWallet())).ok).toBe(true);
+        expect(racing).not.toBeNull();
+        const res = await racing;
+        expect(res.error?.message).toMatch(/wallet locked/i);
+        expect(engine.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        env.localStorage.setItem = origSetItem;
+      }
+    }
   });
 });

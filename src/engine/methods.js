@@ -18,6 +18,7 @@ export function engineStatus(ownsSession = true) {
     ...(isUnlocked ? unlockedNow() : { accounts: [], walletKey: "", wallets: [] }),
     addresses: isUnlocked ? engine.getAddresses() : [],
     selectedAccountIndex: isUnlocked ? engine.getSelectedAccountIndex() : 0,
+    ...(isUnlocked && typeof engine.getUnlockGeneration === "function" ? { unlockGeneration: engine.getUnlockGeneration() } : {}),
   };
 }
 
