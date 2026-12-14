@@ -129,9 +129,32 @@ describe("a Review's Confirm", () => {
     t.gasEditor.setGas({ limit: "3000000", price: "2" });
     await t.click();
     expect([t.sent(), t.confirm.disabled, t.draft.gas]).toEqual([[], true, { limit: "3000000", price: "2" }]);
+    // A delayed gas-fee refresh while beforeSend is pending must not re-enable Confirm or allow a duplicate submit.
+    t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 6_000_000n } }));
+    expect(t.confirm.disabled).toBe(true);
+    await t.click();
+    press(t.gasEditor.querySelector("input"), "Enter");
+    await settle();
+    expect(t.sent()).toEqual([]);
     answer(false);
     await settle();
-    expect([t.sent(), t.state.route]).toEqual([[], "review"]);
+    expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", false]);
+  });
+
+  it("keeps Confirm locked across delayed gas refreshes during submission so only one send fires", async () => {
+    let finishSend;
+    const t = await review({ sendTx: () => new Promise((resolve) => (finishSend = resolve)) });
+    await t.click();
+    expect([t.sent().length, t.confirm.disabled]).toEqual([1, true]);
+    t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(t.confirm.disabled).toBe(true);
+    await t.click();
+    press(t.gasEditor.querySelector("input"), "Enter");
+    await settle();
+    expect(t.sent()).toHaveLength(1);
+    finishSend({ ok: true, result: { hash: "cd".repeat(32) } });
+    await settle();
+    expect(t.confirm.disabled).toBe(true);
   });
 
   it("counts the fee of gas left empty by the call's own gas where it has one, and sends none", async () => {
