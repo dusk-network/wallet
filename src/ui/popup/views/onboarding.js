@@ -5,7 +5,8 @@ import { HOLD_TO_SHOW_TEXT, holdToShow, onPageAway } from "../../lib/pageAway.js
 import { isFirefoxAndroid } from "../../lib/device.js";
 import { normalizeMnemonic } from "../../lib/strings.js";
 import { nextWalletNumber, walletLabel } from "../../../shared/wallets.js";
-import { checkboxInput, fieldError, groupLabel, newPasswordField, passwordForm, stepActions, unlockPasswordField } from "../../components/FormControls.js";
+import { checkboxInput, fieldError, formError, groupLabel, newPasswordField, passwordForm, stepActions, unlockPasswordField } from "../../components/FormControls.js";
+import { passwordRefusal } from "../../components/PasswordAction.js";
 import { createMnemonicInput } from "../../components/MnemonicInput.js";
 import { PHRASE_MATCHES_TEXT, createWordCheck, wordsMismatch } from "../../components/WordCheck.js";
 import { wordPlaces } from "../../../shared/recoveryWords.js";
@@ -133,7 +134,6 @@ function walletLanding(ov) {
 
 // A wallet couldn't be added: a wrong password, or one that has to wait, says
 // so under the password; a phrase that's here already, under the phrase.
-const passwordRefusal = (message) => /^Incorrect password$|^Too many attempts/.test(String(message ?? ""));
 const phraseRefusal = (message) => /already in your wallet|isn't a valid recovery phrase/.test(String(message ?? ""));
 
 // Where a first wallet's setup ends: Send, where a payment link opened the
@@ -197,18 +197,6 @@ async function addedWallet(state, actions) {
   state.needsRefresh = true;
   actions?.showToast?.("Wallet added.");
   await actions?.render?.({ forceRefresh: true });
-}
-
-// An error for the whole form, above its button.
-function formError() {
-  const el = h("div", { class: "field-error", role: "alert", hidden: true });
-  return {
-    el,
-    show(text) {
-      el.textContent = text || "";
-      el.hidden = !text;
-    },
-  };
 }
 
 /**

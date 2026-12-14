@@ -203,7 +203,7 @@ transfers already require this field at the provider boundary.
 
 1. Create `src/ui/popup/views/myview.js`
 2. Export render function: `export function MyView(props) { ... }`
-3. Add route in `src/ui/popup/app.js` (in the view switch)
+3. Add its route to `SCREENS` in `src/ui/popup/app.js`
 4. Add navigation link if needed
 
 ### Add a new setting

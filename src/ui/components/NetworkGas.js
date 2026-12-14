@@ -1,7 +1,9 @@
 import { UI_DISPLAY_DECIMALS } from "../../shared/amount.js";
 import { defaultGasPriceOf, gasStatsRead, getDefaultGas, getMinimumGas } from "../../shared/txDefaults.js";
 import { h } from "../lib/dom.js";
+import { resultOf } from "../lib/resource.js";
 import { shortfallText } from "../lib/shortfall.js";
+import { formError } from "./FormControls.js";
 import { sameGas } from "./GasEditor.js";
 
 const whole = (v) => /^\d+$/.test(String(v ?? "").trim());
@@ -44,9 +46,7 @@ export function startingGas({ defaultGas, minLimit, customGas, gas } = {}) {
  * @returns {Promise<{ price: string, busy: boolean, median: string } | null>}
  */
 export async function networkGasRule(actions) {
-  const response = await actions?.send?.({ type: "DUSK_UI_GET_CACHED_GAS_PRICE" });
-  if (response?.error) throw new Error(response.error.message ?? "Gas price unavailable");
-  const stats = response?.result ?? response;
+  const stats = resultOf(await actions?.send?.({ type: "DUSK_UI_GET_CACHED_GAS_PRICE" }), "Gas price unavailable");
   if (!gasStatsRead(stats)) return null;
   const rule = defaultGasPriceOf(stats);
   return { price: rule.price.toString(), busy: rule.busy, median: String(rule.median ?? "") };
@@ -164,23 +164,24 @@ export function payGuard({ editor, availableLux, sendsLux = 0n, shielded = false
 }
 
 /**
- * A Review's fee, as Send, Staking, Shield and Unshield and a token's Review
- * set it up: the gas editor for `kind` at the network's price
- * (useNetworkGas), the error above Confirm when gas won't do, and readGas:
- * the gas to send, undefined for the network's, or false once the error
- * says why it can't be sent. An amount that comes back (`comesBack`), as an
- * unstake's or a claim's, is said as what you receive, the fee apart.
+ * A Review's fee (txReview.js): the gas editor for `kind` at the network's
+ * price (useNetworkGas), the error above Confirm when gas won't do (or what
+ * `sayError` gives it), and readGas: the gas to send, undefined for the
+ * network's, or false once the error says why it can't be sent. An amount that
+ * comes back (`comesBack`), as an unstake's or a claim's, is said as what you
+ * receive, the fee apart.
  *
  * @param {{
- *   kind: string, gasOpts?: object, amountLux?: string, comesBack?: boolean, ov?: object, actions: object,
- *   gas?: { limit: string, price: string } | null, fallbackPrice?: string,
- * }} opts
+ *   kind: string, gasOpts?: object, amountLux?: string, extraLux?: string[], comesBack?: boolean, ov?: object,
+ *   actions: object, gas?: { limit: string, price: string } | null, fallbackPrice?: string, extra?: Node | null,
+ * }} opts - `extraLux`: what else it takes besides the amount; `extra`: what Custom fee shows after its note
  */
-export function reviewGas({ kind, gasOpts, amountLux, comesBack = false, ov, actions, gas, fallbackPrice = "" }) {
+export function reviewGas({ kind, gasOpts, amountLux, extraLux = [], comesBack = false, ov, actions, gas, fallbackPrice = "", extra = null }) {
   const defaultGas = getDefaultGas(kind, gasOpts);
   const editor = document.createElement("dusk-gas-editor");
   editor.comesBack = comesBack;
   editor.amountLux = amountLux;
+  editor.extraLux = extraLux;
   editor.maxDecimals = UI_DISPLAY_DECIMALS;
   useNetworkGas({
     customGas: ov?.customGas,
@@ -190,19 +191,19 @@ export function reviewGas({ kind, gasOpts, amountLux, comesBack = false, ov, act
     gas,
     gasEditor: editor,
     minLimit: getMinimumGas(kind, gasOpts)?.limit,
+    extra,
   });
   // Gas that won't do says so above Confirm; nothing is sent.
-  const error = h("div", { class: "field-error", role: "alert", hidden: true });
+  const error = formError();
   const readGas = () => {
     try {
       const final = editor.readFinalGas();
-      error.hidden = true;
+      error.show("");
       return final;
     } catch (e) {
-      error.textContent = e?.message ?? String(e);
-      error.hidden = false;
+      error.show(e?.message ?? String(e));
       return false;
     }
   };
-  return { defaultGas, editor, error, readGas };
+  return { defaultGas, editor, error: error.el, sayError: error.show, readGas };
 }

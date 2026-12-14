@@ -9,6 +9,7 @@ import { shortAddress } from "../../lib/strings.js";
 import { stDuskLines, txErrorText } from "./txDisplay.js";
 import { zonedClockText } from "../../lib/time.js";
 import { iconSvg } from "../../components/ActionIcon.js";
+import { kv } from "../../components/KvRow.js";
 import { copyButton } from "../../components/CopyButton.js";
 import { walletNameOf } from "../../components/ProfileName.js";
 import { askSendPassword } from "../../components/SendPasswordDialog.js";
@@ -706,9 +707,6 @@ export function sentView(ov, { state, actions, sozu } = {}) {
     if (capLux > 0n) return [label, `Up to ${formatFee(capLux, { max: true })} DUSK`];
     return null;
   })();
-
-  const kv = (label, value) =>
-    h("div", { class: "kv" }, [h("span", { class: "kv-label", text: label }), h("span", { class: "kv-value" }, [].concat(value))]);
 
   // What it got or gave back, and the fee.
   const rows = h("div", { class: "group" }, [

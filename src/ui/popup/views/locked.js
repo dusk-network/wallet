@@ -1,8 +1,9 @@
 import { h } from "../../lib/dom.js";
 import { passwordInput } from "../../components/FormControls.js";
+import { fingerprintButton } from "../../components/PasswordAction.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { isPhone } from "../../lib/device.js";
-import { fingerprintPassword, fingerprintStatus, showKeyboard, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
+import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { focusOnOpen } from "../../lib/focusOnOpen.js";
 
 /** What the unlock screen says once the phone's fingerprints changed. */
@@ -75,35 +76,20 @@ export function lockedView({ state, actions } = {}) {
   // on, so it's off: said here, and once unlocked with the password, offered
   // again where the phone has a fingerprint (`again`), else simply off.
   let lost = null;
-  const fingerBtn = h("button", {
-    class: "btn-outline btn-full",
-    type: "button",
-    text: "Use fingerprint",
-    hidden: true,
-    onclick: () => byFingerprint(),
-  });
-  const byFingerprint = async () => {
-    if (busy || !pwd.isConnected) return;
-    sayFinger("");
-    const answer = await fingerprintPassword();
-    if (!pwd.isConnected) return;
-    if (answer.ok && answer.secret) {
-      await unlockWith(answer.secret, { fingerprint: true });
-      return;
-    }
-    if (answer.reason === "invalidated" || answer.reason === "off") {
-      fingerBtn.hidden = true;
-      if (answer.reason === "invalidated") {
+  const { el: fingerBtn, ask: byFingerprint } = fingerprintButton({
+    input: pwd,
+    busy: () => busy || !pwd.isConnected,
+    onAsk: () => sayFinger(""),
+    use: (password) => unlockWith(password, { fingerprint: true }),
+    onRefused: (reason) => {
+      if (reason === "invalidated") {
         lost = { again: true };
         sayFinger(FINGERPRINTS_CHANGED_TEXT);
+      } else if (reason === "error" || reason === "unavailable") {
+        sayFinger("Your fingerprint can't be read now. Use your password.");
       }
-    } else if (answer.reason === "error" || answer.reason === "unavailable") {
-      sayFinger("Your fingerprint can't be read now. Use your password.");
-    }
-    // The password, with the keyboard up: the app's focus alone doesn't bring it.
-    pwd.focus?.();
-    showKeyboard().catch(() => {});
-  };
+    },
+  });
   fingerprintStatus().then(({ on, lost: gone, available }) => {
     if (!pwd.isConnected) return;
     if (gone) {

@@ -9,6 +9,7 @@ import { nameCheckNote } from "../../../shared/nodeNetwork.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { joinedAddress } from "../../lib/recipient.js";
+import { readInto } from "../../lib/resource.js";
 import { waiting } from "../../components/Waiting.js";
 import { shortAddress } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
@@ -143,21 +144,13 @@ export function addressBookView(ov, { state, actions } = {}) {
   // every redraw, and a wallet that locked meanwhile shows its unlock form.
   const ensureLoaded = () => {
     if (ab.loaded || ab.loading || ab.error) return;
-    ab.loading = true;
-    listAddressBook()
-      .then((items) => {
+    readInto(ab, {
+      ask: listAddressBook,
+      land: (items) => {
         ab.items = items;
-        ab.loaded = true;
-        ab.loading = false;
-        ab.error = null;
-        rerender();
-      })
-      .catch((e) => {
-        ab.loading = false;
-        ab.error = e?.message ?? String(e);
-        if (/wallet locked/i.test(ab.error)) actions?.render?.({ forceRefresh: true })?.catch?.(() => {});
-        else rerender();
-      });
+      },
+      render: () => (/wallet locked/i.test(ab.error ?? "") ? actions?.render?.({ forceRefresh: true }) : rerender()),
+    });
   };
 
   ensureLoaded();

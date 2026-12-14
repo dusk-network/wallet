@@ -3,7 +3,7 @@ import { detectPresetId } from "../../shared/network.js";
 import { nodeHost } from "../../shared/nodeNetwork.js";
 import { h } from "../lib/dom.js";
 import { iconSvg } from "./ActionIcon.js";
-import { menuKeys } from "./MenuKeys.js";
+import { createHeaderMenu } from "./HeaderMenu.js";
 
 /**
  * Marks the network pill busy while the wallet moves to `label`'s network,
@@ -37,21 +37,8 @@ export function setNetworkSwitching(pill, label) {
 export function createNetworkMenuController({
   onSelectPreset,
 } = {}) {
-  let menuEl = null;
-  let cleanup = null;
-
-  function close() {
-    if (menuEl) {
-      menuEl.remove();
-      menuEl = null;
-    }
-    if (cleanup) {
-      cleanup();
-      cleanup = null;
-    }
-    const pill = document.getElementById("network-pill");
-    if (pill) pill.setAttribute("aria-expanded", "false");
-  }
+  const menu = createHeaderMenu();
+  const { close } = menu;
 
   function open(anchorEl, ov) {
     close();
@@ -110,51 +97,11 @@ export function createNetworkMenuController({
     });
 
     // No title over it: it hangs from the network's pill. Named for screen readers.
-    const menu = h("div", { class: "net-menu" }, [
+    const el = h("div", { class: "net-menu" }, [
       h("div", { class: "net-menu-items", role: "menu", "aria-label": "Network" }, items),
     ]);
-
-    document.body.appendChild(menu);
-    menuEl = menu;
-
-    // Position menu near the pill while keeping it inside the viewport.
-    const r = anchorEl.getBoundingClientRect();
-    const menuWidth = Math.max(260, menu.offsetWidth || 0);
-    const menuHeight = menu.offsetHeight || 0;
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - menuWidth - 8));
-    const below = r.bottom + 8;
-    const above = r.top - menuHeight - 8;
-    const top = below + menuHeight <= window.innerHeight - 8
-      ? below
-      : Math.max(8, above);
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-
-    // Close on outside click / escape
-    const onDown = (e) => {
-      const t = e.target;
-      if (!menuEl) return;
-      if (menuEl.contains(t)) return;
-      if (anchorEl.contains(t)) return;
-      close();
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") close();
-    };
-
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", close);
-
-    cleanup = () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", close);
-    };
-
-    anchorEl.setAttribute("aria-expanded", "true");
-    menuKeys(menu.querySelector("[role=menu]"), { anchor: anchorEl, close });
+    menu.show(anchorEl, el);
   }
 
-  return { open, close, get isOpen() { return Boolean(menuEl); } };
+  return { open, close, get isOpen() { return menu.isOpen; } };
 }

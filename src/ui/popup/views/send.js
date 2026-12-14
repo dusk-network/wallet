@@ -4,9 +4,7 @@ import {
   formatDusk,
   formatDuskExact,
   formatFee,
-  amountForInput,
   formatLuxForInput,
-  formatLuxToDusk,
   parseDuskToLux,
   safeBigInt,
 } from "../../../shared/amount.js";
@@ -16,18 +14,17 @@ import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { BLOCKED_TITLE, blockedRecipient } from "../../../shared/recipientBlocklist.js";
 import { ProfileGenerator } from "@dusk/w3sper";
 import { h, setChildren } from "../../lib/dom.js";
-import { guarded } from "../../lib/clickGuard.js";
 import { joinedAddress } from "../../lib/recipient.js";
 import { shortAddress } from "../../lib/strings.js";
 import { iconSvg } from "../../components/ActionIcon.js";
+import { kv } from "../../components/KvRow.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { subnav } from "../../components/Subnav.js";
-import "../../components/GasEditor.js";
 import { amountField } from "../../components/AmountField.js";
 import { ownProfileName, profileLabelOf, profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
-import { fieldLabel, reviewActions, submitOnGasEnter, textInput, wrappingInput } from "../../components/FormControls.js";
-import { gasFeeLux, networkGasPrice, payGuard, reviewGas, startingGas } from "../../components/NetworkGas.js";
+import { fieldLabel, textInput, wrappingInput } from "../../components/FormControls.js";
+import { gasFeeLux, networkGasPrice, startingGas } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { nameAddressChoice } from "../../components/NameAddressChoice.js";
 import { nameCheckNoteEl } from "../../components/NameCheckNote.js";
@@ -58,7 +55,6 @@ import { activityKey, activityRows, keptActivityRows } from "../activity.js";
 import { contactNames, theirMemo, whenAtText } from "./txRow.js";
 import { safeText } from "../../../shared/safeText.js";
 import { clockText } from "../../lib/time.js";
-import { sendFromReview } from "./sent.js";
 import { MAX_MEMO_BYTES, chainLabel, linkAmount, networkMismatch } from "@dusk-network/app-core/payment-links";
 import { carriedDropped, forgetSendDraft, holdsPayment, leaveSendText } from "../../lib/sendDraft.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
@@ -69,6 +65,7 @@ import { networkTextOf } from "../../../shared/nodeNetwork.js";
 import { isDesktopShell } from "../../lib/layout.js";
 import { identiconEl } from "../../components/Identicon.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
+import { txReview } from "../txReview.js";
 
 // A pasted EVM address, which a Dusk transfer can't pay.
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -83,6 +80,8 @@ export const EVM_ADDRESS_TEXT = "That's an EVM address, not a Dusk account.";
 const ADDRESS_LIKE = /^(?:0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{30,})$/;
 const MEMO_TOO_LONG_TEXT = `That memo is too long: ${MAX_MEMO_BYTES} bytes at most.`;
 const memoTooLong = (memo) => new TextEncoder().encode(String(memo ?? "").trim()).length > MAX_MEMO_BYTES;
+// A draft with nothing left of the request that filled it in, or of one refused.
+const NO_REQUEST = Object.freeze({ requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, filledFrom: undefined });
 
 /**
  * The .dusk name the draft's recipient was resolved from, while the recipient
@@ -343,40 +342,19 @@ export function sendFormView(ov, { state, actions } = {}) {
 
   // A desktop's Summary beside the form, drawn again as the form changes.
   let syncSummary = () => {};
-  function checkAmount(opts) {
-    const lux = readAmount(opts);
+  function checkAmount({ required = false } = {}) {
+    const lux = field.readLux({
+      empty: required ? "Enter an amount." : "",
+      wrong: (typed) => {
+        const maxLux = getMaxAmountLux();
+        if (maxLux == null || typed <= maxLux) return "";
+        return shortfallText({ missingLux: typed + feeLuxForRecipientType(detectedRecipientType) - (detectedRecipientType === "address" ? shSpendLux - waitingShieldedLux : pubBalLux - waitingPublicLux), shielded: detectedRecipientType === "address" });
+      },
+    });
     amountOff = lux == null && Boolean(String(amount.value ?? "").trim());
     syncReview();
     inCurrency.set(lux);
     syncSummary();
-    return lux;
-  }
-
-  // The amount as typed, checked as it is typed: an error under the field,
-  // and the amount in Lux when it can be sent.
-  function readAmount({ required = false } = {}) {
-    const raw = String(amount.value ?? "").trim();
-    if (!raw) {
-      field.setError(required ? "Enter an amount." : "");
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseDuskToLux(raw), 0n);
-    } catch {
-      field.setProblem(raw);
-      return null;
-    }
-    if (lux <= 0n) {
-      field.setError("Enter an amount greater than 0.");
-      return null;
-    }
-    const maxLux = getMaxAmountLux();
-    if (maxLux != null && lux > maxLux) {
-      field.setError(shortfallText({ missingLux: lux + feeLuxForRecipientType(detectedRecipientType) - (detectedRecipientType === "address" ? shSpendLux - waitingShieldedLux : pubBalLux - waitingPublicLux), shielded: detectedRecipientType === "address" }));
-      return null;
-    }
-    field.setError("");
     return lux;
   }
 
@@ -544,11 +522,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     nextDraft.carried = [...new Set([...(isDuskReq ? [] : carriedBefore), ...filled.filter(Boolean)])];
     nextDraft.carriedTo = req.to;
 
-    nextDraft.requestChainId = req.chainId || undefined;
-    nextDraft.refusedChainId = undefined;
-    nextDraft.refusedProblem = undefined;
-    nextDraft.refusedText = undefined;
-    nextDraft.filledFrom = source === "qr" ? "qr" : "link";
+    Object.assign(nextDraft, NO_REQUEST, { requestChainId: req.chainId || undefined, filledFrom: source === "qr" ? "qr" : "link" });
     // What filled it in, which typing over the recipient doesn't change.
     nextDraft.filledIn = nextDraft.filledFrom;
     // Filled in here and now: no link that waited behind the lock.
@@ -622,7 +596,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     if (read) return applyRequest(read, { source, pasted: source === "qr" ? "" : s });
     if (source !== "qr") return false;
     to.value = s;
-    state.draft = { ...(state.draft || {}), to: s, duskName: undefined, requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, filledFrom: "qr", filledIn: "qr" };
+    state.draft = { ...(state.draft || {}), to: s, duskName: undefined, ...NO_REQUEST, filledFrom: "qr", filledIn: "qr" };
     sayRefused();
     sayFilled("qr");
     updateToType();
@@ -994,6 +968,74 @@ export function sendFormView(ov, { state, actions } = {}) {
     });
   };
 
+  // What To holds that isn't an account or address to send to, or a .dusk name
+  // that may lead to one: its badge, what's said under it, and whether Review stays off.
+  const notRecipient = ({ badge = null, say = [], off = false }) => {
+    if (badge) setRecipientBadge(toTypePill, { ...badge, className: "recipient-type-badge" });
+    else hideRecipientBadge(toTypePill);
+    showNameBox(say);
+    detectedRecipientType = null;
+    reviewOff(off);
+    updateContactMatch("", null);
+    updateAmountHelpers();
+  };
+  const refused = (text) => ({ say: [h("div", { class: "err", text })], off: true });
+
+  // What To may hold, in order: the first of these that knows it says what to
+  // show, for notRecipient, or shows it itself.
+  const recipientKinds = [
+    (v) => !v && {},
+    // Give quick feedback when the user pastes a request link.
+    (v) => looksLikeRequest(v) && { badge: { kind: "request", icon: "request", label: "Request", title: "Request link" } },
+    // A .dusk name written with another point, a look-alike letter or
+    // something unseen: said as the name it looks like, at once, as it's
+    // typed, with no Review (Sofía's, Lena's, Nandini's: "? Unknown", or
+    // "Not a valid address" once the box was left). A name with a full stop
+    // after it, as a sentence ends, is offered as the name below instead.
+    (v) => {
+      const alike = duskNamesNetwork(ov?.nodeUrl) && asDuskName(v) ? null : duskNameLookAlike(v);
+      return alike && refused(alike.words);
+    },
+    (v) =>
+      isDuskName(v) &&
+      (() => {
+        updateContactMatch("", null);
+        showDuskName(v);
+      }),
+    (v) => {
+      const t = ProfileGenerator.typeOf(v);
+      if (t === "account" && !isAccount(v)) return refused(NOT_AN_ADDRESS_TEXT);
+      if (t !== "account" && t !== "address") return null;
+      return () => {
+        showNameBox([]);
+        reviewOff(false);
+        dropCarried(v);
+        setRecipientBadge(toTypePill, { ...recipientTypeBadgeOptions(t), className: "recipient-type-badge" });
+        detectedRecipientType = t;
+        updateContactMatch(v, t);
+        showSelfNote(v);
+        if (t === "account") showPrimaryName(v);
+        updateAmountHelpers();
+      };
+    },
+    // An EVM address can't receive DUSK on Dusk: say what it is, and Review stays off.
+    (v) => EVM_ADDRESS.test(v) && refused(EVM_ADDRESS_TEXT),
+    (v) => {
+      // Your profiles' names, then your contacts', come before any guess at a
+      // .dusk name, which would be somebody else's.
+      const { profiles, contacts, guessDusk } = suggestionsFor(v);
+      if (profiles.length || contacts.length) return { say: [...profiles.map(profileButton), ...contacts.map(contactButton)] };
+      // A name typed without .dusk, or with a dot after it, where the network
+      // has names: the name it likely means (asDuskName), unless it's one of
+      // your own, as the profile it goes from.
+      const bare = duskNamesNetwork(ov?.nodeUrl) && guessDusk ? asDuskName(v) : null;
+      return bare && { say: [suggestionButton(bare)] };
+    },
+    // Too long for a name, and it isn't an address: not one in the making.
+    (v) => v.length > LONGEST_NAME && refused(NOT_AN_ADDRESS_TEXT),
+    () => ({ badge: { kind: "unknown", icon: "?", label: "Unknown", title: "Unknown address format" } }),
+  ];
+
   const updateToType = () => {
     // A paste being read says so till it's read.
     if (readingHere()) {
@@ -1010,139 +1052,10 @@ export function sendFormView(ov, { state, actions } = {}) {
     showSelfNote("");
     shownName = null;
     primaryCount += 1;
-    if (!isDuskName(v)) {
-      showNameBox([]);
-      reviewOff(false);
-    }
-    if (!v) {
-      hideRecipientBadge(toTypePill);
-      detectedRecipientType = null;
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // Give quick feedback when the user pastes a request link.
-    if (looksLikeRequest(v)) {
-      setRecipientBadge(toTypePill, {
-        kind: "request",
-        icon: "request",
-        label: "Request",
-        title: "Request link",
-        className: "recipient-type-badge",
-      });
-      detectedRecipientType = null;
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // A .dusk name written with another point, a look-alike letter or
-    // something unseen: said as the name it looks like, at once, as it's
-    // typed, with no Review (Sofía's, Lena's, Nandini's: "? Unknown", or
-    // "Not a valid address" once the box was left). A name with a full stop
-    // after it, as a sentence ends, is offered as the name below instead.
-    const alike = duskNamesNetwork(ov?.nodeUrl) && asDuskName(v) ? null : duskNameLookAlike(v);
-    if (alike) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([h("div", { class: "err", text: alike.words })]);
-      detectedRecipientType = null;
-      reviewOff(true);
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    if (isDuskName(v)) {
-      updateContactMatch("", null);
-      showDuskName(v);
-      return;
-    }
-
-    const t = ProfileGenerator.typeOf(v);
-
-    if (t === "account" && !isAccount(v)) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([h("div", { class: "err", text: NOT_AN_ADDRESS_TEXT })]);
-      detectedRecipientType = null;
-      reviewOff(true);
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    if (t === "account" || t === "address") {
-      dropCarried(v);
-      setRecipientBadge(toTypePill, {
-        ...recipientTypeBadgeOptions(t),
-        className: "recipient-type-badge",
-      });
-      detectedRecipientType = t;
-      updateContactMatch(v, t);
-      showSelfNote(v);
-      if (t === "account") showPrimaryName(v);
-      updateAmountHelpers();
-      return;
-    }
-
-    // An EVM address can't receive DUSK on Dusk: say what it is, and Review stays off.
-    if (EVM_ADDRESS.test(v)) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([h("div", { class: "err", text: EVM_ADDRESS_TEXT })]);
-      detectedRecipientType = null;
-      reviewOff(true);
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // Your profiles' names, then your contacts', come before any guess at a
-    // .dusk name, which would be somebody else's.
-    const named = suggestionsFor(v);
-    if (named.profiles.length || named.contacts.length) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([...named.profiles.map(profileButton), ...named.contacts.map(contactButton)]);
-      detectedRecipientType = null;
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // A name typed without .dusk, or with a dot after it, where the network
-    // has names: the name it likely means (asDuskName), unless it's one of
-    // your own, as the profile it goes from.
-    const bare = duskNamesNetwork(ov?.nodeUrl) && named.guessDusk ? asDuskName(v) : null;
-    if (bare) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([suggestionButton(bare)]);
-      detectedRecipientType = null;
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // Too long for a name, and it isn't an address: not one in the making.
-    if (v.length > LONGEST_NAME) {
-      hideRecipientBadge(toTypePill);
-      showNameBox([h("div", { class: "err", text: NOT_AN_ADDRESS_TEXT })]);
-      detectedRecipientType = null;
-      reviewOff(true);
-      updateContactMatch("", null);
-      updateAmountHelpers();
-      return;
-    }
-
-    // Fallback: unknown format
-    setRecipientBadge(toTypePill, {
-      kind: "unknown",
-      icon: "?",
-      label: "Unknown",
-      title: "Unknown address format",
-      className: "recipient-type-badge",
-    });
-    detectedRecipientType = null;
-    updateContactMatch("", null);
-    updateAmountHelpers();
+    let kind = null;
+    for (const read of recipientKinds) if ((kind = read(v))) break;
+    if (typeof kind === "function") kind();
+    else notRecipient(kind);
   };
 
   // The same payment, made already: said on the form as soon as it's filled
@@ -1199,7 +1112,7 @@ export function sendFormView(ov, { state, actions } = {}) {
     sayRefused();
     sayFilled("");
     // Another recipient: the request, and whether it was refused, no longer apply.
-    if (state.draft) Object.assign(state.draft, { requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, filledFrom: undefined });
+    if (state.draft) Object.assign(state.draft, NO_REQUEST);
     // A link put in whole is read at once, as a paste is: one for another
     // network, or that can't be read, says so then, not at Review.
     if (whole && looksLikeRequest(now.trim()) && maybeDecodeRequest(now, { source: "request" })) {
@@ -1957,26 +1870,65 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     }
   }
 
-  // Back returns to Send with the draft, so Review has no Cancel. Its button
-  // says what it sends, the amount as Review shows it: "Send 0.1 DUSK"; a
-  // payment made already says it sends it again, as the web wallet's does.
-  const confirmBtn = h("button", {
-    class: "btn-primary",
-    text: paused ? `Paused on ${service.chain}` : `Send ${formatDuskExact(d.amountLux)} DUSK${repeat ? " again" : ""}`,
-    disabled: nothingArrives,
-  });
-
   // What it comes to in your currency, on mainnet, beside the DUSK.
   const reviewInCurrency = inCurrencyLine(ov, "review-line review-in-currency");
   reviewInCurrency.set(safeBigInt(d.amountLux, 0n));
-  // The network's gas price by default; Custom fee for gas of your own.
-  const { defaultGas, editor: gasEditor, error: confirmError, readGas } = reviewGas({
-    kind: TX_KIND.TRANSFER,
-    gasOpts: { privacy },
-    amountLux: d.amountLux,
-    ov,
+  // Confirm says what it sends, the amount as Review shows it: "Send 0.1 DUSK";
+  // a payment made already says it sends it again, as the web wallet's does.
+  const paying = privacy === "shielded" ? ov?.shieldedBalance?.spendable : ov?.balance?.value;
+  const { nav, gasEditor, end } = txReview({
+    state,
     actions,
-    gas: d?.gas,
+    ov,
+    draft: d,
+    formRoute: "send",
+    confirmText: paused ? `Paused on ${service.chain}` : `Send ${formatDuskExact(d.amountLux)} DUSK${repeat ? " again" : ""}`,
+    gas: { kind: TX_KIND.TRANSFER, gasOpts: { privacy }, amountLux: d.amountLux },
+    // Once the payments waiting to go out have gone.
+    pays: {
+      availableLux: paying != null ? safeBigInt(paying, 0n) - waitingLux(ov, privacy, { except: String(d.replaces ?? "") }) : null,
+      sendsLux: safeBigInt(d.amountLux, 0n),
+      shielded: privacy === "shielded",
+    },
+    ready: () => !nothingArrives,
+    send: (gas) => ({
+      message: {
+        params: {
+          kind: TX_KIND.TRANSFER,
+          privacy,
+          to: d.to,
+          amount: d.amountLux,
+          memo: d.memo || undefined,
+          gas,
+        },
+        // Activity names the recipient as typed.
+        toName: duskName?.name || undefined,
+        // Sent again from Home's Send it now: in the place of the one it said wasn't sent.
+        ...(d.replaces ? { replaces: String(d.replaces) } : {}),
+        // Its account's nonce as this Review read it: one that waits for the
+        // network goes out by itself only where nothing else went meanwhile.
+        ...(privacy === "public" && /^\d+$/.test(String(ov?.balance?.nonce ?? "")) ? { seenNonce: String(ov.balance.nonce) } : {}),
+      },
+      summary: {
+        title: "Send",
+        amountLux: d.amountLux,
+        to: { name: duskName?.name || contactName() || verifiedName || "", address: d.to, short: shortAddress(d.to) },
+        from: privacy === "shielded" ? "from your shielded balance" : "from your public balance",
+        memo: d.memo || "",
+      },
+      backRoute: "confirm",
+      doneRoute: "home",
+      // Where it can't reach the network before it goes out, it waits for it.
+      canWait: true,
+      onSent: () => {
+        // Done with, unless a newer draft took its place meanwhile, and nothing
+        // of it kept for the next Send.
+        if (state.draft === d) state.draft = null;
+        forgetSendDraft();
+        // Paid: the link the page opened with goes from its address.
+        forgetRequestLink();
+      },
+    }),
   });
   // Nothing to set a fee for on a send that can't go.
   gasEditor.customHidden = nothingArrives;
@@ -2002,93 +1954,12 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     });
   }, 0);
 
-  // What pays covers it, with the fee as Custom fee changes it, once the
-  // payments waiting to go out have gone.
-  const paying = privacy === "shielded" ? ov?.shieldedBalance?.spendable : ov?.balance?.value;
-  const pay = payGuard({
-    editor: gasEditor,
-    availableLux: paying != null ? safeBigInt(paying, 0n) - waitingLux(ov, privacy, { except: String(d.replaces ?? "") }) : null,
-    sendsLux: safeBigInt(d.amountLux, 0n),
-    shielded: privacy === "shielded",
-    button: confirmBtn,
-    ready: () => !nothingArrives,
-  });
-
-  // It ignores a click for a moment once Review is up (clickGuard.js).
-  confirmBtn.addEventListener("click", guarded(async () => {
-    if (nothingArrives || !pay.covered()) return;
-    const gas = readGas();
-    if (gas === false) return;
-    confirmBtn.disabled = true;
-
-    // Persist edits so Back/forward keeps them, on this review's own draft.
-    d.gas = gas;
-
-    const capGas = gas ?? defaultGas;
-    await sendFromReview({
-      state,
-      actions,
-      message: {
-        type: "DUSK_UI_SEND_TX",
-        params: {
-          kind: TX_KIND.TRANSFER,
-          privacy,
-          to: d.to,
-          amount: d.amountLux,
-          memo: d.memo || undefined,
-          gas: gas || undefined,
-        },
-        // Activity names the recipient as typed.
-        toName: duskName?.name || undefined,
-        // Sent again from Home's Send it now: in the place of the one it said wasn't sent.
-        ...(d.replaces ? { replaces: String(d.replaces) } : {}),
-        // Its account's nonce as this Review read it: one that waits for the
-        // network goes out by itself only where nothing else went meanwhile.
-        ...(privacy === "public" && /^\d+$/.test(String(ov?.balance?.nonce ?? "")) ? { seenNonce: String(ov.balance.nonce) } : {}),
-      },
-      summary: {
-        title: "Send",
-        amountLux: d.amountLux,
-        to: { name: duskName?.name || contactName() || verifiedName || "", address: d.to, short: shortAddress(d.to) },
-        from: privacy === "shielded" ? "from your shielded balance" : "from your public balance",
-        memo: d.memo || "",
-        feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString(),
-      },
-      backRoute: "confirm",
-      doneRoute: "home",
-      // Where it can't reach the network before it goes out, it waits for it.
-      canWait: true,
-      onSent: () => {
-        // Done with, unless a newer draft took its place meanwhile, and nothing
-        // of it kept for the next Send.
-        if (state.draft === d) state.draft = null;
-        forgetSendDraft();
-        // Paid: the link the page opened with goes from its address.
-        forgetRequestLink();
-      },
-    });
-    pay.draw();
-  }));
-  submitOnGasEnter(gasEditor, confirmBtn, { ready: () => !nothingArrives && pay.covered() });
-
-  const kv = (label, value, className = "") =>
-    h("div", { class: ["kv", className].filter(Boolean).join(" ") }, [
-      h("span", { class: "kv-label", text: label }),
-      h("span", { class: "kv-value" }, [].concat(value)),
-    ]);
-
   // A paused route, first and calm: nothing goes, nothing is charged.
   const offNote = serviceNotes.find((n) => n.kind === "off");
   const bridgeRows = service ? bridgeServiceRows(service) : null;
 
   return [
-    subnav({
-      title: "Review",
-      onBack: () => {
-        state.route = "send";
-        actions?.render?.().catch(() => {});
-      },
-    }),
+    nav,
     h("div", { class: "row send-review" }, [
       offNote
         ? h("div", { class: "callout review-paused", role: "status" }, [
@@ -2148,15 +2019,12 @@ export function sendConfirmView(ov, { state, actions } = {}) {
         : null,
       saveContactBtn,
       paused ? null : gasEditor,
-      reviewActions(
-        confirmBtn,
+      end(
         tooLittle && !paused
           ? h("div", { class: "field-error", role: "alert", text: `Send more than the ${formatDuskExact(service.feeLux)} DUSK bridge fee.` })
           : null,
         noRecipient && !paused ? h("div", { class: "field-error", role: "alert", text: `${noBridgeRecipientText(service.chain)}.` }) : null,
-        otherNetwork ? h("div", { class: "field-error send-chain-note", role: "alert", text: otherNetwork }) : null,
-        confirmError,
-        pay.el
+        otherNetwork ? h("div", { class: "field-error send-chain-note", role: "alert", text: otherNetwork }) : null
       ),
     ]),
   ];

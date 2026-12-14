@@ -493,5 +493,5 @@ npm run dev            # Development with watch
 ```
 
 Uses Vite for bundling with separate configs:
-- `vite.config.js` — Extension
+- `vite.config.js`, `vite.firefox.config.js` — Extension, on the shared `vite.extension.js`
 - `vite.tauri.config.js` — WebView-oriented frontend build kept alongside the shared runtime

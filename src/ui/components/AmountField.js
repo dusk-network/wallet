@@ -1,6 +1,6 @@
 import { h } from "../lib/dom.js";
 import { decimalInput } from "./FormControls.js";
-import { amountChoices, amountProblem } from "../../shared/amount.js";
+import { amountChoices, amountProblem, parseDuskToLux, safeBigInt } from "../../shared/amount.js";
 import { amountQuestionEls } from "./AmountQuestion.js";
 
 let fieldSeq = 0;
@@ -17,7 +17,7 @@ let fieldSeq = 0;
  * @param {boolean} [opts.disabled]
  * @param {() => void} [opts.onInput]
  * @param {() => void} [opts.onEnter]
- * @returns {{ el: HTMLElement, input: HTMLInputElement, error: HTMLElement, setError: (text: string) => void, setProblem: (raw: string, example?: { whole?: string, decimal?: string }) => void, setValue: (value: string) => void, focus: () => void }}
+ * @returns {{ el: HTMLElement, input: HTMLInputElement, error: HTMLElement, setError: (text: string) => void, setProblem: (raw: string, example?: { whole?: string, decimal?: string }) => void, readLux: (opts?: { empty?: string, example?: { whole?: string, decimal?: string }, wrong?: (lux: bigint) => string | null }) => bigint | null, setValue: (value: string) => void, focus: () => void }}
  */
 export function amountField({ label, value = "", unit = "DUSK", disabled = false, onInput, onEnter } = {}) {
   const errorId = `amount-error-${++fieldSeq}`;
@@ -102,5 +102,26 @@ export function amountField({ label, value = "", unit = "DUSK", disabled = false
     mark(asked.question);
   };
 
-  return { el, input, error, setError, setProblem, setValue, focus };
+  // What's typed, checked as it is typed: the amount in Lux when it can go, or
+  // null with the reason under the field. `wrong` says what keeps an amount
+  // from going: "" for nothing, null where there's nothing to say about it yet.
+  const readLux = ({ empty = "", example, wrong = () => "" } = {}) => {
+    const raw = String(input.value ?? "").trim();
+    if (!raw) {
+      setError(empty);
+      return null;
+    }
+    let lux;
+    try {
+      lux = safeBigInt(parseDuskToLux(raw), 0n);
+    } catch {
+      setProblem(raw, example);
+      return null;
+    }
+    const why = lux > 0n ? wrong(lux) : "Enter an amount greater than 0.";
+    setError(why);
+    return why === "" ? lux : null;
+  };
+
+  return { el, input, error, setError, setProblem, readLux, setValue, focus };
 }

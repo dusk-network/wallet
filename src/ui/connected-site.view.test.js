@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, settle, visibleText } from "./testing/fakeDom.js";
@@ -15,18 +13,47 @@ afterEach(() => {
 });
 
 describe("connected site status", () => {
-  it("exposes UI messages for connecting and disconnecting the active origin", async () => {
-    const background = await readFile(
-      path.resolve(process.cwd(), "src", "background", "index.js"),
-      "utf8"
-    );
-
-    expect(background).toContain('message?.type === "DUSK_UI_CONNECT_ORIGIN"');
-    expect(background).toContain('message?.type === "DUSK_UI_DISCONNECT_ORIGIN"');
-    expect(background).toContain("approveOrigin(origin");
-    // From the wallet the site's row names, else the open one (txLifecycle.flow.test.js).
-    expect(background).toContain('const owner = String(message.siteWallet ?? "") || open;');
-    expect(background).toContain("revokeOrigin(origin, owner)");
+  it("connects, and disconnects, the site open in the tab, for the wallet its bar was drawn for", async () => {
+    const dom = installFakeDom({ pathname: "/popup.html" });
+    const app = Object.assign(dom.document.createElement("div"), { id: "app" });
+    dom.document.body.append(Object.assign(dom.document.createElement("div"), { id: "header-actions" }), app);
+    const origin = "https://app.example:8443";
+    let connected = false;
+    vi.resetModules();
+    const { send } = await import("../wallet/bus.js");
+    const asked = [];
+    send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_OVERVIEW") {
+        return {
+          hasVault: true,
+          isUnlocked: true,
+          nodeUrl: "https://testnet.nodes.dusk.network",
+          accounts: ["acct0"],
+          selectedAccountIndex: 0,
+          activeOrigin: origin,
+          activeConnected: connected,
+          siteRecords: { acct0: { [origin]: { asked: [{ at: Date.now(), kind: "connect", answer: "rejected" }] } } },
+        };
+      }
+      if (/_ORIGIN$/.test(message.type)) {
+        asked.push(message);
+        connected = message.type === "DUSK_UI_CONNECT_ORIGIN";
+        return { ok: true };
+      }
+      return {};
+    });
+    const { render } = await import("./popup/app.js");
+    await render();
+    const press = async () => {
+      app.querySelector(".site-bar button").click();
+      await settle();
+    };
+    await press();
+    await press();
+    expect(asked).toEqual([
+      { type: "DUSK_UI_CONNECT_ORIGIN", origin, walletId: "acct0" },
+      { type: "DUSK_UI_DISCONNECT_ORIGIN", origin, walletId: "acct0" },
+    ]);
   });
 
   it("names the site in the popup's bar as its approval did: with its port, and http:// for a local site", async () => {

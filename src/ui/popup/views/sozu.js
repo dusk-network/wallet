@@ -1,13 +1,10 @@
 import {
-  UI_DISPLAY_DECIMALS,
   amountLocale,
   formatDusk,
   formatDuskExact,
   formatFee,
   formatLuxForInput,
-  formatLuxToDusk,
   maxAmountLux,
-  parseDuskToLux,
   safeBigInt,
 } from "../../../shared/amount.js";
 import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
@@ -28,25 +25,26 @@ import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { contractLabel } from "../../../shared/knownCalls.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
+import { readInto, resultOf } from "../../lib/resource.js";
 import { waiting } from "../../components/Waiting.js";
-import { guarded, screenShown } from "../../lib/clickGuard.js";
+import { screenShown } from "../../lib/clickGuard.js";
 import { contractIdText } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
-import "../../components/GasEditor.js";
+import { kv } from "../../components/KvRow.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { amountField } from "../../components/AmountField.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { contractValueEl, copyContractButton } from "../../components/ContractValue.js";
-import { reviewActions, submitOnGasEnter } from "../../components/FormControls.js";
-import { gasFeeLux, payGuard, startingGas, useNetworkGas } from "../../components/NetworkGas.js";
+import { formError } from "../../components/FormControls.js";
+import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { SOZU_FACT_SOON_MS, activityKey, activityRows, keptRatesOf, nativeRewardsOf, sozuFactsOf, sozuGrowthOf, wholeActivity } from "../activity.js";
-import { sendFromReview } from "./sent.js";
 import { readWatchedAgain } from "./assets.js";
 import { lastReadText } from "./txRow.js";
 import { keepBalances, keptBalancesOf } from "../../../shared/keptBalances.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
+import { txReview } from "../txReview.js";
 
 // What a stake of `amount` gets with Sozu (sozuStake), once both the pool's
 // rate and the deposit fee are read; null until then.
@@ -308,12 +306,6 @@ function sozuState(state) {
     pool: null,
     position: null,
   });
-}
-
-function parseAmountLux(raw) {
-  const amount = parseDuskToLux(String(raw ?? "").trim());
-  if (safeBigInt(amount, 0n) <= 0n) throw new Error("Enter an amount greater than 0.");
-  return amount;
 }
 
 function draftAmountLux(draft) {
@@ -595,20 +587,16 @@ function ensureSozuLoaded(ov, { state, actions } = {}) {
   const stale = !st.loaded || st.profileIndex !== idx;
   if (!stale || st.loading) return st;
 
-  st.loading = true;
-  st.error = null;
-  // An answer from before a switch is for what was switched from: asked again.
-  // The context changes as a switch starts, the overview's account once it's done.
   const context = state.context;
   const account = accountOf(ov, idx);
   const place = { nodeUrl: String(ov?.nodeUrl ?? ""), account };
-  const read = (st.read = {});
-  const switched = () => {
-    if (state.context === context && accountOf(state.overview ?? ov, idx) === account) return false;
-    st.loading = false;
-    st.loaded = false;
+  // An answer from before a switch is for what was switched from: asked again.
+  // The context changes as a switch starts, the overview's account once it's done.
+  const counts = () => {
+    if (state.context === context && accountOf(state.overview ?? ov, idx) === account) return true;
+    Object.assign(st, { loaded: false, loading: false });
     actions?.render?.().catch(() => {});
-    return true;
+    return false;
   };
   // What was read last on this device, where nothing's read now: the read
   // failed, or the node's had its time (Lena's: offline, Staking had none of
@@ -622,9 +610,6 @@ function ensureSozuLoaded(ov, { state, actions } = {}) {
         actions?.render?.().catch(() => {});
       })
       .catch(() => {});
-  setTimeout(() => {
-    if (st.read === read && st.loading) fromKept();
-  }, NODE_ANSWER_MS);
   // A position read last, where this read's failed: the one in hand for
   // this profile, else the one kept on this device.
   const keptPosition = () =>
@@ -637,11 +622,11 @@ function ensureSozuLoaded(ov, { state, actions } = {}) {
         actions?.render?.().catch(() => {});
       })
       .catch(() => {});
-  actions?.send?.({ type: "DUSK_UI_GET_SOZU_STATUS", profileIndex: idx })
-    ?.then((resp) => {
-      if (switched()) return;
-      if (resp?.error) throw new Error(resp.error.message ?? "Failed to load Sozu status");
-      const status = resp?.result ?? resp ?? null;
+  const read = readInto(st, {
+    ask: () => actions?.send?.({ type: "DUSK_UI_GET_SOZU_STATUS", profileIndex: idx }),
+    counts,
+    land: (resp) => {
+      const status = resultOf(resp, "Failed to load Sozu status") ?? null;
       // On a network with Sozu, no position is a read of it that failed, not
       // nothing held: the position read last stays, with when it was read,
       // said to be maybe out of date (round 40's review: the last good one
@@ -662,24 +647,21 @@ function ensureSozuLoaded(ov, { state, actions } = {}) {
       // When, for a note that it may be out of date once a read fails or the node goes silent.
       st.readAt = last ? last.readAt : Date.now();
       st.profileIndex = idx;
-      st.loaded = true;
-      st.loading = false;
       st.kept = Boolean(last);
       if (st.status && !unread) keepBalances(place, { sozu: { status: st.status } }).catch(() => {});
       if (unread && !last) keptPosition();
       // What's through by now counts in the position, read with this status.
       st.history = null;
       maybeAutoWatchStDusk({ state, actions, st, status: st.status, profileIndex: idx });
-      actions?.render?.().catch(() => {});
-    })
-    ?.catch((e) => {
-      if (switched()) return;
-      st.error = e?.message ?? String(e);
-      st.loaded = false;
-      st.loading = false;
-      actions?.render?.().catch(() => {});
-      fromKept();
-    });
+    },
+    settled: () => {
+      if (!st.loaded) fromKept();
+    },
+    render: actions?.render,
+  });
+  setTimeout(() => {
+    if (st.read === read && st.loading) fromKept();
+  }, NODE_ANSWER_MS);
   return st;
 }
 
@@ -833,58 +815,37 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
     yearNote.hidden = true;
     showMaxNote(false);
     if (!isWithdraw) termsNote.replaceChildren(...feeLine());
-    if (!cfg) {
-      field.setError(disabledReason);
+    if (!cfg || stakeOff) {
+      field.setError(cfg ? "" : disabledReason);
       reviewBtn.disabled = true;
       return null;
     }
-    if (stakeOff) {
-      field.setError("");
-      reviewBtn.disabled = true;
-      return null;
+    const lux = field.readLux({
+      example: { whole: "10", decimal: "10.5" },
+      wrong: isWithdraw ? unstakeProblem : stakeProblem,
+    });
+    reviewBtn.disabled = lux === null;
+    if (lux !== null && !isWithdraw) showMaxNote(Boolean(st.depositMax));
+    return lux;
+  }
+
+  function unstakeProblem(lux) {
+    if (!sozuUnstakeAllowed(lux, maxUnstakeLux)) return "That's more than you have staked with Sozu.";
+    // The DUSK comes back from Sozu, but the fee comes from the public balance.
+    if (liveStatus?.publicBalance && unstakeFeeLux > publicBalanceLux) {
+      return shortfallText({ missingLux: unstakeFeeLux - publicBalanceLux, moves: false });
     }
-    if (!raw) {
-      field.setError("");
-      reviewBtn.disabled = true;
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseAmountLux(raw), 0n);
-    } catch (e) {
-      if (/greater than 0/.test(String(e?.message))) field.setError("Enter an amount greater than 0.");
-      else field.setProblem(raw, { whole: "10", decimal: "10.5" });
-      reviewBtn.disabled = true;
-      return null;
-    }
-    if (isWithdraw) {
-      if (!sozuUnstakeAllowed(lux, maxUnstakeLux)) {
-        field.setError("That's more than you have staked with Sozu.");
-        reviewBtn.disabled = true;
-        return null;
-      }
-      // The DUSK comes back from Sozu, but the fee comes from the public balance.
-      if (liveStatus?.publicBalance && unstakeFeeLux > publicBalanceLux) {
-        field.setError(shortfallText({ missingLux: unstakeFeeLux - publicBalanceLux, moves: false }));
-        reviewBtn.disabled = true;
-        return null;
-      }
-      field.setError("");
-      reviewBtn.disabled = false;
-      return lux;
-    }
-    // A stake needs the pool's rate and Sozu's fee, read now.
+    return "";
+  }
+
+  // A stake needs the pool's rate and Sozu's fee, read now. With them, what it
+  // gets shows too, also while the amount is more than there is.
+  function stakeProblem(lux) {
     const quote = stakeQuote(lux, pool, depositFee);
-    if (!quote) {
-      field.setError(st.loading ? "" : "Sozu's rate and fees couldn't be read. Try again later.");
-      reviewBtn.disabled = true;
-      return null;
-    }
+    if (!quote) return st.loading ? null : "Sozu's rate and fees couldn't be read. Try again later.";
     termsNote.replaceChildren(...feeLine(quote.fee));
     if (!quote.ok) {
-      field.setError(leastLux === null ? NO_STAKE_TEXT : `The minimum stake is ${formatDuskExact(leastLux.toString())} DUSK.`);
-      reviewBtn.disabled = true;
-      return null;
+      return leastLux === null ? NO_STAKE_TEXT : `The minimum stake is ${formatDuskExact(leastLux.toString())} DUSK.`;
     }
     // What it gets for what's left after the fee, and its worth now; what that
     // earns in a year at today's rate under Details, where what stDUSK is, and
@@ -898,15 +859,9 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
       ...(earned !== null && earned > 0n ? [`At today's rate that's about ${formatDusk(earned)} DUSK in rewards a year, after Sozu's share and the deposit fee.`] : [])
     );
     yearNote.hidden = !(earned !== null && earned > 0n);
-    if (lux > maxStakeLux) {
-      field.setError(shortfallText({ missingLux: lux + stakeFeeLux + unstakeFeeLux - publicBalanceLux, withFee: "this fee and the fee to unstake later" }));
-      reviewBtn.disabled = true;
-      return null;
-    }
-    field.setError("");
-    reviewBtn.disabled = false;
-    showMaxNote(Boolean(st.depositMax));
-    return lux;
+    return lux > maxStakeLux
+      ? shortfallText({ missingLux: lux + stakeFeeLux + unstakeFeeLux - publicBalanceLux, withFee: "this fee and the fee to unstake later" })
+      : "";
   }
 
   function review() {
@@ -988,7 +943,7 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
   const currentStDuskWatchKey = stDuskContractId ? stDuskWatchKey(currentProfileIndex, stDuskContractId) : "";
   const stDuskPending = stDuskLux > 0n && currentStDuskWatchKey && st.autoStDuskWatchPending === currentStDuskWatchKey;
   const stDuskAutoAdded = stDuskLux > 0n && currentStDuskWatchKey && st.autoStDuskWatchKey === currentStDuskWatchKey;
-  const assetError = h("div", { class: "field-error", role: "alert", hidden: true });
+  const assetError = formError();
   const addStDuskToken = async () => {
     try {
       if (!stDuskContractId) throw new Error("The stDUSK contract isn't known yet.");
@@ -1003,8 +958,7 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
       actions?.showToast?.("stDUSK added to Assets.");
       actions?.render?.({ forceRefresh: true }).catch(() => {});
     } catch (e) {
-      assetError.textContent = e?.message ?? String(e);
-      assetError.hidden = false;
+      assetError.show(e?.message ?? String(e));
     }
   };
   const openStDuskAsset = () => {
@@ -1019,9 +973,6 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
       : stDuskPending
         ? h("span", { class: "muted", text: "Adding…" })
         : h("button", { class: "mini-btn", type: "button", text: "Add to Assets", "aria-label": "Add stDUSK to Assets", onclick: addStDuskToken });
-
-  const kv = (label, value) =>
-    h("div", { class: "kv" }, [h("span", { class: "kv-label", text: label }), h("span", { class: "kv-value" }, [].concat(value))]);
 
   // The position, as the shared sums make it (sozuPosition), in both wallets'
   // words: each short, as a row is, with what it is to the last lux for a
@@ -1126,7 +1077,7 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
     syncing ? syncWarning() : null,
     positionGroup,
     positionGroup ? stakeStaleNote(ov, [st.readAt], { kept: Boolean(st.kept) }) : null,
-    assetError,
+    assetError.el,
     actionTabs,
     stakeOff
       ? h("div", { class: "callout sozu-paused", role: "note" }, [
@@ -1178,30 +1129,9 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
     ? "At Sozu's deposit fee now, this stake gets no stDUSK."
     : "";
 
-  // Back returns to Staking, so Review has no Cancel.
-  const goBack = () => {
-    state.route = "stake";
-    actions?.render?.().catch(() => {});
-  };
-
-  // The button names what it does, with the amount as the head shows it: "Stake 0.5 DUSK".
-  const confirmBtn = h("button", {
-    class: "btn-primary",
-    disabled: submitDisabled || rechecking.has(draft),
-    text: `${isStake ? "Stake" : "Unstake"} ${formatDuskExact(draftNeeds.toString())} DUSK`,
-  });
-
   // The call's own gas at the network's price; Custom fee for gas of your own.
   const gasOpts = { privacy: "public", fnName };
   const ownGas = getDefaultGas(TX_KIND.CONTRACT_CALL, gasOpts);
-  const gasEditor = document.createElement("dusk-gas-editor");
-  gasEditor.maxDecimals = UI_DISPLAY_DECIMALS;
-  // A stake's total is its deposit and fee; what an unstake brings back is
-  // what you receive, the fee apart (Lena's: "Total up to 0.01 DUSK" for 0.1).
-  gasEditor.comesBack = !isStake;
-  gasEditor.amountLux = isStake ? "0" : draftNeeds.toString();
-  gasEditor.extraLux = [String(draft.deposit ?? "0")];
-  gasEditor.setGas(draft?.gas ?? null);
   // The contract the call goes to, Sozu's pool as its hub named it, with the
   // gas under Custom fee: there to check before it's sent, out of the way.
   const poolId = contractIdText(draft.contractId);
@@ -1215,32 +1145,9 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
       ),
     ]),
   ]);
-  useNetworkGas({
-    customGas: ov?.customGas,
-    actions,
-    gas: draft?.gas,
-    defaultLimit: ownGas.limit,
-    fallbackPrice: ownGas.price,
-    gasEditor,
-    minLimit: getMinimumGas(TX_KIND.CONTRACT_CALL, gasOpts)?.limit,
-    extra: contractRow,
-  });
-
-  // The public balance pays: a stake with its fee, an unstake its fee alone.
-  const pay = payGuard({
-    editor: gasEditor,
-    availableLux: liveStatus?.publicBalance ? publicBalance : null,
-    sendsLux: isStake ? draftNeeds : 0n,
-    button: confirmBtn,
-    ready: () => !submitDisabled && !rechecking.has(draft),
-  });
-
   const title = isStake ? "Liquid staking" : "Unstake from Sozu";
   const line = isStake ? "With Sozu, a third party" : "From Sozu, back to your public balance";
   const profileName = profileNameEl(ov, { index: Number(draft.profileIndex ?? 0) || 0 });
-
-  // Gas that won't do, or terms that couldn't be checked, say so above its button; nothing is sent.
-  const confirmError = h("div", { class: "field-error", role: "alert", hidden: !draft.checkError, text: draft.checkError ?? "" });
 
   // This Review, with the popup still where its stake belongs (reviewRecord).
   const onThisReview = () => state.route === "sozu_confirm" && state.sozuDraft === draft;
@@ -1256,34 +1163,43 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
     actions?.render?.().catch(() => {});
   };
 
-  // It ignores a click for a moment once Review is up (clickGuard.js).
-  confirmBtn.addEventListener("click", guarded(async () => {
+  const { nav, gasEditor, sayError, end } = txReview({
+    state,
+    actions,
+    ov,
+    draft,
+    formRoute: "stake",
+    // What it does, with the amount as the head shows it: "Stake 0.5 DUSK".
+    confirmText: `${isStake ? "Stake" : "Unstake"} ${formatDuskExact(draftNeeds.toString())} DUSK`,
+    gas: {
+      kind: TX_KIND.CONTRACT_CALL,
+      gasOpts,
+      // A stake's total is its deposit and fee; what an unstake brings back is
+      // what you receive, the fee apart (Lena's: "Total up to 0.01 DUSK" for 0.1).
+      amountLux: isStake ? "0" : draftNeeds.toString(),
+      extraLux: [String(draft.deposit ?? "0")],
+      comesBack: !isStake,
+      extra: contractRow,
+    },
+    // The public balance pays: a stake with its fee, an unstake its fee alone.
+    pays: { availableLux: liveStatus?.publicBalance ? publicBalance : null, sendsLux: isStake ? draftNeeds : 0n },
     // One check at a time for this stake, whichever Review's button is pressed.
-    if (rechecking.has(draft) || !pay.covered()) return;
-    // The popup moved on since this Review was drawn.
-    if (!stillHere(null)) {
+    ready: () => !submitDisabled && !rechecking.has(draft),
+    // The popup moved on since this Review was drawn: nothing of it is kept or sent.
+    onPress: () => {
+      if (stillHere(null)) return true;
       if (onThisReview()) leave();
-      return;
-    }
-    let gas;
-    try {
-      gas = gasEditor.readFinalGas();
-    } catch (e) {
-      confirmError.textContent = e?.message ?? String(e);
-      confirmError.hidden = false;
-      return;
-    }
-    draft.checkError = "";
-    confirmError.hidden = true;
-    confirmBtn.disabled = true;
+      return false;
+    },
     // Fields left empty send the call's own gas at the network's price,
     // never the wallet's default for any contract call.
-    const sentGas = gas ?? gasEditor.networkGas ?? { limit: ownGas.limit, price: ownGas.price };
-    draft.gas = gas;
+    emptyGas: (editor) => editor.networkGas ?? { limit: ownGas.limit, price: ownGas.price },
     // A stake goes ahead on Sozu's terms as they are when it's sent: read
     // them again first, and if anything this Review shows changed, show the
     // new figures for another press instead of sending.
-    if (isStake) {
+    beforeSend: async () => {
+      draft.checkError = "";
+      if (!isStake) return true;
       rechecking.add(draft);
       let terms = null;
       try {
@@ -1297,72 +1213,61 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
       // switched.
       if (!stillHere(terms)) {
         if (onThisReview()) leave({ refresh: true });
-        return;
+        return false;
       }
-      if (!terms) {
+      if (terms && !applyStakeTerms({ st, draft, terms })) return true;
+      // New figures, for a press of their own: one a moment ago is not for them.
+      if (terms) screenShown();
+      else {
         // Staking reads Sozu again on the way back.
         st.loaded = false;
         draft.checkError =
           globalThis.navigator?.onLine === false
             ? "No connection, so nothing was sent. Try again once you're back online."
             : "Couldn't check Sozu's terms just now, so nothing was sent. Try again.";
-        actions?.render?.().catch(() => {});
-        return;
       }
-      if (applyStakeTerms({ st, draft, terms })) {
-        // New figures, for a press of their own: one a moment ago is not for them.
-        screenShown();
-        actions?.render?.().catch(() => {});
-        return;
-      }
-    }
-    const { quote: _quote, label: _label, termsChanged: _changed, checkError: _error, reviewed: _reviewed, ...txDraft } = draft;
-    // The engine sends it only on the wallet, profile, account and node the
-    // stake was drafted on, whichever window switched them meanwhile.
-    const { walletId, profileIndex, account, nodeUrl } = record;
-    const params = { ...txDraft, gas: sentGas, _approvalContext: { walletId, profileIndex, account, nodeUrl } };
-    await sendFromReview({
-      state,
-      actions,
-      message: {
-        type: "DUSK_UI_SEND_TX",
-        params,
-        asset: { kind: "sozu", action: params.fnName, pool: params.contractId },
-      },
-      summary: {
-        title,
-        amountLux: draftNeeds.toString(),
-        line,
-        // For Completed to say what it got or gave back in stDUSK, from its pool's event.
-        sozu: isStake ? "stake" : "unstake",
-        pool: params.contractId,
-        from: isStake ? "from your public balance" : "",
-        feeCapLux: (safeBigInt(sentGas.limit, 0n) * safeBigInt(sentGas.price, 0n)).toString(),
-      },
-      backRoute: "sozu_confirm",
-      doneRoute: "stake",
-      // A switch begun while the Sent screen was drawn keeps it from going.
-      unchanged: belongs,
-      onSent: () => {
-        st.loaded = false;
-        st.loading = false;
-        // Done with, unless a newer Sozu draft took its place meanwhile.
-        if (state.sozuDraft !== draft) return;
-        state.sozuDraft = null;
-        if (isStake) st.depositAmountDusk = "";
-        else st.withdrawAmountDusk = "";
-        if (state.staking) state.staking.screen = "overview";
-      },
-    });
-    pay.draw();
-  }));
-  submitOnGasEnter(gasEditor, confirmBtn, { ready: () => !submitDisabled && !rechecking.has(draft) && pay.covered() });
-
-  const kv = (label, value) =>
-    h("div", { class: "kv" }, [h("span", { class: "kv-label", text: label }), h("span", { class: "kv-value" }, [].concat(value))]);
+      actions?.render?.().catch(() => {});
+      return false;
+    },
+    send: (_gas, sentGas) => {
+      const { quote: _quote, label: _label, termsChanged: _changed, checkError: _error, reviewed: _reviewed, ...txDraft } = draft;
+      // The engine sends it only on the wallet, profile, account and node the
+      // stake was drafted on, whichever window switched them meanwhile.
+      const { walletId, profileIndex, account, nodeUrl } = record;
+      const params = { ...txDraft, gas: sentGas, _approvalContext: { walletId, profileIndex, account, nodeUrl } };
+      return {
+        message: { params, asset: { kind: "sozu", action: params.fnName, pool: params.contractId } },
+        summary: {
+          title,
+          amountLux: draftNeeds.toString(),
+          line,
+          // For Completed to say what it got or gave back in stDUSK, from its pool's event.
+          sozu: isStake ? "stake" : "unstake",
+          pool: params.contractId,
+          from: isStake ? "from your public balance" : "",
+        },
+        backRoute: "sozu_confirm",
+        doneRoute: "stake",
+        // A switch begun while the Sent screen was drawn keeps it from going.
+        unchanged: belongs,
+        onSent: () => {
+          st.loaded = false;
+          st.loading = false;
+          // Done with, unless a newer Sozu draft took its place meanwhile.
+          if (state.sozuDraft !== draft) return;
+          state.sozuDraft = null;
+          if (isStake) st.depositAmountDusk = "";
+          else st.withdrawAmountDusk = "";
+          if (state.staking) state.staking.screen = "overview";
+        },
+      };
+    },
+  });
+  // Terms that couldn't be checked say so above its button, as gas that won't do does.
+  sayError(draft.checkError);
 
   return [
-    subnav({ title: "Review", onBack: goBack }),
+    nav,
     h("div", { class: "row" }, [
       h("div", { class: "review-head" }, [
         h("div", { class: "review-kind", text: title }),
@@ -1386,12 +1291,7 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
       // How an unstake comes back; a stake's deposit fee row says it doesn't.
       isStake ? depositFeeGone(quote, quoteRate) : h("p", { class: "stake-cap", text: SOZU_UNSTAKE_LINE }),
       gasEditor,
-      reviewActions(
-        confirmBtn,
-        submitDisabledReason ? h("div", { class: "field-error", role: "alert", text: submitDisabledReason }) : null,
-        confirmError,
-        pay.el
-      ),
+      end(submitDisabledReason ? h("div", { class: "field-error", role: "alert", text: submitDisabledReason }) : null),
     ].filter(Boolean)),
   ];
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../../shared/fixtures/activity-testnet.json";
 import { fakeArchive } from "../../shared/fixtures/fakeArchive.js";
-import { installFakeDom, isShown, settle, visibleText } from "../testing/fakeDom.js";
+import { installPopupDom, isShown, settle, visibleText } from "../testing/fakeDom.js";
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -21,19 +21,9 @@ afterEach(() => {
 
 describe("switching network from the header", () => {
   it("names the network it's still on when the switch fails", async () => {
-    const dom = installFakeDom({ pathname: "/popup.html" });
-    dom.document.body.innerHTML = "";
-    const pill = dom.document.createElement("button");
-    pill.id = "network-pill";
-    pill.className = "network-pill";
-    const label = dom.document.createElement("span");
-    label.className = "network-pill__label";
-    pill.appendChild(label);
-    const actions = dom.document.createElement("div");
-    actions.id = "header-actions";
-    const app = dom.document.createElement("div");
-    app.id = "app";
-    dom.document.body.append(pill, actions, app);
+    const dom = installPopupDom();
+    const { pill } = dom;
+    const label = pill.querySelector(".network-pill__label");
 
     vi.resetModules();
     const { send } = await import("../../wallet/bus.js");
@@ -73,19 +63,8 @@ describe("a node that answers again before the balance does", () => {
   it("says it's back at once, and that the balance may be out of date till one is read", async () => {
     // Astra's: back online, the balance read before the node went silent showed as current while its read still hung.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const dom = installFakeDom({ pathname: "/popup.html" });
-    dom.document.body.innerHTML = "";
-    const pill = dom.document.createElement("button");
-    pill.id = "network-pill";
-    pill.className = "network-pill";
-    const label = dom.document.createElement("span");
-    label.className = "network-pill__label";
-    pill.appendChild(label);
-    const actions = dom.document.createElement("div");
-    actions.id = "header-actions";
-    const app = dom.document.createElement("div");
-    app.id = "app";
-    dom.document.body.append(pill, actions, app);
+    const dom = installPopupDom();
+    const { pill, app } = dom;
 
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "en-US", onLine: true });
     vi.resetModules();
@@ -162,14 +141,7 @@ describe("money coming in while the wallet shows", () => {
   // archive answering from the recorded Testnet history, and the history and
   // balance read again every `every` milliseconds while the wallet shows.
   async function home(every) {
-    const dom = installFakeDom({ pathname: "/popup.html" });
-    dom.document.body.innerHTML = "";
-    for (const [tag, id, className] of [["button", "network-pill", "network-pill"], ["div", "header-actions", ""], ["div", "app", ""]]) {
-      const el = dom.document.createElement(tag);
-      el.id = id;
-      if (className) el.className = className;
-      dom.document.body.appendChild(el);
-    }
+    const dom = installPopupDom();
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "en-US", onLine: true });
     vi.stubGlobal("indexedDB", new IDBFactory());
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);

@@ -7,9 +7,7 @@ import {
   formatFee,
   amountLocale,
   formatLuxForInput,
-  formatLuxToDusk,
   maxAmountLux,
-  parseDuskToLux,
   safeBigInt,
 } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
@@ -17,17 +15,17 @@ import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
 import { getDefaultGas, getMinimumGas } from "../../../shared/txDefaults.js";
 import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
+import { readInto, resultOf } from "../../lib/resource.js";
 import { waiting } from "../../components/Waiting.js";
-import { guarded } from "../../lib/clickGuard.js";
 import { ratePercent, shortAddress } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
-import "../../components/GasEditor.js";
+import { kv } from "../../components/KvRow.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { amountField } from "../../components/AmountField.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
-import { fieldLabel, reviewActions, submitOnGasEnter } from "../../components/FormControls.js";
-import { gasFeeLux, payGuard, reviewGas, startingGas } from "../../components/NetworkGas.js";
+import { fieldLabel } from "../../components/FormControls.js";
+import { gasFeeLux, startingGas } from "../../components/NetworkGas.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
@@ -41,7 +39,7 @@ import { currencyName, priced } from "../activityExport.js";
 import { duskPrices } from "../duskPrice.js";
 import { defaultCurrency } from "@dusk-network/app-core/amounts";
 import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/app-core/export";
-import { sendFromReview } from "./sent.js";
+import { txReview } from "../txReview.js";
 
 const FUNDING_PUBLIC = "account";
 const FUNDING_SHIELDED = "address";
@@ -244,13 +242,8 @@ function ensureStakeLoaded(ov, { state, actions } = {}) {
   // stake was asked again and again, and "can't be read" never stayed).
   if (st.error && sameOwner && st.reading === owner) return st;
 
-  st.loading = true;
   st.reading = owner;
-  st.error = null;
   st.slow = false;
-  // This read, which what it brings is for: another profile's, or a later
-  // read's, isn't drawn over it.
-  const read = (st.read = {});
   // Another's figures don't stay on the screen while this one's are read.
   if (!sameOwner) Object.assign(st, { ownerStatus: null, minimumStakeLux: null, kept: false, updatedAt: 0, loaded: false });
   st.owner = owner;
@@ -266,27 +259,17 @@ function ensureStakeLoaded(ov, { state, actions } = {}) {
     st.ownerProfileIndex = st.ownerStatus?.ownerProfileIndex ?? st.ownerProfileIndex ?? idx;
     return true;
   };
-  keptBalancesOf(place)
-    .then((kept) => {
-      if (st.read === read && st.loading && fromKept(kept)) actions?.render?.().catch(() => {});
-    })
-    .catch(() => {});
-  setTimeout(() => {
-    if (st.read !== read || !st.loading) return;
-    st.slow = true;
-    actions?.render?.().catch(() => {});
-  }, NODE_ANSWER_MS);
-
-  Promise.all([
-    actions?.send?.({ type: "DUSK_UI_GET_MINIMUM_STAKE", profileIndex: idx }),
-    actions?.send?.({ type: "DUSK_UI_GET_STAKE_OWNER_STATUS", profileIndex: idx }),
-  ])
-    .then(([minResp, ownerResp]) => {
-      if (st.read !== read) return;
-      if (minResp?.error) throw new Error(minResp.error.message ?? "Failed to load minimum stake");
-      if (ownerResp?.error) throw new Error(ownerResp.error.message ?? "Failed to load stake owner");
-
-      const status = ownerResp?.result ?? ownerResp ?? null;
+  // What it brings is for this read only: another profile's, or a later
+  // read's, isn't drawn over it.
+  const read = readInto(st, {
+    ask: () =>
+      Promise.all([
+        actions?.send?.({ type: "DUSK_UI_GET_MINIMUM_STAKE", profileIndex: idx }),
+        actions?.send?.({ type: "DUSK_UI_GET_STAKE_OWNER_STATUS", profileIndex: idx }),
+      ]),
+    land: ([minResp, ownerResp]) => {
+      const minimumStakeLux = String(resultOf(minResp, "Failed to load minimum stake") ?? "");
+      const status = resultOf(ownerResp, "Failed to load stake owner") ?? null;
       // Read for another account than this profile's, as when another window
       // switched wallets as it was asked: neither shown nor kept (round 40's
       // second review).
@@ -300,28 +283,31 @@ function ensureStakeLoaded(ov, { state, actions } = {}) {
         return shown.then((had) => {
           if (st.read !== read) return;
           if (!had) throw new Error("Staking can't be read now: the network isn't answering. It's read again once it does.");
-          Object.assign(st, { minimumStakeLux: String(minResp?.result ?? minResp ?? ""), profileIndex: idx, loaded: true, loading: false, kept: true });
-          actions?.render?.().catch(() => {});
+          Object.assign(st, { minimumStakeLux, profileIndex: idx, kept: true });
         });
       }
-      st.minimumStakeLux = String(minResp?.result ?? minResp ?? "");
-      st.ownerStatus = status;
-      st.ownerProfileIndex = st.ownerStatus?.ownerProfileIndex ?? st.ownerProfileIndex ?? idx;
-      st.profileIndex = idx;
-      st.loaded = true;
-      st.loading = false;
-      st.kept = false;
-      st.updatedAt = Date.now();
-      keepBalances(place, { staking: { ownerStatus: st.ownerStatus, minimumStakeLux: st.minimumStakeLux } }).catch(() => {});
-      actions?.render?.().catch(() => {});
+      Object.assign(st, {
+        minimumStakeLux,
+        ownerStatus: status,
+        ownerProfileIndex: status?.ownerProfileIndex ?? st.ownerProfileIndex ?? idx,
+        profileIndex: idx,
+        kept: false,
+        updatedAt: Date.now(),
+      });
+      keepBalances(place, { staking: { ownerStatus: status, minimumStakeLux } }).catch(() => {});
+    },
+    render: actions?.render,
+  });
+  keptBalancesOf(place)
+    .then((kept) => {
+      if (st.read === read && st.loading && fromKept(kept)) actions?.render?.().catch(() => {});
     })
-    .catch((e) => {
-      if (st.read !== read) return;
-      st.loading = false;
-      st.loaded = false;
-      st.error = e?.message ?? String(e);
-      actions?.render?.().catch(() => {});
-    });
+    .catch(() => {});
+  setTimeout(() => {
+    if (st.read !== read || !st.loading) return;
+    st.slow = true;
+    actions?.render?.().catch(() => {});
+  }, NODE_ANSWER_MS);
 
   return st;
 }
@@ -583,7 +569,7 @@ function rewardYears(ov, { state, actions, hidden, status, st }) {
       "years",
       [
         h("div", { class: "group group--inset stake-years" }, [...years].reverse().map(({ year, claimed, sozu, sozuGrown, reading }) =>
-          kvRow(
+          kv(
             String(year),
             // What grew moves with each stake and unstake; what was taken out, where some was, with an unstake.
             [line(REWARD_WORDS.claimed, claimed), line(REWARD_WORDS.sozuGrown, sozuGrown, reading > 0), line(REWARD_WORDS.sozu, sozu, reading > 0 && anyOf(sozu))]
@@ -597,10 +583,6 @@ function rewardYears(ov, { state, actions, hidden, status, st }) {
       { summary: "Rewards by year", className: "stake-years-fold" }
     ),
   ];
-}
-
-function kvRow(label, value) {
-  return h("div", { class: "kv" }, [h("span", { class: "kv-label", text: label }), h("span", { class: "kv-value" }, [].concat(value))]);
 }
 
 // An Advanced disclosure, or another fold (`summary`), that stays as the user
@@ -798,32 +780,41 @@ function stakingOverview(ov, ctx, { state, actions }) {
           ? null
           : `What's with Sozu couldn't be read again, so it may be out of date.${lastReadText(holding.readAt)}`;
 
-  const figure = (label, lux, sub = null) =>
-    h("div", {}, [
+  const desk = isDesktopShell();
+  // A figure; on a desktop, with what it does under it: Unstake under what's
+  // staked natively, Claim rewards under its rewards, Unstake from Sozu under Sozu's.
+  const figure = (label, lux, sub = null, button = null) =>
+    h("div", desk ? { class: "stake-col" } : {}, [
       h("div", { class: "stake-lbl", text: label }),
       h("div", { class: "stake-big" }, amountParts(hidden, lux)),
       sub ? h("div", { class: "stake-cap" }, sub) : null,
-    ].filter(Boolean));
-
-  const summary = h("div", { class: "group stake-sum" }, [
-    several
-      ? h("div", { class: "stake-account" }, [
-          profileName(ov, pos.stakeProfileIndex),
-          " · ",
-          h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) }),
-        ])
-      : null,
-    hasLiquid
-      ? h("div", { class: "stake-sum__two" }, [
-          figure("Staked natively", stakedLux),
-          figure(
-            pos.stakeProfileIndex === ctx.selectedIndex ? "With Sozu" : `With Sozu · ${profileLabel(ctx.selectedIndex)}`,
-            holding.poolLux,
-            stDuskLine(hidden, holding)
-          ),
-          figure("Native rewards", rewardLux),
-        ])
-      : h("div", { class: "stake-sum__two" }, [figure("Staked", stakedLux), figure("Rewards", rewardLux)]),
+      button ? h("div", { class: "stake-col__actions" }, [button]) : null,
+    ]);
+  const sozuFigure = (lux, sub, button) =>
+    figure(pos.stakeProfileIndex === ctx.selectedIndex ? "With Sozu" : `With Sozu · ${profileLabel(ctx.selectedIndex)}`, lux, sub, button);
+  const action = (text, onclick, disabled = false) =>
+    h("button", { class: desk ? "btn-outline stake-col__btn" : "btn-outline", type: "button", text, disabled, onclick });
+  const unstakeBtn = showNativeActions
+    ? action("Unstake", () => makeDraft(pos, st, { state, actions, actionKind: ACTION_UNSTAKE }), !unstakeState.ok)
+    : null;
+  const claimBtn = showNativeActions
+    ? action("Claim rewards", () => makeDraft(pos, st, { state, actions, actionKind: ACTION_CLAIM }), !claimState.ok)
+    : null;
+  const sozuBtn = hasLiquid
+    ? action("Unstake from Sozu", () => {
+        state.sozu.action = "withdraw";
+        setScreen(st, SCREEN_LIQUID, actions);
+      })
+    : null;
+  const account = several
+    ? h("div", { class: "stake-account" }, [
+        profileName(ov, pos.stakeProfileIndex),
+        " · ",
+        h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) }),
+      ])
+    : null;
+  // Under the figures: how old they are and what's locked, then why a button's off.
+  const notes = [
     staleNote,
     lockedLux > 0n
       ? h("div", { class: "stake-cap" }, [
@@ -832,38 +823,8 @@ function stakingOverview(ov, ctx, { state, actions }) {
           ". It's still yours, and unstaking returns it.",
         ])
       : null,
-    showNativeActions
-      ? h("div", { class: "stake-pair" }, [
-          h("button", {
-            class: "btn-outline",
-            type: "button",
-            text: "Unstake",
-            disabled: !unstakeState.ok,
-            onclick: () => makeDraft(pos, st, { state, actions, actionKind: ACTION_UNSTAKE }),
-          }),
-          h("button", {
-            class: "btn-outline",
-            type: "button",
-            text: "Claim rewards",
-            disabled: !claimState.ok,
-            onclick: () => makeDraft(pos, st, { state, actions, actionKind: ACTION_CLAIM }),
-          }),
-        ])
-      : null,
-    hasLiquid
-      ? h("button", {
-          class: "btn-outline",
-          type: "button",
-          text: "Unstake from Sozu",
-          onclick: () => {
-            state.sozu.action = "withdraw";
-            setScreen(st, SCREEN_LIQUID, actions);
-          },
-        })
-      : null,
-    ...reasons.map((reason) => h("div", { class: "stake-cap", text: reason })),
-    sozuNote ? h("div", { class: "stake-cap", text: sozuNote }) : null,
-  ].filter(Boolean));
+  ];
+  const whys = [...reasons, sozuNote].filter(Boolean).map((text) => h("div", { class: "stake-cap", text }));
 
   // Two equal choices; neither is picked for you. Each says about what it
   // pays a year, once that's read, and the note under both that it's not promised.
@@ -921,54 +882,29 @@ function stakingOverview(ov, ctx, { state, actions }) {
           ])
         : null,
       h("div", { class: "group group--inset" }, [
-        kvRow("Owner", ["self", "local", "none"].includes(pos?.ownerKind) ? profileName(ov, pos.ownerProfileIndex) : ownerLabel(pos)),
-        kvRow("Stake account", [
+        kv("Owner", ["self", "local", "none"].includes(pos?.ownerKind) ? profileName(ov, pos.ownerProfileIndex) : ownerLabel(pos)),
+        kv("Stake account", [
           profileName(ov, pos.stakeProfileIndex),
           " · ",
           h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) }),
         ]),
-        pos.hasStake ? kvRow("Penalties", `${Number(pos.info?.faults ?? 0) || 0} soft · ${Number(pos.info?.hardFaults ?? 0) || 0} hard`) : null,
+        pos.hasStake ? kv("Penalties", `${Number(pos.info?.faults ?? 0) || 0} soft · ${Number(pos.info?.hardFaults ?? 0) || 0} hard`) : null,
       ].filter(Boolean)),
       h("div", { class: "stake-cap", text: ownerCopy(pos) }),
     ].filter(Boolean));
 
-  if (isDesktopShell()) {
-    const btn = (text, disabled, onclick) => h("button", { class: "btn-outline stake-col__btn", type: "button", text, disabled, onclick });
-    // Each figure with what it does under it: Unstake under what's staked
-    // natively, Claim rewards under its rewards, Unstake from Sozu under Sozu's.
-    const col = (label, lux, sub, buttons = []) =>
-      h("div", { class: "stake-col" }, [
-        h("div", { class: "stake-lbl", text: label }),
-        h("div", { class: "stake-big" }, amountParts(hidden, lux)),
-        sub ? h("div", { class: "stake-cap" }, sub) : null,
-        buttons.filter(Boolean).length ? h("div", { class: "stake-col__actions" }, buttons.filter(Boolean)) : null,
-      ].filter(Boolean));
-    const unstakeBtn = showNativeActions ? btn("Unstake", !unstakeState.ok, () => makeDraft(pos, st, { state, actions, actionKind: ACTION_UNSTAKE })) : null;
-    const claimBtn = showNativeActions ? btn("Claim rewards", !claimState.ok, () => makeDraft(pos, st, { state, actions, actionKind: ACTION_CLAIM })) : null;
-    const sozuBtn = hasLiquid
-      ? btn("Unstake from Sozu", false, () => {
-          state.sozu.action = "withdraw";
-          setScreen(st, SCREEN_LIQUID, actions);
-        })
-      : null;
+  if (desk) {
     const position = h("section", { class: "group stake-position", "aria-label": "Your staking" }, [
-      several ? h("div", { class: "stake-account" }, [profileName(ov, pos.stakeProfileIndex), " · ", h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) })]) : null,
+      account,
       h("div", { class: "stake-position__cols" }, [
-        col("Staked natively", stakedLux, null, [unstakeBtn]),
-        col(
-          pos.stakeProfileIndex === ctx.selectedIndex ? "With Sozu" : `With Sozu · ${profileLabel(ctx.selectedIndex)}`,
-          holding.known ? holding.poolLux : 0n,
-          holding.known && holding.stDuskLux > 0n ? stDuskLine(hidden, holding) : null,
-          [sozuBtn]
-        ),
-        col("Native rewards", rewardLux, null, [claimBtn]),
-        col("Available to stake", publicLux, "From your public balance"),
+        figure("Staked natively", stakedLux, null, unstakeBtn),
+        sozuFigure(holding.known ? holding.poolLux : 0n, holding.known && holding.stDuskLux > 0n ? stDuskLine(hidden, holding) : null, sozuBtn),
+        figure("Native rewards", rewardLux, null, claimBtn),
+        figure("Available to stake", publicLux, "From your public balance"),
       ]),
-      staleNote,
-      lockedLux > 0n ? h("div", { class: "stake-cap" }, ["Locked: ", ...amountParts(hidden, lockedLux), ". It's still yours, and unstaking returns it."]) : null,
-      ...reasons.map((reason) => h("div", { class: "stake-cap", text: reason })),
-      sozuNote ? h("div", { class: "stake-cap", text: sozuNote }) : null,
-    ].filter(Boolean));
+      ...notes,
+      ...whys,
+    ]);
 
     // The two ways side by side, each with what it pays, its minimum, what it
     // needs and who runs it: neither is picked for you.
@@ -1081,6 +1017,21 @@ function stakingOverview(ov, ctx, { state, actions }) {
     ];
   }
 
+  const summary = h("div", { class: "group stake-sum" }, [
+    account,
+    h(
+      "div",
+      { class: "stake-sum__two" },
+      hasLiquid
+        ? [figure("Staked natively", stakedLux), sozuFigure(holding.poolLux, stDuskLine(hidden, holding)), figure("Native rewards", rewardLux)]
+        : [figure("Staked", stakedLux), figure("Rewards", rewardLux)]
+    ),
+    ...notes,
+    showNativeActions ? h("div", { class: "stake-pair" }, [unstakeBtn, claimBtn]) : null,
+    sozuBtn,
+    ...whys,
+  ]);
+
   return [
     subnav({ title: "Staking", onBack }),
     statusLine(st),
@@ -1155,23 +1106,12 @@ function nativeStakeView(ov, ctx, { state, actions }) {
       reviewBtn.disabled = true;
       return null;
     }
-    if (!raw) {
-      field.setError("");
-      reviewBtn.disabled = true;
-      return null;
-    }
-    let lux;
-    try {
-      lux = safeBigInt(parseDuskToLux(raw), 0n);
-    } catch {
-      field.setProblem(raw, { whole: "1000", decimal: "1000.5" });
-      reviewBtn.disabled = true;
-      return null;
-    }
-    const result = actionState(pos, ACTION_TOPUP, lux, minLux, { feeGas });
-    field.setError(result.ok ? "" : result.reason);
-    reviewBtn.disabled = !result.ok;
-    return result.ok ? lux : null;
+    const lux = field.readLux({
+      example: { whole: "1000", decimal: "1000.5" },
+      wrong: (typed) => actionState(pos, ACTION_TOPUP, typed, minLux, { feeGas }).reason,
+    });
+    reviewBtn.disabled = lux === null;
+    return lux;
   }
 
   function review() {
@@ -1268,10 +1208,10 @@ function nativeStakeView(ov, ctx, { state, actions }) {
             h("div", { class: "stake-cap", text: "The owner can unstake and claim the rewards. Most people keep this profile." }),
           ])
         : h("div", { class: "group group--inset" }, [
-            kvRow("Owner", ["self", "local", "none"].includes(pos?.ownerKind) ? profileName(ov, ownerProfileIndex) : ownerLabel(pos, ownerProfileIndex)),
+            kv("Owner", ["self", "local", "none"].includes(pos?.ownerKind) ? profileName(ov, ownerProfileIndex) : ownerLabel(pos, ownerProfileIndex)),
           ]),
       h("div", { class: "group group--inset" }, [
-        kvRow("Stake account", [
+        kv("Stake account", [
           profileName(ov, stakeProfileIndex),
           " · ",
           h("span", { class: "mono", title: pos.stakeAccount, text: shortAddress(pos.stakeAccount) }),
@@ -1312,40 +1252,12 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
 
   const kind = String(d.kind ?? "").toLowerCase();
   const kindLabel = stakeKindLabel(kind, { hasStake: Boolean(d.hasStake) });
-  // Back returns to Staking, so Review has no Cancel.
-  const goBack = () => {
-    state.route = "stake";
-    actions?.render?.().catch(() => {});
-  };
-
   // What moves: the amount staked, or all of the stake or the rewards.
   const shownLux = kind === TX_KIND.STAKE ? d.amountLux : d.amountLux || d.displayLux;
   const allText = kind === TX_KIND.UNSTAKE ? "All stake" : kind === TX_KIND.WITHDRAW_REWARD ? "All rewards" : "—";
 
-  // The button names what it does, with the amount as the head shows it: "Stake 1,000 DUSK".
   const verb = kind === TX_KIND.UNSTAKE ? "Unstake" : kind === TX_KIND.WITHDRAW_REWARD ? "Claim" : "Stake";
-  const confirmBtn = h(
-    "button",
-    { class: "btn-primary" },
-    shownLux && safeBigInt(shownLux, 0n) > 0n ? [`${verb} ${formatDuskExact(shownLux)} DUSK`] : [verb]
-  );
-
-  const gasPrivacy = d.payment === FUNDING_SHIELDED ? "shielded" : "public";
-  // The network's gas price by default; Custom fee for gas of your own. A
-  // stake's total is it and its fee; what an unstake or a claim brings back
-  // is what you receive, the fee apart (Lena's: "Total up to" the fee alone).
-  const { defaultGas, editor: gasEditor, error: confirmError, readGas } = reviewGas({
-    kind,
-    gasOpts: { privacy: gasPrivacy },
-    amountLux: kind === TX_KIND.STAKE ? String(d.amountLux ?? "0") : String(shownLux ?? "0"),
-    comesBack: kind !== TX_KIND.STAKE,
-    ov,
-    actions,
-    gas: d?.gas,
-  });
-
-  const amountLine = () =>
-    shownLux && safeBigInt(shownLux, 0n) > 0n ? [`${formatDuskExact(shownLux)} DUSK`] : [allText];
+  const counted = Boolean(shownLux && safeBigInt(shownLux, 0n) > 0n);
 
   const line =
     kind === TX_KIND.STAKE ? "Native staking" : kind === TX_KIND.UNSTAKE ? "Back to your public balance" : "To your public balance";
@@ -1356,41 +1268,40 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
   const paying =
     state.staking?.ownerStatus?.profiles?.find?.((p) => Number(p.profileIndex) === payerIndex)?.publicBalance?.value ??
     (payerIndex === (Number(ov?.selectedAccountIndex ?? 0) || 0) ? ov?.balance?.value : null);
-  const pay = payGuard({
-    editor: gasEditor,
-    availableLux: paying != null ? safeBigInt(paying, 0n) : null,
-    sendsLux: kind === TX_KIND.STAKE ? safeBigInt(d.amountLux ?? 0, 0n) : 0n,
-    button: confirmBtn,
-  });
-
-  // It ignores a click for a moment once Review is up (clickGuard.js).
-  confirmBtn.addEventListener("click", guarded(async () => {
-    if (!pay.covered()) return;
-    const gas = readGas();
-    if (gas === false) return;
-    confirmBtn.disabled = true;
-    d.gas = gas;
-    const params = {
+  const { nav, gasEditor, end } = txReview({
+    state,
+    actions,
+    ov,
+    draft: d,
+    formRoute: "stake",
+    // What it does, with the amount as the head shows it: "Stake 1,000 DUSK".
+    confirmText: counted ? `${verb} ${formatDuskExact(shownLux)} DUSK` : verb,
+    // A stake's total is it and its fee; what an unstake or a claim brings back
+    // is what you receive, the fee apart (Lena's: "Total up to" the fee alone).
+    gas: {
       kind,
-      profileIndex: d.stakeProfileIndex ?? d.profileIndex,
-      ...(d.amountLux ? { amount: d.amountLux } : {}),
-      ownerProfileIndex: d.ownerProfileIndex,
-      payment: d.payment || FUNDING_PUBLIC,
-      gas: gas || undefined,
-    };
-
-    const capGas = gas ?? defaultGas;
-    await sendFromReview({
-      state,
-      actions,
-      message: { type: "DUSK_UI_SEND_TX", params },
+      gasOpts: { privacy: d.payment === FUNDING_SHIELDED ? "shielded" : "public" },
+      amountLux: kind === TX_KIND.STAKE ? String(d.amountLux ?? "0") : String(shownLux ?? "0"),
+      comesBack: kind !== TX_KIND.STAKE,
+    },
+    pays: { availableLux: paying != null ? safeBigInt(paying, 0n) : null, sendsLux: kind === TX_KIND.STAKE ? safeBigInt(d.amountLux ?? 0, 0n) : 0n },
+    send: (gas) => ({
+      message: {
+        params: {
+          kind,
+          profileIndex: d.stakeProfileIndex ?? d.profileIndex,
+          ...(d.amountLux ? { amount: d.amountLux } : {}),
+          ownerProfileIndex: d.ownerProfileIndex,
+          payment: d.payment || FUNDING_PUBLIC,
+          gas,
+        },
+      },
       summary: {
         title: kindLabel,
-        amountLux: shownLux && safeBigInt(shownLux, 0n) > 0n ? String(shownLux) : null,
+        amountLux: counted ? String(shownLux) : null,
         amountText: allText,
         line,
         from: kind === TX_KIND.STAKE ? "from your public balance" : "",
-        feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString(),
       },
       backRoute: "stake_confirm",
       doneRoute: "stake",
@@ -1404,10 +1315,8 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
           state.staking.stakeAmountDusk = "";
         }
       },
-    });
-    pay.draw();
-  }));
-  submitOnGasEnter(gasEditor, confirmBtn, { ready: () => pay.covered() });
+    }),
+  });
 
   const stakeIndex = d.stakeProfileIndex ?? d.profileIndex;
   const severalProfiles = Number(d.ownerProfileIndex) !== Number(stakeIndex);
@@ -1417,26 +1326,26 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
   const stakeName = profileNameEl(ov, { index: Number(stakeIndex) || 0 });
 
   return [
-    subnav({ title: "Review", onBack: goBack }),
+    nav,
     h("div", { class: "row" }, [
       h("div", { class: "review-head" }, [
         h("div", { class: "review-kind", text: kindLabel }),
-        h("div", { class: "balance-amount" }, amountLine()),
+        h("div", { class: "balance-amount" }, [counted ? `${formatDuskExact(shownLux)} DUSK` : allText]),
         h("div", { class: "review-line", text: line }),
       ]),
       h("div", { class: "group" }, [
         // One line, "alice.dusk · Public", as on Send's Review, after the
         // wallet's name with more than one wallet.
-        kvRow(kind === TX_KIND.STAKE ? "From" : "To", [
+        kv(kind === TX_KIND.STAKE ? "From" : "To", [
           h("span", {}, [withReviewWallet(stakeName, actions?.review), h("span", { class: "kv-muted", text: d.payment === FUNDING_SHIELDED ? " · Shielded" : " · Public" })]),
         ]),
-        severalProfiles ? kvRow("Owner", profileName(ov, d.ownerProfileIndex)) : null,
-        kind === TX_KIND.STAKE && !severalProfiles && !d.hasStake ? kvRow("Rewards start", "In about 6 to 12 hours") : null,
+        severalProfiles ? kv("Owner", profileName(ov, d.ownerProfileIndex)) : null,
+        kind === TX_KIND.STAKE && !severalProfiles && !d.hasStake ? kv("Rewards start", "In about 6 to 12 hours") : null,
       ].filter(Boolean)),
       // The node from the amount screen, once more before the stake goes.
       kind === TX_KIND.STAKE ? h("div", { class: "group info" }, [nodeRow(actions)]) : null,
       gasEditor,
-      reviewActions(confirmBtn, confirmError, pay.el),
+      end(),
     ].filter(Boolean)),
   ];
 }
