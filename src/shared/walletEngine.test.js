@@ -1763,16 +1763,24 @@ describe("walletEngine", () => {
     expect(withBalance.publicBalance).toEqual({ nonce: "1", value: "42" });
 
     const beforeEmptyErr = queries().length;
-    node.mockImplementationOnce(async () => {
-      throw new Error("");
+    // Aggregate fails with empty error AND individual hub lookup fails with empty error (fallback path).
+    let failEmptyHub = true;
+    const prevImpl = node.getMockImplementation();
+    node.mockImplementation(async (input, init) => {
+      if (failEmptyHub && (String(input).endsWith(`/on/contracts:${MULTICALL}/aggregate`) || String(input).includes("/on/contracts:b32c917e"))) {
+        throw new Error("");
+      }
+      return prevImpl(input, init);
     });
     const emptyErr = await engine.getSozuStatus({ fresh: true });
     expect(emptyErr.reason).toBeTruthy();
     const afterEmptyErr = queries().length;
     expect(afterEmptyErr).toBeGreaterThan(beforeEmptyErr);
+    failEmptyHub = false;
     const afterEmptyErrRetry = await engine.getSozuStatus();
     expect(queries().length).toBe(afterEmptyErr + 1);
     expect(afterEmptyErrRetry.reason).toBe("");
+    node.mockImplementation(prevImpl);
     globalThis.__W3SPER_BALANCE__ = origBalance;
 
     delete globalThis.__W3SPER_DRIVER_GETS__;

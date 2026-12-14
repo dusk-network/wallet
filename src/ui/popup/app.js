@@ -52,6 +52,7 @@ import { convertFormView, convertConfirmView } from "./views/convert.js";
 import { stakeFormView, stakeConfirmView } from "./views/stake.js";
 import { readStakingAgain, sozuConfirmView } from "./views/sozu.js";
 import { WENT_AFTER_ALL_TEXT, noteTxStatus, reviewOf, sentAnnouncement, sentIsFinal, sentStatus, sentView } from "./views/sent.js";
+import { invalidateReview } from "./txReview.js";
 import {
   assetAddTokenView,
   assetAddNftView,
@@ -674,6 +675,7 @@ async function goTo(route, setup) {
   // Leaving Send or its Review: a payment in it goes only as Leave is chosen,
   // as Send's own Back asks; Stay keeps it, and so does a screen gone meanwhile.
   const from = state.route;
+  if (REVIEW_ROUTES.has(from)) invalidateReview(state);
   if (from === "send" || from === "confirm") {
     if (!(await askLeaveSend(state.draft)) || state.route !== from) return;
     forgetSendDraft();

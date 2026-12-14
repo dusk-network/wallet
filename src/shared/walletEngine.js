@@ -2477,7 +2477,9 @@ function readSozu(contractId, fnName, args) {
   if (sozuReads?.nodeUrl !== nodeUrl || sozuReads.multicallId !== multicallId) {
     sozuReads = { nodeUrl, multicallId, read: createContractReads({ nodeUrl, multicallId }) };
   }
-  return withTimeout(sozuReads.read(contractId, fnName, args), 8_000, "Timed out reading Sozu");
+  return withTimeout(sozuReads.read(contractId, fnName, args), 8_000, "Timed out reading Sozu").catch((e) => {
+    throw e?.message ? e : new Error("Failed to read Sozu");
+  });
 }
 
 // The account as Sozu's pool takes it in `balance_of`, encoded by the pool's

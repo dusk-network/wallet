@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeEvent, installFakeDom, pastClickGuard, press, settle } from "../testing/fakeDom.js";
 import { TX_KIND } from "../../shared/constants.js";
 import { screenShown } from "../lib/clickGuard.js";
-import { txReview } from "./txReview.js";
+import { invalidateReview, txReview } from "./txReview.js";
 
 const ACCOUNT = "account-of-profile-1";
 const OWN_GAS = { limit: "5000000", price: "1" };
@@ -390,12 +390,138 @@ describe("a Review's Confirm", () => {
     body.replaceChildren(back.nav, back.gasEditor, back.end());
     await settle();
     const backConfirm = body.querySelector(".review-actions .btn-primary");
-    expect(backConfirm.disabled).toBe(true);
-
-    // Once sendFromReview finishes, the mounted Back-to-review Confirm must re-enable.
+    // Draft lock was released as soon as the send result settled, before the post-send refresh finishes.
+    expect(backConfirm.disabled).toBe(false);
     finishPostRender();
     await settle();
     expect(backConfirm.disabled).toBe(false);
+  });
+
+  it("aborts a pending send if Back is pressed during the initial Sent render before dispatch", async () => {
+    let finishInitialRender;
+    const draft1 = { tag: "first" };
+    const t = await review({ draft: draft1 });
+    t.actions.render.mockImplementationOnce(() => new Promise((resolve) => (finishInitialRender = resolve)));
+
+    await t.click();
+    expect(finishInitialRender).toBeTypeOf("function");
+    expect(t.sent()).toEqual([]);
+
+    // Review is still visible while initial Sent render waits (e.g. slow loadArrivals): user clicks Back, then re-enters Review and confirms.
+    body.querySelector(".subnav-back").click();
+    expect(t.state.route).toBe("form");
+
+    t.state.route = "review";
+    const draft2 = { tag: "second" };
+    const second = txReview({
+      state: t.state,
+      actions: t.actions,
+      ov: { accounts: [ACCOUNT] },
+      draft: draft2,
+      formRoute: "form",
+      confirmText: "Send 10 DUSK",
+      gas: { kind: TX_KIND.TRANSFER, gasOpts: { privacy: "public" }, amountLux: dusk(10).toString() },
+      pays: { availableLux: dusk(100), sendsLux: dusk(10) },
+      send: (gas, capGas) => ({ message: { params: { gas, tag: "second" } }, summary: { title: "Sent", capGas }, backRoute: "review" }),
+    });
+    body.replaceChildren(second.nav, second.gasEditor, second.end());
+    await settle();
+    pastClickGuard();
+    body.querySelector(".review-actions .btn-primary").dispatchEvent(fakeEvent("click"));
+    await settle();
+
+    // Release the stale initial Sent render from the first submission: only the second send may go out.
+    finishInitialRender();
+    await settle();
+    expect(t.sent()).toHaveLength(1);
+    expect(t.sent()[0].params.tag).toBe("second");
+  });
+
+  it("blocks ghost password dialogs and stale sends on Back->Review even when the same draft object is reused", async () => {
+    const checks = [];
+    const draft = { tag: "same" };
+    const t = await review({ draft });
+    t.state.overview = { sendPasswordLimit: "0" };
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") return new Promise((resolve) => checks.push(resolve));
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "55".repeat(32) } };
+      return {};
+    });
+
+    await t.click();
+    expect(checks).toHaveLength(1);
+    body.querySelector(".subnav-back").click();
+
+    // Reopen Review reusing the exact same draft object (tests epoch bump on Back).
+    t.state.route = "review";
+    const reopened = txReview({
+      state: t.state,
+      actions: t.actions,
+      ov: { accounts: [ACCOUNT] },
+      draft,
+      formRoute: "form",
+      confirmText: "Send 10 DUSK",
+      gas: { kind: TX_KIND.TRANSFER, gasOpts: { privacy: "public" }, amountLux: dusk(10).toString() },
+      pays: { availableLux: dusk(100), sendsLux: dusk(10) },
+      send: (gas, capGas) => ({ message: { params: { gas } }, summary: { title: "Sent", capGas }, backRoute: "review" }),
+    });
+    body.replaceChildren(reopened.nav, reopened.gasEditor, reopened.end());
+    await settle();
+
+    // First check resolves saying password is needed: must NOT open a ghost password dialog or send.
+    checks[0]({ ok: true, result: { limit: "0", always: true } });
+    await settle();
+    expect(body.querySelector(".send-password")).toBeNull();
+    expect(t.sent()).toEqual([]);
+  });
+
+  it("re-runs beforeSend after a below-threshold password check and keeps stale route Confirm disabled", async () => {
+    let checks = 0;
+    const t = await review({ beforeSend: async () => ++checks === 1 });
+    t.state.overview = { sendPasswordLimit: "10000000000" };
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") return { ok: true, result: null };
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "66".repeat(32) } };
+      return {};
+    });
+
+    await t.click();
+    expect(checks).toBe(2);
+    expect(t.sent()).toEqual([]);
+
+    // A gas refresh on a Review whose route already moved to "sent" keeps Confirm disabled.
+    const t2 = await review();
+    t2.state.route = "sent";
+    t2.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(t2.confirm.disabled).toBe(true);
+  });
+
+  it("aborts a pending check on invalidateReview while keeping Stay + retry working", async () => {
+    let resolveCheck;
+    const t = await review();
+    t.state.overview = { sendPasswordLimit: "10000000000" };
+    let askCount = 0;
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") {
+        if (++askCount === 1) return new Promise((resolve) => (resolveCheck = resolve));
+        return { ok: true, result: null };
+      }
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "77".repeat(32) } };
+      return {};
+    });
+
+    await t.click();
+    invalidateReview(t.state);
+    resolveCheck({ ok: true, result: null });
+    await settle();
+    expect([t.sent(), t.confirm.disabled]).toEqual([[], false]);
+
+    // User chose Stay and presses Confirm again: succeeds once.
+    await t.click();
+    expect(t.sent()).toHaveLength(1);
   });
 
   it("counts the fee of gas left empty by the call's own gas where it has one, and sends none", async () => {

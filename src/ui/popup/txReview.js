@@ -16,6 +16,21 @@ const activeDraw = new WeakMap();
 const reviewState = new WeakMap();
 
 /**
+ * Invalidates any in-flight Review check/send for `state` (for example when
+ * pressing Back or opening a "Leave this payment?" prompt), so a pending
+ * async check cannot open a password dialog or send after leaving.
+ * @param {object} state
+ * @param {{ clearDraft?: boolean }} [opts]
+ */
+export function invalidateReview(state, { clearDraft = false } = {}) {
+  const cur = reviewState.get(state);
+  reviewState.set(state, {
+    draft: clearDraft ? null : (cur?.draft ?? null),
+    epoch: (cur?.epoch ?? 0) + 1,
+  });
+}
+
+/**
  * What every Review shares, Send's, Staking's, Sozu's, Shield's and a token's:
  * its Back, its fee (the network's gas price by default, Custom fee for gas of
  * your own), whether the balance covers it, and Confirm, which ignores a click
@@ -61,14 +76,22 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     const set = readGas();
     if (set === false) return;
     const startContext = state.context;
+    const pressEpoch = reviewState.get(state)?.epoch ?? epoch;
     const stillThisReview = () => {
       const cur = reviewState.get(state);
-      return state.route === ownRoute && state.context === startContext && cur?.draft === draft && cur?.epoch === epoch;
+      return state.route === ownRoute && state.context === startContext && cur?.draft === draft && cur?.epoch === pressEpoch;
     };
     submittingDrafts.add(draft);
     confirmBtn.disabled = true;
     let abortedBeforeSend = false;
     let sentOk = false;
+    let released = false;
+    const releaseDraft = () => {
+      if (released) return;
+      released = true;
+      submittingDrafts.delete(draft);
+      activeDraw.get(draft)?.();
+    };
     try {
       // On this Review's own draft, so Back and forward keeps it.
       draft.gas = set;
@@ -97,13 +120,16 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
               return false;
             }
           : undefined,
+        onSettled: () => {
+          superseded = true;
+          releaseDraft();
+        },
         ...rest,
       });
       sentOk = Boolean(sent);
     } finally {
       if (abortedBeforeSend || sentOk) superseded = true;
-      submittingDrafts.delete(draft);
-      activeDraw.get(draft)?.();
+      releaseDraft();
     }
   }));
   submitOnGasEnter(editor, confirmBtn, { ready: () => canSend() && pay.covered() });
@@ -112,8 +138,7 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     nav: subnav({
       title: "Review",
       onBack: () => {
-        const cur = reviewState.get(state);
-        reviewState.set(state, { draft: null, epoch: (cur?.epoch ?? 0) + 1 });
+        invalidateReview(state, { clearDraft: true });
         state.route = formRoute;
         actions?.render?.().catch(() => {});
       },

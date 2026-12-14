@@ -394,7 +394,8 @@ async function sendPasswordFor(message, { state, actions, stillOnReview }) {
  * @returns {Promise<object | null>} the Sent screen's state, or null when the
  *   password it needed wasn't given, and the Review stays
  */
-export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, stillOnReview, afterPassword, canWait = false }) {
+export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, stillOnReview, afterPassword, onSettled, canWait = false }) {
+  const checkedPassword = state?.overview?.sendPasswordLimit != null;
   const sendTicket = await sendPasswordFor(message, { state, actions, stillOnReview });
   if (sendTicket === undefined) return null;
   if (sendTicket === null) {
@@ -402,7 +403,7 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     return null;
   }
   if (typeof stillOnReview === "function" && !stillOnReview()) return null;
-  if (sendTicket && typeof afterPassword === "function" && !(await afterPassword())) return null;
+  if (checkedPassword && typeof afterPassword === "function" && !(await afterPassword())) return null;
   if (typeof stillOnReview === "function" && !stillOnReview()) return null;
   // A switch of network, profile or wallet since the Review was drawn, here
   // or in another window, gave the popup another context.
@@ -440,8 +441,10 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     // The screen catches up on the next draw.
   }
 
-  // The Sent screen was drawn first: a switch begun meanwhile stops it here.
-  const switched = !review?.walletId || state.context !== review.context || (typeof unchanged === "function" && !unchanged());
+  // The Sent screen was drawn first: leaving Review (Back during initial render)
+  // or a switch begun meanwhile stops it here before dispatching.
+  const left = state.route !== "sent" || state.sent !== sent;
+  const switched = left || !review?.walletId || state.context !== review.context || (typeof unchanged === "function" && !unchanged());
   let res;
   if (!switched) {
     try {
@@ -456,6 +459,10 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     }
   }
 
+  if (left) {
+    sent.phase = "not_sent";
+    return null;
+  }
   if (switched) {
     sent.error = SWITCHED;
     sent.phase = "not_sent";
@@ -486,6 +493,10 @@ export async function sendFromReview({ state, actions, message, summary, backRou
       // Clearing drafts must not stop the screen.
     }
   }
+
+  // Release the Review draft lock as soon as the send result is known, before
+  // awaiting the post-send overview refresh, so "Back to review" is ready at once.
+  onSettled?.();
 
   if (state.sent === sent && state.route === "sent") {
     actions?.announce?.(sentAnnouncement(sent, state.overview));
