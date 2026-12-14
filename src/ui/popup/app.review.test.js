@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
+
+// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
+beforeAll(async () => {
+  installPopupDom();
+  await import("./app.js");
+  vi.clearAllMocks();
+}, 20_000);
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 // Deposits' arrivals, read as the popup draws: held for wallet B, to stop a
@@ -1604,6 +1611,43 @@ describe("leaving Send or its Review by a tab or the brand", () => {
     tab(t, "contacts").click();
     await flush();
     expect([question(t), t.state.route]).toEqual([null, "contacts"]);
+  });
+
+  it("stops a pending password check when Leave this payment? opens, and Stay keeps Confirm usable", async () => {
+    let resolveAsk;
+    let askCalls = 0;
+    const answer = async (message) => {
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") {
+        if (++askCalls === 1) return new Promise((resolve) => (resolveAsk = resolve));
+        return { ok: true, result: null };
+      }
+      return undefined;
+    };
+    const t = await popupOn("confirm", typed(), answer, { nav: true });
+    t.open = { ...t.open, sendPasswordLimit: "10000000000" };
+    await t.render({ forceRefresh: true });
+    await flush();
+    pastClickGuard();
+
+    confirmOf(t.app).click();
+    await flush();
+    expect(resolveAsk).toBeTypeOf("function");
+
+    // Clicking a tab opens "Leave this payment?" while the password check is still pending.
+    tab(t, "activity").click();
+    await flush();
+    expect(question(t)?.textContent).toMatch(/Leave this payment\?/);
+
+    // Resolving the check behind the prompt must NOT send the transaction.
+    resolveAsk({ ok: true, result: null });
+    await flush();
+    expect(t.asked("DUSK_UI_SEND_TX")).toEqual([]);
+    expect(t.state.route).toBe("confirm");
+
+    // Choosing Leave goes to Activity with zero sends.
+    leave(t);
+    await flush();
+    expect([t.state.route, t.asked("DUSK_UI_SEND_TX")]).toEqual(["activity", []]);
   });
 });
 

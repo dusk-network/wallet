@@ -6,6 +6,30 @@ import { payGuard, reviewGas } from "../components/NetworkGas.js";
 import { subnav } from "../components/Subnav.js";
 import { sendFromReview } from "./views/sent.js";
 
+// Drafts currently going through beforeSend() or sendFromReview(). Keyed on
+// the draft object (not a single rendered closure) so a background redraw while
+// checking terms or asking the send password keeps Confirm disabled on the
+// redrawn Review too, and activeDraw re-evaluates whichever Review is mounted
+// if submission aborts back to Review (e.g. send-password prompt cancelled).
+const submittingDrafts = new WeakSet();
+const activeDraw = new WeakMap();
+const reviewState = new WeakMap();
+
+/**
+ * Invalidates any in-flight Review check/send for `state` (for example when
+ * pressing Back or opening a "Leave this payment?" prompt), so a pending
+ * async check cannot open a password dialog or send after leaving.
+ * @param {object} state
+ * @param {{ clearDraft?: boolean }} [opts]
+ */
+export function invalidateReview(state, { clearDraft = false } = {}) {
+  const cur = reviewState.get(state);
+  reviewState.set(state, {
+    draft: clearDraft ? null : (cur?.draft ?? null),
+    epoch: (cur?.epoch ?? 0) + 1,
+  });
+}
+
 /**
  * What every Review shares, Send's, Staking's, Sozu's, Shield's and a token's:
  * its Back, its fee (the network's gas price by default, Custom fee for gas of
@@ -36,19 +60,38 @@ import { sendFromReview } from "./views/sent.js";
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
   const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
-  let submitting = false;
-  const canSend = () => !submitting && ready();
+  const ownRoute = state.route;
+  const prevReview = reviewState.get(state);
+  const epoch = prevReview ? (prevReview.draft === draft ? prevReview.epoch : prevReview.epoch + 1) : 1;
+  reviewState.set(state, { draft, epoch });
+  let superseded = false;
+  const canSend = () => !superseded && state.route === ownRoute && !submittingDrafts.has(draft) && ready();
   // What pays covers it, with the fee as Custom fee changes it.
   const pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
+  activeDraw.set(draft, pay.draw);
 
   confirmBtn.addEventListener("click", guarded(async () => {
     if (!canSend() || !pay.covered()) return;
     if (onPress && !onPress()) return;
     const set = readGas();
     if (set === false) return;
-    submitting = true;
+    const startContext = state.context;
+    const pressEpoch = reviewState.get(state)?.epoch ?? epoch;
+    const stillThisReview = () => {
+      const cur = reviewState.get(state);
+      return state.route === ownRoute && state.context === startContext && cur?.draft === draft && cur?.epoch === pressEpoch;
+    };
+    submittingDrafts.add(draft);
     confirmBtn.disabled = true;
-    let keepLocked = false;
+    let abortedBeforeSend = false;
+    let sentOk = false;
+    let released = false;
+    const releaseDraft = () => {
+      if (released) return;
+      released = true;
+      submittingDrafts.delete(draft);
+      activeDraw.get(draft)?.();
+    };
     try {
       // On this Review's own draft, so Back and forward keeps it.
       draft.gas = set;
@@ -56,7 +99,11 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
       if (beforeSend && !(await beforeSend())) {
         // Callers returning false are replacing or leaving this Review: keep the
         // old Confirm locked until its replacement is drawn.
-        keepLocked = true;
+        abortedBeforeSend = true;
+        return;
+      }
+      if (!stillThisReview()) {
+        abortedBeforeSend = true;
         return;
       }
       const { message, summary, ...rest } = send(set || undefined, capGas);
@@ -65,14 +112,24 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
         actions,
         message: { type: "DUSK_UI_SEND_TX", ...message },
         summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
+        stillOnReview: stillThisReview,
+        afterPassword: beforeSend
+          ? async () => {
+              if (await beforeSend()) return true;
+              abortedBeforeSend = true;
+              return false;
+            }
+          : undefined,
+        onSettled: () => {
+          superseded = true;
+          releaseDraft();
+        },
         ...rest,
       });
-      keepLocked = Boolean(sent);
+      sentOk = Boolean(sent);
     } finally {
-      if (!keepLocked) {
-        submitting = false;
-        pay.draw();
-      }
+      if (abortedBeforeSend || sentOk) superseded = true;
+      releaseDraft();
     }
   }));
   submitOnGasEnter(editor, confirmBtn, { ready: () => canSend() && pay.covered() });
@@ -81,6 +138,7 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     nav: subnav({
       title: "Review",
       onBack: () => {
+        invalidateReview(state, { clearDraft: true });
         state.route = formRoute;
         actions?.render?.().catch(() => {});
       },

@@ -351,10 +351,11 @@ function boundToReview(message, review) {
 // what the wallet gives for it goes with the send, and the wallet checks it again
 // as it goes. "" when it isn't asked, null when it wasn't given. An answer that
 // doesn't come asks nothing here: the wallet refuses the send all the same.
-async function sendPasswordFor(message, { state, actions }) {
+async function sendPasswordFor(message, { state, actions, stillOnReview }) {
   if (state?.overview?.sendPasswordLimit == null) return "";
   const { params } = message;
   const res = await actions?.send?.({ type: "DUSK_UI_SEND_PASSWORD_ASKS", params }).catch(() => null);
+  if (typeof stillOnReview === "function" && !stillOnReview()) return undefined;
   const asked = res?.error ? null : res?.result;
   if (!asked) return "";
   return askSendPassword({
@@ -393,12 +394,17 @@ async function sendPasswordFor(message, { state, actions }) {
  * @returns {Promise<object | null>} the Sent screen's state, or null when the
  *   password it needed wasn't given, and the Review stays
  */
-export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, canWait = false }) {
-  const sendTicket = await sendPasswordFor(message, { state, actions });
+export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, stillOnReview, afterPassword, onSettled, canWait = false }) {
+  const checkedPassword = state?.overview?.sendPasswordLimit != null;
+  const sendTicket = await sendPasswordFor(message, { state, actions, stillOnReview });
+  if (sendTicket === undefined) return null;
   if (sendTicket === null) {
-    actions?.showToast?.(SEND_PASSWORD_WAITS);
+    if (typeof stillOnReview !== "function" || stillOnReview()) actions?.showToast?.(SEND_PASSWORD_WAITS);
     return null;
   }
+  if (typeof stillOnReview === "function" && !stillOnReview()) return null;
+  if (checkedPassword && typeof afterPassword === "function" && !(await afterPassword())) return null;
+  if (typeof stillOnReview === "function" && !stillOnReview()) return null;
   // A switch of network, profile or wallet since the Review was drawn, here
   // or in another window, gave the popup another context.
   const review = actions?.review;
@@ -435,8 +441,10 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     // The screen catches up on the next draw.
   }
 
-  // The Sent screen was drawn first: a switch begun meanwhile stops it here.
-  const switched = !review?.walletId || state.context !== review.context || (typeof unchanged === "function" && !unchanged());
+  // The Sent screen was drawn first: leaving Review (Back during initial render)
+  // or a switch begun meanwhile stops it here before dispatching.
+  const left = state.route !== "sent" || state.sent !== sent;
+  const switched = left || !review?.walletId || state.context !== review.context || (typeof unchanged === "function" && !unchanged());
   let res;
   if (!switched) {
     try {
@@ -452,7 +460,7 @@ export async function sendFromReview({ state, actions, message, summary, backRou
   }
 
   if (switched) {
-    sent.error = SWITCHED;
+    sent.error = left && state.context === review?.context ? "" : SWITCHED;
     sent.phase = "not_sent";
   } else if (res?.error || !res?.ok) {
     sent.error = String(res?.error?.message ?? "");
@@ -482,6 +490,10 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     }
   }
 
+  // Release the Review draft lock as soon as the send result is known, before
+  // awaiting the post-send overview refresh, so "Back to review" is ready at once.
+  onSettled?.();
+
   if (state.sent === sent && state.route === "sent") {
     actions?.announce?.(sentAnnouncement(sent, state.overview));
     state.needsRefresh = true;
@@ -494,8 +506,8 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     // Left before the network answered: the refusal still has to be said; one
     // called off, plainly, and one sent again in its place, not at all.
     const reason = reasonText(sent.error);
-    if (res?.error?.data?.inPlace) {
-      // Sent from its Review in its place.
+    if ((left && sent.id !== sentSeq) || res?.error?.data?.inPlace) {
+      // Replaced by a newer send (Back -> Review -> Send, or Send in its place).
     } else if (res?.error?.data?.cancelled) {
       actions?.showToast?.(NOT_SENT_CHOSEN_TEXT);
     } else {

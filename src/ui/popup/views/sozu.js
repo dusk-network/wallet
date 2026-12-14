@@ -189,11 +189,12 @@ const hexId = (id) => String(id ?? "").trim().toLowerCase().replace(/^0x/, "");
 async function readStakeTerms(actions, draft) {
   let status = null;
   try {
-    const resp = await actions?.send?.({ type: "DUSK_UI_GET_SOZU_STATUS", profileIndex: Number(draft.profileIndex ?? 0) || 0 });
+    const resp = await actions?.send?.({ type: "DUSK_UI_GET_SOZU_STATUS", profileIndex: Number(draft.profileIndex ?? 0) || 0, fresh: true });
     if (!resp?.error) status = resp?.result ?? resp ?? null;
   } catch {
     // Not read: nothing is sent.
   }
+  if (!status || status.reason || status.source === "unavailable") return null;
   const { pool, depositFee } = stakeTerms(status);
   const quote = stakeQuote(draftAmountLux(draft), pool, depositFee);
   const poolId = hexId(status?.contracts?.pool);
@@ -228,8 +229,11 @@ function applyStakeTerms({ st, draft, terms }) {
 }
 
 // Drafted stakes whose Review button ("Stake 100 DUSK") is reading Sozu's
-// terms again: one check at a time for each, a redrawn Review's included.
+// terms again: one check at a time for each, a redrawn Review's included, plus
+// a monotonic generation per draft so any Review drawn before terms changed
+// stays locked until its replacement mounts.
 const rechecking = new WeakSet();
+const reviewGen = new WeakMap();
 
 /**
  * Where a drafted call to Sozu belongs, recorded as it enters Review: the
@@ -1163,6 +1167,8 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
     actions?.render?.().catch(() => {});
   };
 
+  const gen = reviewGen.get(draft) ?? 0;
+
   const { nav, gasEditor, sayError, end } = txReview({
     state,
     actions,
@@ -1183,8 +1189,9 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
     },
     // The public balance pays: a stake with its fee, an unstake its fee alone.
     pays: { availableLux: liveStatus?.publicBalance ? publicBalance : null, sendsLux: isStake ? draftNeeds : 0n },
-    // One check at a time for this stake, whichever Review's button is pressed.
-    ready: () => !submitDisabled && !rechecking.has(draft),
+    // One check at a time for this stake, whichever Review's button is pressed,
+    // and never from a Review drawn before terms changed.
+    ready: () => !submitDisabled && !rechecking.has(draft) && (reviewGen.get(draft) ?? 0) === gen,
     // The popup moved on since this Review was drawn: nothing of it is kept or sent.
     onPress: () => {
       if (stillHere(null)) return true;
@@ -1226,6 +1233,7 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
             ? "No connection, so nothing was sent. Try again once you're back online."
             : "Couldn't check Sozu's terms just now, so nothing was sent. Try again.";
       }
+      reviewGen.set(draft, gen + 1);
       actions?.render?.().catch(() => {});
       return false;
     },

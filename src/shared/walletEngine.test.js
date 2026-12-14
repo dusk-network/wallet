@@ -1706,6 +1706,99 @@ describe("walletEngine", () => {
     expect(envelopeCalls(queries()[1][1].body).map((c) => `${c.contract.slice(0, 8)}.${c.fnName}`)).toEqual(
       calls.map((c) => `${c.contract.slice(0, 8)}.${c.fnName}`)
     );
+
+    // A fresh read bypasses the 5 s cache immediately and updates it with live terms.
+    let depositFee = [5, 100];
+    let failNext = false;
+    node.mockImplementation(async (input, init) => {
+      if (failNext && String(input).includes("/on/contracts:")) return new Response("unavailable", { status: 503 });
+      if (String(input).endsWith(`/on/contracts:${MULTICALL}/aggregate`)) {
+        return new Response(
+          aggregateReply(
+            envelopeCalls(init.body).map((call) =>
+              call.fnName === "stake_fee_rate" && call.args === "\u0000"
+                ? u64(...depositFee)
+                : answer(call)
+            )
+          )
+        );
+      }
+      return new Response(new ArrayBuffer(8));
+    });
+    const freshStatus = await engine.getSozuStatus({ fresh: true });
+    expect(queries()).toHaveLength(3);
+    expect(freshStatus.fees.deposit).toEqual({ numerator: "5", denominator: "100" });
+    // Subsequent cached read sees the refreshed terms without another query.
+    const cachedAfterFresh = await engine.getSozuStatus();
+    expect(queries()).toHaveLength(3);
+    expect(cachedAfterFresh.fees.deposit).toEqual({ numerator: "5", denominator: "100" });
+
+    // A failed Sozu read is never cached for SHARE_MS: retrying right after recovery hits the node.
+    failNext = true;
+    const failed = await engine.getSozuStatus({ fresh: true });
+    const afterFailed = queries().length;
+    expect(afterFailed).toBeGreaterThan(3);
+    expect(failed.reason).toBeTruthy();
+    expect(failed.pool).toBeNull();
+
+    failNext = false;
+    depositFee = [1, 400];
+    const recovered = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterFailed + 1);
+    expect(recovered.reason).toBe("");
+    expect(recovered.fees.deposit).toEqual({ numerator: "1", denominator: "400" });
+
+    // Partial failure (funding balance null) or empty-message transport error is not cached either.
+    const origBalance = globalThis.__W3SPER_BALANCE__;
+    globalThis.__W3SPER_BALANCE__ = vi.fn(async () => {
+      throw new Error("balance offline");
+    });
+    const noBalance = await engine.getSozuStatus({ fresh: true });
+    const afterNoBalance = queries().length;
+    expect(noBalance.publicBalance).toBeNull();
+
+    globalThis.__W3SPER_BALANCE__ = vi.fn(async () => ({ nonce: 1n, value: 42n }));
+    const withBalance = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterNoBalance + 1);
+    expect(withBalance.publicBalance).toEqual({ nonce: "1", value: "42" });
+
+    const beforeEmptyErr = queries().length;
+    // Aggregate fails with empty error AND individual hub lookups fail with empty error,
+    // while fallback pool/token/substrate reads return valid responses so only the hub's
+    // normalized error makes `reason` non-empty and prevents caching.
+    let failEmptyHub = true;
+    const prevImpl = node.getMockImplementation();
+    const fallbacks = {
+      pool: "042d414cf5d2775763a02d062a5146582850e78b7e53f2f3f4a19944eb292241",
+      "staked-dusk": "82c7d4163007f57f24a207268e6b4111dc079dc402849691f7a387584d898319",
+      substrate: "09248a8e34674a2234b912687e51d2f45c2eb3c3a464f332c20bc0d797b64a02",
+    };
+    node.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (failEmptyHub && (url.endsWith(`/on/contracts:${MULTICALL}/aggregate`) || url.includes("/on/contracts:b32c917e"))) {
+        throw new Error("");
+      }
+      const m = url.match(/\/on\/contracts:([0-9a-f]{64})\/([^/?#]+)$/);
+      if (m && m[1] !== MULTICALL) {
+        const [, contract, fnName] = m;
+        const raw = init?.body ? new Uint8Array(init.body) : new Uint8Array();
+        const args = raw.length === 1 ? String.fromCharCode(raw[0]) : "";
+        const mapped = contract === fallbacks.pool ? ids.pool : contract === fallbacks["staked-dusk"] ? ids["staked-dusk"] : contract === fallbacks.substrate ? ids.substrate : contract;
+        return new Response(answer({ contract: mapped, fnName, args }));
+      }
+      return prevImpl(input, init);
+    });
+    const emptyErr = await engine.getSozuStatus({ fresh: true });
+    expect(emptyErr.reason).toBeTruthy();
+    const afterEmptyErr = queries().length;
+    expect(afterEmptyErr).toBeGreaterThan(beforeEmptyErr);
+    failEmptyHub = false;
+    const afterEmptyErrRetry = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterEmptyErr + 1);
+    expect(afterEmptyErrRetry.reason).toBe("");
+    node.mockImplementation(prevImpl);
+    globalThis.__W3SPER_BALANCE__ = origBalance;
+
     delete globalThis.__W3SPER_DRIVER_GETS__;
   });
 

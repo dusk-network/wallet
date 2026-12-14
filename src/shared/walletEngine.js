@@ -98,17 +98,21 @@ const PENDING_MS = 15_000;
 const sharedReads = new Map();
 const forgetSharedReads = () => sharedReads.clear();
 
-function sharedRead(what, read) {
+function sharedRead(what, read, { fresh = false, cache } = {}) {
   const key = [unlockGeneration, engineConfig.nodeUrl, nodeChainId() ?? "", what].join("|");
   const kept = sharedReads.get(key);
   const now = Date.now();
-  if (kept && (kept.at === null ? now - kept.started < PENDING_MS : now - kept.at < SHARE_MS)) return kept.promise;
+  if (!fresh && kept && (kept.at === null ? now - kept.started < PENDING_MS : now - kept.at < SHARE_MS)) return kept.promise;
   const entry = { at: null, started: now, promise: null };
   entry.promise = Promise.resolve()
     .then(read)
     .then(
       (value) => {
-        entry.at = Date.now();
+        if (cache && !cache(value)) {
+          if (sharedReads.get(key) === entry) sharedReads.delete(key);
+        } else {
+          entry.at = Date.now();
+        }
         return value;
       },
       (error) => {
@@ -121,8 +125,8 @@ function sharedRead(what, read) {
 }
 
 // A profile's public balance, read once for a few seconds whoever asks.
-const publicBalanceOf = (profile) =>
-  sharedRead(`balance|${profile.account}`, () => withTimeout(state.bookkeeper.balance(profile.account), 12_000, "Balance request timed out"));
+const publicBalanceOf = (profile, opts) =>
+  sharedRead(`balance|${profile.account}`, () => withTimeout(state.bookkeeper.balance(profile.account), 12_000, "Balance request timed out"), opts);
 // The wallet ID of each wallet held (by its vault ID) that was unlocked
 // since the unlock, for what's kept by wallet ID.
 const heldWalletIds = new Map();
@@ -2473,7 +2477,9 @@ function readSozu(contractId, fnName, args) {
   if (sozuReads?.nodeUrl !== nodeUrl || sozuReads.multicallId !== multicallId) {
     sozuReads = { nodeUrl, multicallId, read: createContractReads({ nodeUrl, multicallId }) };
   }
-  return withTimeout(sozuReads.read(contractId, fnName, args), 8_000, "Timed out reading Sozu");
+  return withTimeout(sozuReads.read(contractId, fnName, args), 8_000, "Timed out reading Sozu").catch((e) => {
+    throw e?.message ? e : new Error("Failed to read Sozu");
+  });
 }
 
 // The account as Sozu's pool takes it in `balance_of`, encoded by the pool's
@@ -2497,12 +2503,25 @@ export async function getSozuStatus(params = {}) {
   const network = await ensureNetwork();
   const idx = resolveProfileIndex(params?.profileIndex);
   const profile = await ensureProfileIndex(idx);
-  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(network, idx, profile));
+  const fresh = Boolean(params?.fresh);
+  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(network, idx, profile, { fresh }), {
+    fresh,
+    // Only cache configured Sozu status when every live field succeeded cleanly,
+    // so partial/failed reads never block immediate retries after recovery.
+    cache: (value) =>
+      !value?.configured ||
+      (!value.reason &&
+        value.pool != null &&
+        value.position != null &&
+        value.fees != null &&
+        value.features != null &&
+        value.publicBalance != null),
+  });
 }
 
 // What getSozuStatus reads for one profile: the pool, its position and fees,
 // and the profile's public balance.
-async function readSozuOf(network, idx, profile) {
+async function readSozuOf(network, idx, profile, { fresh = false } = {}) {
   const chainId = nodeChainId();
   const networkKey = networkKeyOf(chainId, engineConfig.nodeUrl);
   const sozu = networkOf(chainId)?.sozu ?? null;
@@ -2518,7 +2537,7 @@ async function readSozuOf(network, idx, profile) {
   const { pool: poolId, stDusk, substrate } = sozu.fallbacks;
   const fallbackContracts = { hub: sozu.hub, pool: poolId, substrate, "staked-dusk": stDusk };
 
-  const balanceRead = withTimeout(publicBalanceOf(profile), 8_000, "Timed out reading Sozu funding balance").catch(() => null);
+  const balanceRead = withTimeout(publicBalanceOf(profile, { fresh }), 8_000, "Timed out reading Sozu funding balance").catch(() => null);
 
   let read = null;
   let reason = "";
@@ -2527,7 +2546,7 @@ async function readSozuOf(network, idx, profile) {
     read = await readSozuStatus({ read: readSozu, contracts: sozu, account });
     reason = read.error;
   } catch (e) {
-    reason = e?.message ?? String(e);
+    reason = e?.message || String(e || "Failed to read Sozu");
   }
   const balance = await balanceRead;
   const { contracts, pool, position, fees, flags } = read ?? {};

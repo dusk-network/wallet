@@ -2366,6 +2366,38 @@ button.balance-refresh:hover {
   }
 }
 
+/* In compact popups and narrow short viewports (e.g. 380x600 extension popup or
+   375x667/380x600 mobile-width web), lift toasts above the bottom primary action
+   button so they clear both Send/Confirm at the bottom and Back/header controls
+   at the top (including when the Testnet strip shifts the header down). On wide
+   desktop views, anchor toasts top-right below the sticky header so they never
+   overlap centered bottom actions on short windows (e.g. 1200x630 Testnet). */
+body.page--popup:not([data-phone="true"]) .toast-region {
+  bottom: 74px;
+}
+
+@media (max-width: 520px) and (max-height: 680px) {
+  .toast-region {
+    bottom: 74px;
+  }
+}
+
+@media (min-width: 861px) {
+  body.page--full .toast-region {
+    top: calc(var(--strip-height, 0px) + var(--topbar-height, 56px) + 12px);
+    bottom: auto;
+    left: auto;
+    right: 20px;
+    justify-items: end;
+    align-items: start;
+  }
+
+  body.page--full .toast {
+    width: auto;
+    max-width: min(380px, calc(100vw - 40px));
+  }
+}
+
 .toast {
   grid-area: 1 / 1;
   pointer-events: auto;
