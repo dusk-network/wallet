@@ -14,11 +14,11 @@ const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export const NOT_AN_ADDRESS_TEXT = "Not a valid address. Check it and try again.";
 // The longest a .dusk name can be, with .dusk.
 const LONGEST_NAME = 68;
-// What the network takes.
+// A transfer on this network needs a Dusk account or address.
 export const EVM_ADDRESS_TEXT = "That's an EVM address, not a Dusk account.";
-// The longest memo a transaction carries.
 // What reads as an address rather than a name: an EVM one, or a long run of base58.
 export const ADDRESS_LIKE = /^(?:0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{30,})$/;
+// The longest memo a transaction carries.
 export const MEMO_TOO_LONG_TEXT = `That memo is too long: ${MAX_MEMO_BYTES} bytes at most.`;
 export const memoTooLong = (memo) => new TextEncoder().encode(String(memo ?? "").trim()).length > MAX_MEMO_BYTES;
 // A draft with nothing left of the request that filled it in, or of one refused.

@@ -59,6 +59,7 @@ export function fieldHint(field, text) {
 
 /**
  * An error for a whole form, above its button, hidden until `show` gives it words.
+ * @param {string} [id] - a stable id where the page already names the error
  * @returns {{ el: HTMLElement, show: (text?: string) => void }}
  */
 export function formError(id) {

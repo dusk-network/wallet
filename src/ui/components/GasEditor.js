@@ -278,7 +278,14 @@ export class DuskGasEditor extends HTMLElement {
     const gas = this.getGasInputs();
     const { limit, price } = gas;
     const { limitError, priceError, error } = gasProblems(gas, this.#minLimit);
-    const feeLux = error ? null : feeOfGas(gas);
+    let feeLux = null;
+    if (!error) {
+      try {
+        feeLux = feeOfGas(gas);
+      } catch {
+        // A product beyond BigInt's range has no preview.
+      }
+    }
     showError(this.#limitInput, this.#limitError, limitError);
     showError(this.#priceInput, this.#priceError, priceError);
     if (error !== this.#lastError) {

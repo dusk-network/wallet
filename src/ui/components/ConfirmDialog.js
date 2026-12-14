@@ -48,7 +48,9 @@ export function openDialog(dialog, controls, escape) {
     } else if (event.key === "Tab") {
       const stops = controls.filter((el) => !el.disabled && !el.hidden);
       const at = stops.indexOf(document.activeElement);
-      const next = event.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length;
+      // A confirmation always returns to Cancel if focus left the dialog.
+      const back = event.shiftKey && (at >= 0 || dialog.getAttribute("role") !== "alertdialog");
+      const next = back ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length;
       event.preventDefault();
       stops[next]?.focus();
     }
