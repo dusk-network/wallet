@@ -9,7 +9,7 @@ import { TX_KIND } from "../../../shared/constants.js";
 import { h } from "../../lib/dom.js";
 import { subnav } from "../../components/Subnav.js";
 import { kv } from "../../components/KvRow.js";
-import { amountField } from "../../components/AmountField.js";
+import { amountField, maxButton } from "../../components/AmountField.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
 import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
@@ -77,11 +77,7 @@ export function convertFormView(ov, { state, actions } = {}) {
     return lux;
   }
 
-  const maxBtn = h("button", {
-    class: "mini-btn",
-    type: "button",
-    text: "Max",
-    title: "All of it, less the network fee",
+  const maxBtn = maxButton({
     disabled: avail <= 0n,
     onclick: () => {
       field.setValue(formatLuxForInput(avail));

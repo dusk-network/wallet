@@ -72,3 +72,74 @@ export function dateText(ms) {
     return formatTime(ms, { date: "full", timeZone });
   }
 }
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const startOfDay = (ms) => {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+const daysAgo = (ms, now) => Math.round((startOfDay(now) - startOfDay(ms)) / DAY_MS);
+
+function calendarDay(ms, now, weekday = true) {
+  const d = new Date(ms);
+  const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;
+  return `${weekday ? DAYS[d.getDay()] + " " : ""}${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
+}
+
+/**
+ * A day group's title: "Today", "Yesterday", "Fri 24 Oct", or with its year
+ * when it isn't this one, in the words a full date has (dateText).
+ */
+export function dayLabel(ms, now = Date.now()) {
+  const days = daysAgo(ms, now);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return calendarDay(ms, now);
+}
+
+/** On which day and when, in a sentence, today's too: "on Mon 16 Nov at 14:32". */
+export function onDayAtText(ms, now = Date.now()) {
+  return `on ${calendarDay(ms, now)} at ${clockText(ms)}`;
+}
+
+/** When, in a sentence: "at 14:32", "yesterday at 14:32", "on Thu 5 Nov at 14:32". */
+export function whenAtText(ms, now = Date.now(), { seconds = false } = {}) {
+  const day = dayLabel(ms, now);
+  const at = `at ${clockText(ms, { seconds })}`;
+  return day === "Today" ? at : day === "Yesterday" ? `yesterday ${at}` : `on ${day} ${at}`;
+}
+
+/**
+ * " Last read at 14:32.", for a note that figures may be out of date: when
+ * they were read last, the oldest of them, where each one's is known; else "".
+ * @param {...unknown} times - when each was read, in ms
+ * @returns {string}
+ */
+export function lastReadText(...times) {
+  const at = times.map(Number);
+  return at.length && at.every((t) => Number.isFinite(t) && t > 0) ? ` Last read ${whenAtText(Math.min(...at))}.` : "";
+}
+
+/** When, on Home's short list: "Just now", "5 min ago", "14:32", "Yesterday", "24 Oct". */
+export function recentText(ms, now = Date.now()) {
+  const ago = now - ms;
+  if (ago < 60_000) return "Just now";
+  if (ago < 60 * 60_000) return `${Math.floor(ago / 60_000)} min ago`;
+  const days = daysAgo(ms, now);
+  if (days <= 0) return clockText(ms);
+  if (days === 1) return "Yesterday";
+  return calendarDay(ms, now, false);
+}
+
+/**
+ * When, exactly and the same way on every row of a desktop page: "Today,
+ * 14:32", "Yesterday, 09:05", "Fri 24 Oct, 14:32" (with its year when it
+ * isn't this one); never "5 min ago".
+ */
+export function stampText(ms, now = Date.now()) {
+  return `${dayLabel(ms, now)}, ${clockText(ms)}`;
+}
