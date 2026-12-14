@@ -104,6 +104,7 @@ vi.mock("../background/txNotify.js", () => ({
 }));
 
 vi.mock("../shared/vault.js", () => ({
+  clearVault: vi.fn(),
   // The vault's check of a password, for the wallet open.
   checkVaultPassword: vi.fn(async (password, id) => {
     if (password !== "the password" || id !== "wallet-key") throw new Error("Incorrect password");

@@ -58,7 +58,6 @@ const ext = getExtensionApi();
 
 let _lastBroadcastChainId = null;
 let _lastBroadcastNodeUrl = null;
-let _lastBroadcastNetworkName = null;
 
 /** @type {Promise<void>} */
 let _chainBroadcastQueue = Promise.resolve();
@@ -107,30 +106,15 @@ async function initPortForOrigin(port, origin) {
   }
 }
 
-function addPort(origin, port) {
-  const set = portsByOrigin.get(origin) ?? new Set();
+function addPort(index, key, port) {
+  const set = index.get(key) ?? new Set();
   set.add(port);
-  portsByOrigin.set(origin, set);
+  index.set(key, set);
 }
 
-function addPortToTab(tabId, port) {
-  const set = portsByTabId.get(tabId) ?? new Set();
-  set.add(port);
-  portsByTabId.set(tabId, set);
-}
-
-function removePort(origin, port) {
-  const set = portsByOrigin.get(origin);
-  if (!set) return;
-  set.delete(port);
-  if (set.size === 0) portsByOrigin.delete(origin);
-}
-
-function removePortFromTab(tabId, port) {
-  const set = portsByTabId.get(tabId);
-  if (!set) return;
-  set.delete(port);
-  if (set.size === 0) portsByTabId.delete(tabId);
+function removePort(index, key, port) {
+  const set = index.get(key);
+  if (set?.delete(port) && !set.size) index.delete(key);
 }
 
 function safePost(port, msg) {
@@ -245,18 +229,18 @@ export function registerDappPort(port) {
   // Index by tab id for robust binding.
   const tabId = port?.sender?.tab?.id;
   if (typeof tabId === "number") {
-    addPortToTab(tabId, port);
+    addPort(portsByTabId, tabId, port);
   }
 
   if (meta.origin) {
-    addPort(meta.origin, port);
+    addPort(portsByOrigin, meta.origin, port);
     initPortForOrigin(port, meta.origin).catch(() => {});
   }
 
   port.onDisconnect.addListener(() => {
     portMeta.delete(port);
-    if (meta.origin) removePort(meta.origin, port);
-    if (typeof tabId === "number") removePortFromTab(tabId, port);
+    if (meta.origin) removePort(portsByOrigin, meta.origin, port);
+    if (typeof tabId === "number") removePort(portsByTabId, tabId, port);
   });
 
   // Content scripts can optionally send a HELLO with an origin.
@@ -271,7 +255,7 @@ export function registerDappPort(port) {
 
       if (meta.origin !== o) {
         meta.origin = o;
-        addPort(o, port);
+        addPort(portsByOrigin, o, port);
         initPortForOrigin(port, o).catch(() => {});
       }
     }
@@ -306,11 +290,11 @@ export function bindPortsForSenderOrigin(sender, origin) {
 
     // Re-key from a previous origin.
     if (meta.origin) {
-      removePort(meta.origin, port);
+      removePort(portsByOrigin, meta.origin, port);
     }
 
     meta.origin = origin;
-    addPort(origin, port);
+    addPort(portsByOrigin, origin, port);
     initPortForOrigin(port, origin).catch(() => {});
   }
 }
@@ -334,65 +318,32 @@ export function broadcastToOrigin(origin, name, data) {
  * Recompute and broadcast profile visibility for all open dapp ports.
  * This should be called when wallet locks/unlocks or permissions change.
  */
-export async function broadcastProfilesChangedAll() {
-  // Every site gets its profile as it is from now on, so the profiles read
-  // before this one are read again.
-  profileVisibilityChanged();
-  const { perms, status, names } = await readCurrent(async () => {
-    const status = await getEngineStatus();
-    const perms = await getPermissions(await siteWalletId(status));
-    const names = await namesForOrigins([...portsByOrigin.keys()], perms, status);
-    return { perms, status, names };
-  });
-
-  for (const [origin, set] of portsByOrigin.entries()) {
-    const perm = perms?.[origin];
-    const permission = permissionProfileState(
-      perm,
-      status,
-      Boolean(perm?.grants?.shieldedReceiveAddress),
-      names
-    );
-    const visible = permission.profile ? [permission.profile] : [];
-    for (const port of set) postProfiles(port, visible);
-  }
+export function broadcastProfilesChangedAll() {
+  return publishProfiles();
 }
 
-/**
- * Handle new .dusk name checks (verifiedNames.js) by sending profilesChanged
- * to each site whose profile's name was checked, so a name that was added,
- * changed or went away reaches it. The page's provider passes the event on
- * only when the profile differs from the one the page has.
- *
- * @param {Record<string, any>} oldNames
- * @param {Record<string, any>} newNames
- */
-export async function handleVerifiedNamesDiff(oldNames, newNames) {
-  // A check changes what sites see: the profiles read before it are read
-  // again, as is this one when a later change comes in while it reads.
+export function handleVerifiedNamesDiff(oldNames, newNames) {
+  return publishProfiles({ oldNames, newNames });
+}
+
+async function publishProfiles(diff) {
   profileVisibilityChanged();
-  if (!portsByOrigin.size) return;
-  const { nodeUrl, perms, status, names } = await readCurrent(async () => {
-    const nodeUrl = String((await getSettings())?.nodeUrl ?? "");
+  if (diff && !portsByOrigin.size) return;
+  const { perms, status, names, scope } = await readCurrent(async () => {
+    const nodeUrl = diff ? String((await getSettings())?.nodeUrl ?? "") : undefined;
     const status = await getEngineStatus();
     const perms = await getPermissions(await siteWalletId(status));
-    const names = await siteNames(nodeUrl);
-    return { nodeUrl, perms, status, names };
+    const names = diff ? await siteNames(nodeUrl) : await namesForOrigins([...portsByOrigin.keys()], perms, status);
+    return { perms, status, names, scope: diff && duskNamesScope(nodeUrl) };
   });
-  const scope = duskNamesScope(nodeUrl);
-  if (!scope) return;
+  if (diff && !scope) return;
   const check = (all, account) => JSON.stringify(all?.[scope]?.[account] ?? null);
-
-  for (const [origin, set] of portsByOrigin.entries()) {
+  for (const [origin, ports] of portsByOrigin) {
     const perm = perms?.[origin];
-    const { profile } = permissionProfileState(
-      perm,
-      status,
-      Boolean(perm?.grants?.shieldedReceiveAddress),
-      names
-    );
-    if (!profile || check(oldNames, profile.account) === check(newNames, profile.account)) continue;
-    for (const port of set) postProfiles(port, [profile]);
+    const { profile } = permissionProfileState(perm, status, Boolean(perm?.grants?.shieldedReceiveAddress), names);
+    if (diff && (!profile || check(diff.oldNames, profile.account) === check(diff.newNames, profile.account))) continue;
+    const profiles = profile ? [profile] : [];
+    for (const port of ports) postProfiles(port, profiles);
   }
 }
 
@@ -419,7 +370,6 @@ export async function broadcastChainChangedAll() {
       // one, it will compare against the new values and avoid duplicates.
       _lastBroadcastChainId = chainId;
       _lastBroadcastNodeUrl = nodeUrl;
-      _lastBroadcastNetworkName = networkName;
 
       const told = await connectedOrigins();
 
@@ -444,7 +394,7 @@ export async function broadcastChainChangedAll() {
 async function emitConnectionChanges(oldP, newP, before, status) {
   const removed = [];
   const added = [];
-  const changed = [];
+  let changed = false;
   const origins = new Set([...Object.keys(oldP), ...Object.keys(newP)]);
 
   for (const origin of origins) {
@@ -456,7 +406,7 @@ async function emitConnectionChanges(oldP, newP, before, status) {
       oldValid &&
       permissionProfileKey(oldP[origin]) !== permissionProfileKey(newP[origin])
     ) {
-      changed.push(origin);
+      changed = true;
     }
   }
 
@@ -474,7 +424,7 @@ async function emitConnectionChanges(oldP, newP, before, status) {
       broadcastToOrigin(origin, "disconnect", { code: 4900, message: "Disconnected" });
     }
   }
-  return Boolean(added.length || removed.length || changed.length);
+  return Boolean(added.length || removed.length || changed);
 }
 
 /**
