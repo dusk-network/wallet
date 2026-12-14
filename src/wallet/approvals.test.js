@@ -19,11 +19,28 @@ it("does not approve twice or answer a replacement while a password check is in 
   answerApproval(entry, { decision: "reject" });
   await expect(first).rejects.toMatchObject({ code: 4001 });
   const next = queue.wait("id", {}, () => {});
+  await expect(queue.wait("id", {}, () => {})).rejects.toMatchObject({ code: -32603 });
   gate.resolve();
   await expect(checking).resolves.toEqual(unknown);
   const replacement = queue.current();
   await queue.approve(replacement, { decision: "approve", approvedParams: false }, answerApproval);
   await expect(next).resolves.toBe(false);
+});
+
+it.each([
+  ["send_tx", true],
+  ["sign_message", false],
+])("requires a confirmed chain ID for %s when a custom node is unreachable", async (kind, expectRefusal) => {
+  vi.stubGlobal("localStorage", memoryStorage());
+  vi.stubGlobal("fetch", async () => { throw new Error("offline"); });
+  const record = await approvalRecord(
+    { rid: "id", kind, params: {} },
+    { nodeUrl: "https://custom-node.example", chainId: null },
+    { isUnlocked: true },
+    null,
+    { optional: false, readBalance: async () => null },
+  );
+  expect(Boolean(record.chainRefusal)).toBe(expectRefusal);
 });
 
 it.each([true, false])("only returns a web approval still current after balance lookup (current: %s)", async current => {

@@ -10,6 +10,7 @@ const unknown = () => ({ ok: false, error: "Unknown request" });
 export function approvalQueue() {
   const pending = new Map();
   function wait(rid, entry, show) {
+    if (pending.has(rid)) return Promise.reject(rpcError(ERROR_CODES.INTERNAL, "Duplicate approval request"));
     return new Promise((resolve, reject) => {
       Object.assign(entry, { rid, resolve, reject });
       if (entry.shown && typeof entry.shown === "object") entry.shown.rid = rid;

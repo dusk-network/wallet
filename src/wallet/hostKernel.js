@@ -26,6 +26,7 @@ const commands = new Map([
 ]);
 
 export const lifecycleLock = run => withStorageLock(WALLET_LIFECYCLE_LOCK, run);
+export const isHostCommand = type => commands.has(type);
 
 export function handleHostCommand(message, host) {
   const command = commands.get(message?.type);

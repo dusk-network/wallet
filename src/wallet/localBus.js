@@ -9,7 +9,7 @@ import { getSettings, normalizeAutoLock, rememberNodeChain, setSettings } from "
 import { getAccountNames, setAccountName } from "../shared/accountNames.js";
 import { rememberRequest } from "../shared/paymentRequests.js";
 import { SITE_COMMANDS, handleSiteCommand } from "./siteCommands.js";
-import { handleHostCommand, lifecycleLock } from "./hostKernel.js";
+import { handleHostCommand, isHostCommand, lifecycleLock } from "./hostKernel.js";
 import { handleSendCommand, waitingEngine } from "./sendCommands.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { readChainId } from "../shared/networkStatus.js";
@@ -843,8 +843,9 @@ export async function localSend(message) {
       webSession.notifyOtherTabs();
     }
     if (common) return common;
-    const answer = await handleHostCommand(message, localHost(message, entryLifecycleGen));
-    if (answer) return answer;
+    if (isHostCommand(message?.type)) {
+      return await handleHostCommand(message, localHost(message, entryLifecycleGen));
+    }
 
     // Arrival notices on a phone: where they stand, the question Android asks
     // when the person taps Tell me when it arrives, and Sent having said they're off.
