@@ -30,12 +30,12 @@ import { isPhone } from "../lib/device.js";
 import { holdWhileOffline } from "../lib/offline.js";
 import { contractIdText, shortAddress, shortEvmAddress } from "../lib/strings.js";
 import { MAX_U64, accountEnumToString, formatTokenUnits } from "../lib/tokens.js";
-import { fieldError, fieldLabel, passwordInput, submitOnGasEnter, textInput } from "../components/FormControls.js";
+import { currentPassword, fieldLabel, submitOnGasEnter, textInput } from "../components/FormControls.js";
 import { fullAddressEl, shortAddressEl } from "../components/ShortAddress.js";
 import { contractValueEl } from "../components/ContractValue.js";
 import { payGuard } from "../components/NetworkGas.js";
 import { numbersText, safeTextEl } from "../components/SafeText.js";
-import { sendPasswordRefusal, sendPasswordWhy } from "../components/SendPasswordDialog.js";
+import { sendPasswordRefusal, sendPasswordWhy, unlockSession } from "../lib/passwordForm.js";
 import "../components/GasEditor.js";
 import {
   amountParts,
@@ -423,10 +423,8 @@ async function decide(decision, approvedParams, withAnswer = {}, { sends = false
 // The password again, in the bar with Approve, for a send above the amount chosen
 // in Settings: the wallet checks it as the window answers. Hidden until it's asked.
 function sendPasswordField(onEnter) {
-  const input = passwordInput({ id: "approval-send-password", autocomplete: "current-password", onEnter });
+  const { input, error } = currentPassword({ id: "approval-send-password", onEnter });
   const why = h("p", { class: "ap-sub" });
-  const error = fieldError(input);
-  input.addEventListener("input", () => error.show(""));
   const el = h("div", { class: "ap-actions__error ap-send-password", hidden: true }, [fieldLabel(input, "Password"), why, input, error.el]);
   return {
     el,
@@ -868,59 +866,32 @@ export async function renderNotification() {
   // need to unlock to say no.
   function renderLocked() {
     const summary = requestSummary(kindNorm, params, { own });
-    const pwd = passwordInput({
+    const { input: pwd, error: { el: errLine, show: showError } } = currentPassword({
       id: "approval-password",
-      autocomplete: "current-password",
+      errorId: "approval-unlock-error",
       placeholder: "Password",
-      onEnter: () => unlock(),
+      onEnter: () => unlock.submit(),
     });
-    const errLine = h("div", { id: "approval-unlock-error", class: "field-error", role: "alert", hidden: true });
-    const showError = (text) => {
-      errLine.textContent = text || "";
-      errLine.hidden = !text;
-      if (text) {
-        pwd.setAttribute("aria-invalid", "true");
-        pwd.setAttribute("aria-describedby", "approval-unlock-error");
-      } else {
-        pwd.removeAttribute("aria-invalid");
-        pwd.removeAttribute("aria-describedby");
-      }
-    };
-    pwd.addEventListener("input", () => showError(""));
-
-    const unlockBtn = h("button", { class: "btn-primary", type: "button", text: "Unlock" });
-    let busy = false;
-    const unlock = async () => {
-      if (busy) return;
-      let focusPassword = false;
-      busy = true;
-      unlockBtn.disabled = true;
-      pwd.disabled = true;
-      unlockBtn.textContent = "Unlocking…";
-      showError("");
-
-      try {
-        const res = await send({ type: "DUSK_UI_UNLOCK", password: pwd.value });
-        if (res?.error) {
-          showError(res.error.message || "Unlock failed");
-          focusPassword = true;
-          return;
-        }
-        pwd.value = "";
-        await renderNotification();
-      } catch (error) {
+    const unlockBtn = h("button", { class: "btn-primary", type: "button", text: "Unlock", onclick: () => unlock.submit() });
+    let focusPassword = false;
+    const unlock = unlockSession({
+      read: () => pwd.value,
+      wipe: () => { pwd.value = ""; },
+      hold: (busy) => {
+        unlockBtn.disabled = pwd.disabled = busy;
+        unlockBtn.textContent = busy ? "Unlocking…" : "Unlock";
+        if (busy) {
+          focusPassword = false;
+          showError("");
+        } else if (focusPassword) pwd.focus();
+      },
+      send,
+      done: () => renderNotification(),
+      failed: (error) => {
         showError(error?.message || "Unlock failed");
         focusPassword = true;
-      } finally {
-        pwd.value = "";
-        busy = false;
-        unlockBtn.disabled = false;
-        pwd.disabled = false;
-        unlockBtn.textContent = "Unlock";
-        if (focusPassword) pwd.focus();
-      }
-    };
-    unlockBtn.addEventListener("click", unlock);
+      },
+    });
 
     show(
       [

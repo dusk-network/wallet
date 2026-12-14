@@ -1,5 +1,6 @@
 import { h } from "../../lib/dom.js";
-import { passwordInput } from "../../components/FormControls.js";
+import { unlockSession } from "../../lib/passwordForm.js";
+import { currentPassword } from "../../components/FormControls.js";
 import { fingerprintButton } from "../../components/PasswordAction.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { isPhone } from "../../lib/device.js";
@@ -19,27 +20,14 @@ const unlockError = (message) => (/^Incorrect password$/.test(String(message ?? 
 // The password field and Unlock, with no title or label over them: next to
 // Unlock, the field's own "Password" says what it's for.
 export function lockedView({ state, actions } = {}) {
-  const pwd = passwordInput({
+  const { input: pwd, error: { el: errLine, show: showError } } = currentPassword({
     id: "unlock-password",
-    autocomplete: "current-password",
+    errorId: "unlock-error",
     placeholder: "Password",
     "aria-label": "Password",
     onEnter: () => btn.click(),
   });
 
-  // A wrong password says so under the field, where the eyes are.
-  const errLine = h("div", { id: "unlock-error", class: "field-error", role: "alert", hidden: true });
-  const showError = (text) => {
-    errLine.textContent = text || "";
-    errLine.hidden = !text;
-    if (text) {
-      pwd.setAttribute("aria-invalid", "true");
-      pwd.setAttribute("aria-describedby", "unlock-error");
-    } else {
-      pwd.removeAttribute("aria-invalid");
-      pwd.removeAttribute("aria-describedby");
-    }
-  };
   // Non-error status note for cross-tab lock/revocation (e.g. unlocked or locked in another tab).
   const lockNotice = h("p", {
     class: "auth-note",
@@ -55,7 +43,6 @@ export function lockedView({ state, actions } = {}) {
   };
 
   pwd.addEventListener("input", () => {
-    showError("");
     if (state?.lockNotice) {
       state.lockNotice = "";
       updateNotice("");
@@ -78,9 +65,9 @@ export function lockedView({ state, actions } = {}) {
   let lost = null;
   const { el: fingerBtn, ask: byFingerprint } = fingerprintButton({
     input: pwd,
-    busy: () => busy || !pwd.isConnected,
+    busy: () => unlock.busy() || !pwd.isConnected,
     onAsk: () => sayFinger(""),
-    use: (password) => unlockWith(password, { fingerprint: true }),
+    use: (password) => pwd.isConnected && unlock.submit(password),
     onRefused: (reason) => {
       if (reason === "invalidated") {
         lost = { again: true };
@@ -122,28 +109,25 @@ export function lockedView({ state, actions } = {}) {
     },
   });
 
-  let busy = false;
-  // Unlocks with `password`, typed or kept for a fingerprint.
-  const unlockWith = async (password, { fingerprint = false } = {}) => {
-    if (busy || !pwd.isConnected) return;
-    busy = true;
-    btn.disabled = true;
-    pwd.disabled = true;
-    forgot.disabled = true;
-    btn.textContent = "Unlocking…";
-    showError("");
-
-    try {
-      const res = await actions?.send?.({ type: "DUSK_UI_UNLOCK", password });
-      if (res?.error) {
-        // The password kept for the fingerprint is an old one: it's off now.
-        if (fingerprint && /^Incorrect password$/.test(String(res.error.message ?? ""))) {
-          await turnFingerprintOff();
-          fingerBtn.hidden = true;
-          throw new Error("Your password changed, so fingerprint unlock is off. Unlock with your password.");
-        }
-        throw new Error(res.error.message ?? "Unlock failed");
-      }
+  const unlock = unlockSession({
+    read: () => pwd.value,
+    wipe: () => { pwd.value = ""; },
+    hold: (busy) => {
+      btn.disabled = pwd.disabled = forgot.disabled = busy;
+      btn.textContent = busy ? "Unlocking…" : "Unlock";
+      if (busy) showError("");
+    },
+    send: (message) => actions?.send?.(message),
+    staleFingerprint: async () => {
+      // The password kept for the fingerprint is an old one: it's off now.
+      await turnFingerprintOff();
+      fingerBtn.hidden = true;
+      throw new Error("Your password changed, so fingerprint unlock is off. Unlock with your password.");
+    },
+    failed: (error) => {
+      if (pwd.isConnected) showError(unlockError(error?.message ?? String(error)));
+    },
+    done: async (password, fingerprint) => {
       if (state) state.lockNotice = "";
       updateNotice("");
       state.needsRefresh = true;
@@ -161,23 +145,13 @@ export function lockedView({ state, actions } = {}) {
       }
       // Refresh even a replacement unlock form, but leave other views alone.
       if (!document.getElementById("unlock-password")) return;
-      pwd.value = "";
       await actions?.render?.({ forceRefresh: true });
-    } catch (err) {
-      if (pwd.isConnected) showError(unlockError(err?.message ?? String(err)));
-    } finally {
-      pwd.value = "";
-      busy = false;
-      btn.disabled = false;
-      pwd.disabled = false;
-      forgot.disabled = false;
-      btn.textContent = "Unlock";
-    }
-  };
+    },
+  });
   const btn = h("button", {
     class: "btn-primary btn-full",
     text: "Unlock",
-    onclick: () => unlockWith(pwd.value),
+    onclick: () => pwd.isConnected && unlock.submit(),
   });
   return Object.assign(
     [

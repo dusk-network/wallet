@@ -1,20 +1,11 @@
-import { formatDuskExact } from "../../shared/amount.js";
 import { fingerprintStatus, turnFingerprintOff } from "../../platform/fingerprint.js";
 import { h } from "../lib/dom.js";
-import { fieldError, fieldLabel, passwordInput } from "./FormControls.js";
-import { fingerprintButton } from "./PasswordAction.js";
+import { openDialog } from "./ConfirmDialog.js";
+import { currentPassword, fieldLabel } from "./FormControls.js";
+import { fingerprintButton, passwordTyped } from "./PasswordAction.js";
+import { sendPasswordRefusal, sendPasswordWhy } from "../lib/passwordForm.js";
 
-/** Why the password is asked, for a send above the amount chosen, or one that can't be counted. */
-export function sendPasswordWhy({ limit, always }) {
-  return always ? "The wallet can't count this in DUSK, so it asks on any amount." : `This is above the ${formatDuskExact(limit)} DUSK you set in Settings.`;
-}
-
-/** What a refusal of the password says: its own words for a wait, in plain ones for a wrong one. */
-export function sendPasswordRefusal(message) {
-  const text = String(message ?? "");
-  if (/^Incorrect password$/.test(text)) return "Wrong password.";
-  return /^Too many attempts/.test(text) ? text : "Couldn't check the password. Try again.";
-}
+export { sendPasswordRefusal, sendPasswordWhy };
 
 let closeOpen = null;
 
@@ -38,19 +29,14 @@ export const cancelSendPassword = () => closeOpen?.(null);
 export function askSendPassword({ limit, always = false, check }) {
   cancelSendPassword();
   return new Promise((resolve) => {
-    const opener = document.activeElement;
-    const input = passwordInput({ autocomplete: "current-password", onEnter: () => submit() });
-    const error = fieldError(input);
-    input.addEventListener("input", () => error.show(""));
+    const { input, error } = currentPassword({ onEnter: () => submit() });
     let busy = false;
     let closed = false;
     const finish = (answer) => {
       closed = true;
       closeOpen = null;
       input.value = "";
-      document.removeEventListener("keydown", onKey, true);
-      overlay.remove();
-      opener?.focus?.();
+      close();
       resolve(answer);
     };
     const cancel = h("button", { class: "btn-outline", type: "button", text: "Cancel", "data-back": "", onclick: () => finish(null) });
@@ -58,11 +44,7 @@ export function askSendPassword({ limit, always = false, check }) {
     // The password typed, or the one a fingerprint gave (`kept`).
     const submit = async (kept = "") => {
       if (busy) return;
-      if (!kept && !input.value) {
-        error.show("Enter your password.");
-        input.focus();
-        return;
-      }
+      if (!kept && !passwordTyped({ input, error })) return;
       busy = true;
       confirmBtn.disabled = true;
       confirmBtn.textContent = "Checking…";
@@ -96,25 +78,10 @@ export function askSendPassword({ limit, always = false, check }) {
       fingerBtn,
       h("div", { class: "send-password__actions" }, [cancel, confirmBtn]),
     ]);
-    const overlay = h("div", { class: "qrscan-overlay" }, [modal]);
-    // Escape cancels wherever the focus is, and Tab stays in the dialog.
-    function onKey(event) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!busy) finish(null);
-      } else if (event.key === "Tab") {
-        const stops = [input, fingerBtn, cancel, confirmBtn].filter((el) => !el.disabled && !el.hidden);
-        const at = stops.indexOf(document.activeElement);
-        const next = event.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length;
-        event.preventDefault();
-        stops[next]?.focus();
-      }
-    }
     closeOpen = finish;
-    document.addEventListener("keydown", onKey, true);
-    document.body.appendChild(overlay);
-    input.focus();
+    const close = openDialog(modal, [input, fingerBtn, cancel, confirmBtn], () => {
+      if (!busy) finish(null);
+    });
     fingerprintStatus()
       .then(({ on }) => {
         if (!on || closed) return;

@@ -1,10 +1,8 @@
 import { isRecoveryWord, wordSuggestions } from "@dusk-network/app-core/recovery-words";
 import { validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
-import { isTauriRuntime } from "../../platform/runtime.js";
 import { h } from "../lib/dom.js";
-import { isFirefoxAndroid, isPhone } from "../lib/device.js";
-import { HOLD_TO_SHOW_TEXT, holdToShow, onPageAway } from "../lib/pageAway.js";
+import { wordGrid } from "./WordGrid.js";
 import { normalizeMnemonic } from "../lib/strings.js";
 import { createWordSuggestions, underBox } from "./WordSuggestions.js";
 
@@ -103,8 +101,8 @@ export function createMnemonicInput({
   label12 = "12 words",
   label24 = "24 words",
   hint = "",
-  masked = isPhone(),
-  passwordBoxes = masked && isTauriRuntime(),
+  masked,
+  passwordBoxes,
   onComplete,
   onCheck,
 } = {}) {
@@ -113,10 +111,8 @@ export function createMnemonicInput({
   // A paste with more words than there are boxes: its count, until the next edit.
   let overflow = 0;
 
-  /** @type {HTMLInputElement[]} */
-  const inputs = [];
-  /** @type {HTMLDivElement[]} */
-  const cells = [];
+  const places = Array.from({ length: MAX }, (_, i) => i + 1);
+  const { inputs, cells, mark: markIndex, box, showBtn, hide } = wordGrid(places, { masked, passwordBoxes, readOnlyShown: true });
 
   // The words suggested under the box typed in: one taken fills it, and a
   // tap or Enter moves on to the next box (Tab as the browser does).
@@ -168,13 +164,6 @@ export function createMnemonicInput({
       cells[i].style.display = i < count ? "" : "none";
     }
     updateToggle();
-  }
-
-  // Box `i` marked as holding no recovery word (`on`), for screen readers too.
-  function markIndex(i, on) {
-    cells[i].classList.toggle("is-invalid", on);
-    if (on) inputs[i].setAttribute("aria-invalid", "true");
-    else inputs[i].removeAttribute("aria-invalid");
   }
 
   // Marks the word in box `i` when it isn't a recovery word; an empty box or
@@ -371,74 +360,22 @@ export function createMnemonicInput({
     // the words before it.
   }
 
-  // Masked, the words show only read-only, where no keyboard comes up.
-  let shown = false;
-  const hold = masked && isFirefoxAndroid();
-  const showBtn = masked ? h("button", { class: "text-btn srp-show", type: "button", text: hold ? HOLD_TO_SHOW_TEXT : "Show words", "aria-pressed": "false" }) : null;
-  function setShown(next) {
-    shown = Boolean(next) && masked;
-    grid.classList.toggle("is-hidden", masked && !shown);
-    for (const input of inputs) {
-      input.readOnly = shown;
-      // A password box shows its word only as a text box.
-      if (passwordBoxes) input.setAttribute("type", shown ? "text" : "password");
-    }
-    if (showBtn) {
-      if (!hold) showBtn.textContent = shown ? "Hide words" : "Show words";
-      showBtn.setAttribute("aria-pressed", String(shown));
-    }
-  }
+  inputs.forEach((input, i) => {
+    input.addEventListener("paste", (e) => onPaste(i, e));
+    input.addEventListener("input", (e) => onInput(i, e));
+    input.addEventListener("compositionend", () => onCompositionEnd(i));
+    input.addEventListener("keydown", (e) => onKeyDown(i, e));
+    // Shown words are read only: pressed to type in, they hide again first.
+    input.addEventListener("pointerdown", hide);
+    input.addEventListener("focus", () => {
+      hide();
+      suggestFor(i);
+    });
+    suggest.attach(input);
+  });
 
-  const grid = h(
-    "div",
-    { class: ["srp-grid srp-grid--input", masked ? "srp-grid--masked is-hidden" : ""].filter(Boolean).join(" ") },
-    Array.from({ length: MAX }, (_, i) => {
-      const input = h("input", {
-        type: passwordBoxes ? "password" : "text",
-        inputmode: "text",
-        autocomplete: passwordBoxes ? "one-time-code" : "off",
-        autocorrect: "off",
-        autocapitalize: "none",
-        spellcheck: "false",
-        enterkeyhint: i === MAX - 1 ? "done" : "next",
-        "aria-label": `Word ${i + 1}`,
-      });
-      input.addEventListener("paste", (e) => onPaste(i, e));
-      input.addEventListener("input", (e) => onInput(i, e));
-      input.addEventListener("compositionend", () => onCompositionEnd(i));
-      input.addEventListener("keydown", (e) => onKeyDown(i, e));
-      // Shown words are read only: pressed to type in, they hide again first.
-      input.addEventListener("pointerdown", () => {
-        if (shown) setShown(false);
-      });
-      input.addEventListener("focus", () => {
-        if (shown) setShown(false);
-        suggestFor(i);
-      });
-      suggest.attach(input);
-
-      const cell = h("div", { class: "srp-word" }, [
-        h("div", { class: "srp-word-index", text: String(i + 1) }),
-        h("div", { class: "srp-word-input" }, [input]),
-      ]);
-
-      inputs[i] = input;
-      cells[i] = cell;
-      return cell;
-    })
-  );
-
-  const box = h("div", { class: "box srp-box" }, [grid]);
   const hintEl = hint ? h("p", { class: "srp-hint", id: `srp-hint-${++hintIds}`, text: hint }) : null;
-  if (showBtn && hold) holdToShow(showBtn, setShown);
-  else if (showBtn) showBtn.onclick = () => setShown(!shown);
   const root = h("form", { class: "mnemonic-input", novalidate: "" }, [toggleRow, hintEl, box, showBtn, clipNote].filter(Boolean));
-  // Shown words hide again the moment the page is out of sight, till Show words again.
-  if (masked) {
-    onPageAway(() => {
-      if (shown) setShown(false);
-    }, root);
-  }
   // Nothing submits it: Enter moves on to the next word, or completes them.
   root.addEventListener("submit", (e) => e.preventDefault());
   if (hintEl) root.setAttribute("aria-describedby", hintEl.id);
