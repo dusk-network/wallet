@@ -99,7 +99,7 @@ describe("the pages' lock state", () => {
       runtime: {
         id: "dusk-wallet",
         getManifest: () => ({ version: "0.0.0" }),
-        getURL: (path) => path,
+        getURL: (path) => `chrome-extension://dusk-wallet/${path ?? ""}`,
         sendMessage: async (message) => void told.push(message),
         onMessage: { addListener: (fn) => (listener = fn) },
         onInstalled: event,
@@ -108,7 +108,9 @@ describe("the pages' lock state", () => {
     });
     vi.resetModules();
     await import("../background/index.js");
-    const answer = await new Promise((resolve) => listener({ type: "DUSK_UI_UNLOCK", password: "pw" }, {}, resolve));
+    const answer = await new Promise((resolve) =>
+      listener({ type: "DUSK_UI_UNLOCK", password: "pw" }, { id: "dusk-wallet", url: "chrome-extension://dusk-wallet/popup.html" }, resolve)
+    );
     await flush();
     expect(answer).toMatchObject({ ok: true });
     expect(told.filter(({ type }) => type === "DUSK_UI_LOCK_STATE")).toEqual([{ type: "DUSK_UI_LOCK_STATE", isUnlocked: true, reason: "unlock" }]);
