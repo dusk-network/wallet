@@ -1,4 +1,4 @@
-import { isAccount } from "@dusk-network/networks/account";
+import { isAccount } from "@dusk-network/app-core/account";
 import { duskNameLookAlike } from "@dusk-network/app-core/names";
 import { MAX_MEMO_BYTES, chainLabel, networkMismatch } from "@dusk-network/app-core/payment-links";
 import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";

@@ -32,7 +32,7 @@ import {
   validateTypedDataParams,
 } from "@dusk/typed-data";
 import { checkPolicyLimits } from "@dusk/typed-data/policy";
-import { isAccount } from "@dusk-network/networks/account";
+import { isAccount } from "@dusk-network/app-core/account";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import {
   DAPP_LIMITS,

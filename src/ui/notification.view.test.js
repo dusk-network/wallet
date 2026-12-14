@@ -8,7 +8,7 @@ import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/networks/duskevm";
+import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
 
 import { bridgeServiceLine, bridgeServiceTransfer, bridgeServiceWarnings } from "../shared/bridgeCalls.js";
 import { bytesToHex, toBytes } from "../shared/bytes.js";
@@ -23,6 +23,18 @@ import { fakeEvent, installFakeDom, isShown, pastClickGuard, screenReaderText, s
 
 const mocks = vi.hoisted(() => ({ pending: null, sent: [], answers: {}, heard: [] }));
 
+// Every route pays out now: a test pauses the bridge's to see how the wallet says so.
+const bridge = vi.hoisted(() => ({ paused: false }));
+vi.mock("@dusk-network/networks", async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    routeForAccount: (...args) => {
+      const route = original.routeForAccount(...args);
+      return route && bridge.paused ? { ...route, running: false } : route;
+    },
+  };
+});
 vi.mock("./components/GasEditor.js", () => ({}));
 vi.mock("../platform/extensionApi.js", () => ({
   // What the wallet tells its pages, as the approval's window hears it.
@@ -69,7 +81,10 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-afterEach(restoreDom);
+afterEach(() => {
+  bridge.paused = false;
+  restoreDom();
+});
 
 // What the background sends for a request: the profiles, their labels, the
 // .dusk names the wallet checked lately and the saved contacts.
@@ -856,7 +871,7 @@ describe("a site's request to pay the bridge's account", () => {
   it("shows it as a bridge to the chain the memo's address is on, tagged as known", async () => {
     const params = transfer(testnet.account, { amount: "2000000000", memo: EVM });
     await render("send_tx", params);
-    expect(head().querySelector("h1").textContent).toContain("Sepolia");
+    expect(head().querySelector("h1").textContent).toContain("BSC test chain");
     expect(visibleText(head().querySelector(".ap-amount"))).toBe("2 DUSK");
     expect(tag()).not.toBeNull();
     // Whom it pays out to, and the bridge's own account, both in full.
@@ -864,9 +879,9 @@ describe("a site's request to pay the bridge's account", () => {
     expect(visibleText(row("To"))).toContain(testnet.account);
     expect(row("Memo")).toBeUndefined();
     expect(app.querySelector(".ap-visible").textContent).toContain("alice.dusk");
-    // Testnet's route doesn't pay out now: said alone, calmly, in its banner.
-    expect(kinds(params)).toEqual(["off"]);
-    expect([pausedTitle(), warns()]).toEqual([titles(params)[0], []]);
+    // Testnet's route pays out: nothing to warn of.
+    expect(kinds(params)).toEqual([]);
+    expect([pausedTitle(), warns()]).toEqual([null, []]);
     // No name to look up for the bridge's account.
     expect(nameAsks()).toEqual([]);
 
@@ -921,7 +936,8 @@ describe("a site's request to pay the bridge's account", () => {
     expect(approve().disabled).toBe(false);
   });
 
-  it("says the testnet bridge to Sepolia isn't running right now", async () => {
+  it("says a paused bridge isn't running right now", async () => {
+    bridge.paused = true;
     const params = transfer(testnet.account, { amount: "5000000000", memo: EVM });
     await render("send_tx", params);
     expect(service(params).running).toBe(false);
@@ -933,7 +949,7 @@ describe("a site's request to pay the bridge's account", () => {
     expect([pausedTitle(), visibleText(pausedBanner().querySelector(".muted"))]).toEqual([off.title, off.text]);
     expect(warns()).toEqual([]);
     // Paused: nothing goes, fail closed. The button says why and can't be pressed; Reject is the answer.
-    expect(answers()).toEqual(["Reject", "Paused on Sepolia"]);
+    expect(answers()).toEqual(["Reject", "Paused on BSC test chain"]);
     expect(approve().disabled).toBe(true);
     // Nothing is charged: no bridge fee line under the amount, no fee, total or Custom fee that contradicts it.
     expect(head().querySelector(".ap-sub")).toBeNull();
@@ -946,13 +962,14 @@ describe("a site's request to pay the bridge's account", () => {
     ["is missing", undefined],
     ["has a wrong checksum", EVM.replace(/[a-f]/, (c) => c.toUpperCase())],
   ])("warns when the memo %s", async (_label, memo) => {
+    bridge.paused = true;
     const params = transfer(testnet.account, { amount: "2000000000", memo });
     await render("send_tx", params);
-    expect(head().querySelector("h1").textContent).toContain("Sepolia");
+    expect(head().querySelector("h1").textContent).toContain("BSC test chain");
     expect(head().querySelector(".ap-recipient")).toBeNull();
     // Paused, in its banner; and a warning that the memo is no address there.
     expect(pausedTitle()).toBe(titles(params)[0]);
-    expect(warns()).toEqual([expect.stringContaining("isn't an address on Sepolia")]);
+    expect(warns()).toEqual([expect.stringContaining("isn't an address on BSC test chain")]);
     // All lower case has no checksum to get wrong.
     const lower = transfer(testnet.account, { amount: "2000000000", memo: EVM.toLowerCase() });
     await render("send_tx", lower);
@@ -963,7 +980,7 @@ describe("a site's request to pay the bridge's account", () => {
     for (const params of [transfer(mainnet.account, { memo: EVM }), transfer(testnet.account, { memo: EVM, nodeUrl: "https://node.example" })]) {
       await render("send_tx", params);
       expect(tag()).toBeNull();
-      expect(head().querySelector("h1").textContent).not.toMatch(/Sepolia|BNB Smart Chain/);
+      expect(head().querySelector("h1").textContent).not.toMatch(/BSC test chain|BNB Smart Chain/);
       expect(warns()).toEqual([]);
     }
   });
@@ -971,7 +988,7 @@ describe("a site's request to pay the bridge's account", () => {
   it("says what it is before the wallet is unlocked, with what arrives", async () => {
     const params = transfer(testnet.account, { memo: EVM });
     await render("send_tx", params, locked);
-    expect(head().querySelector("h1").textContent).toContain("Sepolia");
+    expect(head().querySelector("h1").textContent).toContain("BSC test chain");
     expect(visibleText(head().querySelector(".ap-recipient"))).toContain(`${EVM.slice(0, 6)}…${EVM.slice(-4)}`);
     expect(sub()).toBe(bridgeServiceLine(service(params)));
   });

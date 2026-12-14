@@ -3,7 +3,7 @@
 // while the wallet is locked shows it above Unlock and Reject, so nobody has
 // to type a password to learn what a site wants.
 
-import { bridgeEnvelopeOk } from "@dusk-network/networks/duskevm";
+import { bridgeEnvelopeOk } from "@dusk-network/app-core/duskevm";
 
 import { bridgeCallFor, bridgeServiceLine, bridgeServiceTransfer, weiToDusk } from "../../shared/bridgeCalls.js";
 import { toBytes } from "../../shared/bytes.js";
@@ -78,7 +78,7 @@ function startOf(text, max) {
  *   withdrawal's proof or claim's cost, `{ lead, value, unit }`, which moves
  *   none of the profile's
  * - `to`: `{ address, network, on?, prefix? }` of whom it pays, for the window
- *   to name: `on` says where the address is, "on Sepolia", and `prefix` what
+ *   to name: `on` says where the address is, "on BNB Smart Chain", and `prefix` what
  *   comes before it in place of "to "
  * - `sub`: a line of small print
  * - `node`: for a switch of network, the host of the node it goes to

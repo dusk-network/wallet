@@ -5,7 +5,7 @@
 // the .dusk name typed for the recipient and what a Sozu unstake brings back;
 // a site's add what its call says.
 
-import { SOZU_FN } from "@dusk-network/networks/sozu";
+import { SOZU_FN } from "@dusk-network/app-core/sozu";
 
 import { normalizeNullifiers } from "./bytes.js";
 import { TX_KIND } from "./constants.js";

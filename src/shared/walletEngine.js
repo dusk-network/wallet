@@ -13,8 +13,8 @@ import {
   useAsProtocolDriver,
 } from "@dusk/w3sper";
 import { networks } from "@dusk-network/networks";
-import { isAccount } from "@dusk-network/networks/account";
-import { readSozuStatus } from "@dusk-network/networks/sozu";
+import { isAccount } from "@dusk-network/app-core/account";
+import { readSozuStatus } from "@dusk-network/app-core/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import { signProfileTypedDataDigest } from "./blsDigest.js";

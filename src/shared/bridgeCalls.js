@@ -1,5 +1,5 @@
 // What a call to the DuskEVM bridge's contracts on DuskDS does, read from its
-// arguments by @dusk-network/networks/duskevm, so a site's request can show it
+// arguments by @dusk-network/app-core/duskevm, so a site's request can show it
 // instead of opaque bytes, and what a transfer to the bridge's account on Dusk
 // comes to.
 //
@@ -10,8 +10,8 @@
 // isn't known.
 
 import { routeForAccount } from "@dusk-network/networks";
-import { bridgeEnvelopeOk, decodeBridgeCall, isBridgeContract } from "@dusk-network/networks/duskevm";
-import { formatEvmAddress } from "@dusk-network/networks/format";
+import { bridgeEnvelopeOk, decodeBridgeCall, isBridgeContract } from "@dusk-network/app-core/duskevm";
+import { formatEvmAddress } from "@dusk-network/app-core/format";
 
 import { formatDuskExact, safeBigInt } from "./amount.js";
 import { toBytes } from "./bytes.js";
@@ -25,7 +25,7 @@ const WEI_PER_LUX = 1_000_000_000n;
  * arguments, in any encoding bytes.js reads, don't decode exactly as the
  * bridge encodes them.
  * @param {{ nodeUrl?: string, contractId?: string, fnName?: string, args?: unknown }} call
- * @returns {import("@dusk-network/networks/duskevm").BridgeCall | null}
+ * @returns {import("@dusk-network/app-core/duskevm").BridgeCall | null}
  */
 export function bridgeCallFor({ nodeUrl, contractId, fnName, args } = {}) {
   const net = networkForNode(String(nodeUrl ?? ""));
@@ -107,7 +107,7 @@ export function bridgeServiceTransfer({ nodeUrl, to, memo, amount } = {}) {
  * amount and the chain it goes to: "You send 2 DUSK · Bridge fee 1 DUSK ·
  * Arrives: 1 DUSK", or "Nothing arrives" when the fee takes it all, the
  * bridge doesn't pay out there now ("Bridge fee 1 DUSK · Nothing arrives on
- * Sepolia"), or the memo is no address there to pay.
+ * BNB Smart Chain"), or the memo is no address there to pay.
  * @param {{ chain: string, running: boolean, recipientOk: boolean, sentLux?: bigint, feeLux: bigint, arrivesLux: bigint }} service - bridgeServiceTransfer's
  * @returns {string}
  */

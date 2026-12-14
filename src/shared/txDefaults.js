@@ -6,8 +6,7 @@
 //
 // Values are expressed in LUX (1 LUX = 10^-9 DUSK) as decimal strings.
 
-import { SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS } from "@dusk-network/networks/gas";
-import { GAS_PRICE_BUSY, defaultGasPrice } from "@dusk-network/app-core/gas";
+import { GAS_PRICE_BUSY, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, defaultGasPrice } from "@dusk-network/app-core/gas";
 
 import { TX_KIND } from "./constants.js";
 
@@ -53,7 +52,7 @@ import { TX_KIND } from "./constants.js";
  * spend measured.
  *
  * The web wallet uses the same numbers; the public transfer's come from
- * @dusk-network/networks/gas.
+ * @dusk-network/app-core/gas.
  */
 /** What a Review says while the default gas price is held under a busy network's median. */
 export { GAS_PRICE_BUSY };
@@ -170,7 +169,7 @@ export const MIN_SHIELDED_STAKING_GAS = Object.freeze({
 
 /**
  * Gas for the wallet's own calls of Sozu's liquid staking pool, which are
- * public: @dusk-network/networks' limits and minimums, at the network's
+ * public: @dusk-network/app-core/gas's limits and minimums, at the network's
  * price (the wallet's default until the node answers). A site's contract
  * call keeps the contract call default.
  */

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { dataDrivers } from "@dusk/w3sper";
 
-import { decodeU64, parseFeeRate } from "@dusk-network/networks/sozu";
+import { decodeU64, parseFeeRate } from "@dusk-network/app-core/sozu";
 
 async function loadDriverFromPublic(relPath) {
   const wasmPath = path.resolve(process.cwd(), "public", "drivers", relPath);
@@ -147,7 +147,7 @@ describe("Canonical data-drivers conformance (DRC20 / DRC721)", () => {
 
   it("Sozu's pool and stDUSK drivers take the account alike, and answer as the wallet reads them by hand", async () => {
     // The wallet encodes the account once, with the pool's driver, for both
-    // balance_of reads, and its reads decode their replies (@dusk-network/networks/sozu).
+    // balance_of reads, and its reads decode their replies (@dusk-network/app-core/sozu).
     const pool = await loadDriverFromPublic("sozu_pool_data_driver.wasm");
     const token = await loadDriverFromPublic("sozu_staked_dusk_data_driver.wasm");
     const account = pool.encodeInputFn("balance_of", JSON.stringify(EXAMPLE_PK));

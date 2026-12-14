@@ -1,11 +1,27 @@
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/networks/duskevm";
-import { describe, expect, it } from "vitest";
+import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { bridgeDepositRecipient, bridgeServiceLine, bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText, weiToDusk } from "./bridgeCalls.js";
 import { hexToBytes } from "./bytes.js";
 import fixtures from "./fixtures/duskevm-bridge-calls.json";
 import { noteChainId } from "./nodeNetwork.js";
+
+// Every route pays out now: a test pauses the bridge's to see how the wallet says so.
+const bridge = vi.hoisted(() => ({ paused: false }));
+vi.mock("@dusk-network/networks", async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    routeForAccount: (...args) => {
+      const route = original.routeForAccount(...args);
+      return route && bridge.paused ? { ...route, running: false } : route;
+    },
+  };
+});
+afterEach(() => {
+  bridge.paused = false;
+});
 
 // "deposit-shoot" is byte for byte what the bridge sent the wallet on testnet.
 const TESTNET = "https://testnet.nodes.dusk.network";
@@ -43,10 +59,10 @@ describe("the bridge's accounts for DUSK leaving Dusk", () => {
   // Every part that says what arrives: one, never a second that promises an amount.
   const arrivals = (line) => line.split(" · ").filter((p) => /arriv/i.test(p));
 
-  it("are the networks' service routes: the account, the 1 DUSK fee and the chain, and testnet's isn't running", () => {
-    expect([mainnet.feeLux, testnet.feeLux]).toEqual([1_000_000_000n, 1_000_000_000n]);
-    expect([mainnet.running, testnet.running]).toEqual([true, false]);
-    expect([mainnet.chain.name, testnet.chain.name]).toEqual(["BNB Smart Chain", "Sepolia"]);
+  it("are the networks' service routes: the account, the fee and the chain, both running", () => {
+    expect([mainnet.feeLux, testnet.feeLux]).toEqual([1_000_000_000n, 100_000_000n]);
+    expect([mainnet.running, testnet.running]).toEqual([true, true]);
+    expect([mainnet.chain.name, testnet.chain.name]).toEqual(["BNB Smart Chain", "BSC test chain"]);
   });
 
   it("say the fee and what arrives, in one line", () => {
@@ -81,20 +97,28 @@ describe("the bridge's accounts for DUSK leaving Dusk", () => {
     }
   });
 
-  it("say testnet's route to Sepolia isn't running right now", () => {
+  it("say testnet's 0.1 DUSK fee and what arrives on its BSC test chain", () => {
+    const paid = bridgeServiceTransfer({ nodeUrl: TESTNET, to: testnet.account, memo: EVM, amount: "5000000000" });
+    expect(bridgeServiceWarnings(paid)).toEqual([]);
+    expect(bridgeServiceLine(paid)).toBe("You send 5 DUSK · Bridge fee 0.1 DUSK · Arrives: 4.9 DUSK");
+    expect(bridgeServiceRows(paid)).toEqual({ fee: "0.1 DUSK (taken from transfer)", receives: "4.9 DUSK on BSC test chain" });
+  });
+
+  it("say a paused route isn't running right now", () => {
+    bridge.paused = true;
     const paid = bridgeServiceTransfer({ nodeUrl: TESTNET, to: testnet.account, memo: EVM, amount: "5000000000" });
     // Paused, calmly: nothing goes and nothing is charged.
     expect(bridgeServiceWarnings(paid)).toEqual([
-      { kind: "off", title: "Bridge paused on Sepolia", text: "Nothing will be sent or charged — your DUSK stays in your wallet. Try again later." },
+      { kind: "off", title: "Bridge paused on BSC test chain", text: "Nothing will be sent or charged — your DUSK stays in your wallet. Try again later." },
     ]);
-    expect(bridgeServiceRows(paid)).toEqual({ fee: "1 DUSK (taken from transfer)", receives: "Paused — nothing sent" });
-    // The fee, and nothing that arrives on Sepolia: no amount at all where it says what arrives.
+    expect(bridgeServiceRows(paid)).toEqual({ fee: "0.1 DUSK (taken from transfer)", receives: "Paused — nothing sent" });
+    // The fee, and nothing that arrives there: no amount at all where it says what arrives.
     const line = bridgeServiceLine(paid);
-    expect(part(line, /fee/i)).toMatch(exactly("1 DUSK"));
-    // One part says what arrives: nothing, on Sepolia; none promises an amount.
+    expect(part(line, /fee/i)).toMatch(exactly("0.1 DUSK"));
+    // One part says what arrives: nothing, on its chain; none promises an amount.
     expect(arrivals(line)).toHaveLength(1);
     expect(part(line, /arriv/i)).toMatch(/nothing/i);
-    expect(part(line, /arriv/i)).toMatch(/Sepolia/);
+    expect(part(line, /arriv/i)).toMatch(/BSC test chain/);
     expect(arrivals(line).join(" ")).not.toMatch(/\d/);
     // Nor any other part but the fee and what's sent: no payout line at all.
     expect(line.split(" · ").filter((p) => !/fee|sent/i.test(p)).join(" · ")).not.toMatch(/\d/);

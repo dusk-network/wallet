@@ -1,11 +1,11 @@
 // Times as the wallet writes them: "14:32" within a day, and in full as
-// @dusk-network/networks writes them for every Dusk app, in English with the
+// @dusk-network/app-core writes them for every Dusk app, in English with the
 // time zone they show in: "Mon 26 Oct 2026, 14:32 CET". The time of day is
 // on the browser's language's clock and digits, with English words, as the
 // web wallet writes it: "14:32" in Dutch or British English, "2:32 PM" in
 // American English.
 
-import { formatTime } from "@dusk-network/networks/format";
+import { formatTime } from "@dusk-network/app-core/format";
 
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

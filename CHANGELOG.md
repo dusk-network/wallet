@@ -13,6 +13,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Added standalone web multi-tab safety (`src/web/session.js`, `localBus.js`), enforcing single-active-tab unlocked ownership via Web Locks + `localStorage` lease epoch + `BroadcastChannel`/`storage` coordination, synchronous `pagehide` key/DOM teardown, cross-tab revocation notices, runtime-wide write fencing for `TXS`/`WAITING_SENDS` and IndexedDB shielded reset-epoch fencing, stale-Restore and stale-Reset vault revision checks, pre-verify/pre-propagate ownership fencing, and Moonlight pending-nonce handoff (#235).
 - Added standalone web URL routing, browser Back/Forward history (`src/web/routes.js`, `src/web/history.js`), static per-route `index.html` copies in `dist-web/`, and direct + wrapped payment-link support (`src/web/paymentLink.js`, `/dashboard/send?to=...` and `?link=dusk:...`) with immediate parameter stripping and tab-local intent expiry (#235).
 
+### Changed
+
+- Updated to `@dusk-network/networks` 0.5.0 and `@dusk-network/app-core` 0.21.0, taking accounts, formats, gas, Sozu and DuskEVM helpers from `app-core`.
+- Moved Testnet's bridge from the paused Sepolia route to the BSC test chain, with its 0.1 DUSK fee, as `@dusk-network/networks` lists it.
+- Refused payment links whose shielded address isn't a valid key, as public accounts' already were.
+
 ### Security
 
 - Fenced send and resend commands against lock/reopen and engine-reload races across web, extension, and Tauri by capturing status/session synchronously before pre-command awaits (`localBus.js`), preserving unlock/host generations across `engineBridge.js`, and enforcing them in `sendCommands.js` and `walletEngine.js` `rebroadcastTx()`, plus web session-ownership fencing on send-password commands (`localBus.js`).

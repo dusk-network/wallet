@@ -1,6 +1,6 @@
 import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskName } from "@dusk-network/app-core/names";
 import { searchKey } from "@dusk-network/app-core/text";
-import { isAccount } from "@dusk-network/networks/account";
+import { isAccount } from "@dusk-network/app-core/account";
 import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
 import { isDuskName } from "@duskdomains/sdk/names";
 import { explorerAccountUrl } from "../../../shared/explorer.js";
