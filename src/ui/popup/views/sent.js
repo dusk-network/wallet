@@ -459,12 +459,8 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     }
   }
 
-  if (left) {
-    sent.phase = "not_sent";
-    return null;
-  }
   if (switched) {
-    sent.error = SWITCHED;
+    sent.error = left && state.context === review?.context ? "" : SWITCHED;
     sent.phase = "not_sent";
   } else if (res?.error || !res?.ok) {
     sent.error = String(res?.error?.message ?? "");

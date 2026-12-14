@@ -437,6 +437,28 @@ describe("a Review's Confirm", () => {
     expect(t.sent()[0].params.tag).toBe("second");
   });
 
+  it("notifies with a failure toast and sends nothing if the user leaves via tab or Done during initial Sent render", async () => {
+    let finishInitialRender;
+    const t = await review();
+    t.actions.render.mockImplementationOnce(() => new Promise((resolve) => (finishInitialRender = resolve)));
+
+    await t.click();
+    expect(finishInitialRender).toBeTypeOf("function");
+    expect(t.state.route).toBe("sent");
+
+    // User switches to another tab (or presses Done on an earlier Sent draw) before initial render finishes.
+    t.state.route = "home";
+    finishInitialRender();
+    await settle();
+    expect(t.sent()).toEqual([]);
+    expect(t.actions.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringMatching(/failed.*No fee charged\./i),
+        tone: "bad",
+      })
+    );
+  });
+
   it("blocks ghost password dialogs and stale sends on Back->Review even when the same draft object is reused", async () => {
     const checks = [];
     const draft = { tag: "same" };

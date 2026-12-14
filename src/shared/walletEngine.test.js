@@ -1763,12 +1763,28 @@ describe("walletEngine", () => {
     expect(withBalance.publicBalance).toEqual({ nonce: "1", value: "42" });
 
     const beforeEmptyErr = queries().length;
-    // Aggregate fails with empty error AND individual hub lookup fails with empty error (fallback path).
+    // Aggregate fails with empty error AND individual hub lookups fail with empty error,
+    // while fallback pool/token/substrate reads return valid responses so only the hub's
+    // normalized error makes `reason` non-empty and prevents caching.
     let failEmptyHub = true;
     const prevImpl = node.getMockImplementation();
+    const fallbacks = {
+      pool: "042d414cf5d2775763a02d062a5146582850e78b7e53f2f3f4a19944eb292241",
+      "staked-dusk": "82c7d4163007f57f24a207268e6b4111dc079dc402849691f7a387584d898319",
+      substrate: "09248a8e34674a2234b912687e51d2f45c2eb3c3a464f332c20bc0d797b64a02",
+    };
     node.mockImplementation(async (input, init) => {
-      if (failEmptyHub && (String(input).endsWith(`/on/contracts:${MULTICALL}/aggregate`) || String(input).includes("/on/contracts:b32c917e"))) {
+      const url = String(input);
+      if (failEmptyHub && (url.endsWith(`/on/contracts:${MULTICALL}/aggregate`) || url.includes("/on/contracts:b32c917e"))) {
         throw new Error("");
+      }
+      const m = url.match(/\/on\/contracts:([0-9a-f]{64})\/([^/?#]+)$/);
+      if (m && m[1] !== MULTICALL) {
+        const [, contract, fnName] = m;
+        const raw = init?.body ? new Uint8Array(init.body) : new Uint8Array();
+        const args = raw.length === 1 ? String.fromCharCode(raw[0]) : "";
+        const mapped = contract === fallbacks.pool ? ids.pool : contract === fallbacks["staked-dusk"] ? ids["staked-dusk"] : contract === fallbacks.substrate ? ids.substrate : contract;
+        return new Response(answer({ contract: mapped, fnName, args }));
       }
       return prevImpl(input, init);
     });
