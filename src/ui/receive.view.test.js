@@ -40,8 +40,8 @@ vi.mock("@duskdomains/sdk/lens-reader", async (importOriginal) => ({
   createLensReader: vi.fn(),
 }));
 
-const ADDRESS =
-  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+// A key: a request to one that isn't is refused.
+const ADDRESS = "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 
 const overview = {
   nodeUrl: "https://testnet.nodes.dusk.network",

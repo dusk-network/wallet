@@ -6,7 +6,7 @@
  * less stable than finalized `tx(hash)` lookups.
  */
 
-import { parseHistoryEntry } from "@dusk-network/app-core/history";
+import { parseHistoryEntry, parseJsonExact } from "@dusk-network/app-core/history";
 
 import { fetchWithTimeout } from "./networkStatus.js";
 
@@ -14,14 +14,6 @@ function graphqlUrl(nodeUrl) {
   const base = String(nodeUrl || "").trim();
   if (!base) throw new Error("nodeUrl is required");
   return new URL("/on/graphql/query", base).toString();
-}
-
-function losslessJson(text) {
-  const parts = String(text).split(/("(?:\\.|[^"\\])*")/g);
-  return JSON.parse(parts.map((part, index) => index % 2 ? part : part.replace(
-    /([:\[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g,
-    (_, prefix, integer) => `${prefix}"${integer}"`
-  )).join(""));
 }
 
 async function postGraphql(nodeUrl, query) {
@@ -35,7 +27,7 @@ async function postGraphql(nodeUrl, query) {
     throw new Error(`GraphQL request failed (${res.status})`);
   }
 
-  const json = losslessJson(await res.text());
+  const json = parseJsonExact(await res.text());
   if (Array.isArray(json?.errors) && json.errors.length) {
     const msg = json.errors.map((e) => e?.message || String(e)).join("; ");
     throw new Error(msg || "GraphQL returned errors");
@@ -114,7 +106,7 @@ export async function accountNonce(nodeUrl, account) {
   const url = new URL(`/on/account:${encodeURIComponent(String(account))}/status`, String(nodeUrl || "").trim()).toString();
   const res = await fetchWithTimeout(url, { method: "POST" }, 5_000);
   if (!res.ok) throw new Error(`Account request failed (${res.status})`);
-  const nonce = decimal(losslessJson(await res.text())?.nonce);
+  const nonce = decimal(parseJsonExact(await res.text())?.nonce);
   if (nonce === undefined) throw new Error("The node gave no nonce");
   return BigInt(nonce);
 }
@@ -122,7 +114,7 @@ export async function accountNonce(nodeUrl, account) {
 // A transaction's JSON as the node gives it, or null.
 function txJson(text) {
   try {
-    return losslessJson(String(text ?? ""));
+    return parseJsonExact(String(text ?? ""));
   } catch {
     return null;
   }

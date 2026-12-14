@@ -13,7 +13,10 @@ const VALID_PUBLIC_ACCOUNT =
 const OFF_CURVE_PUBLIC_ACCOUNT =
   "m6P85Y7p6eRvcJjautg8WRs54wQ6zhLDVQ5S1XdQqxF6zD72HMp9W76BYwfPXVwM4fuaUsQqUmDPaB9SEd2JdvzcLkqbUXUWqVcbYchYUpD4wXbi1TbGE6TvvyZYsufbrJL";
 const VALID_SHIELDED_ADDRESS =
-  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
+// One character off it: its points are on the curve, as the WASM checks, but it's no key.
+const MISTYPED_SHIELDED_ADDRESS =
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ78p9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 
 function noteCount(value) {
   const bytes = new ArrayBuffer(8);
@@ -1430,6 +1433,19 @@ describe("walletEngine", () => {
     await expect(
       engine.sendTransaction({ kind: "transfer", privacy: "public", to: ` ${VALID_PUBLIC_ACCOUNT} `, amount: "1", sendId: "padded-send" })
     ).rejects.toThrow(/Invalid recipient/);
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["transfer", { amount: "1" }],
+    ["contract_call", { contractId: "11".repeat(32), fnName: "transfer", fnArgs: "0x", amount: "0", deposit: "0" }],
+  ])("rejects a mistyped shielded recipient on %s", async (kind, params) => {
+    await unlockAccounts(1);
+    const executeSpy = vi.fn();
+    globalThis.__W3SPER_EXECUTE_IMPL__ = executeSpy;
+    await expect(
+      engine.sendTransaction({ kind, privacy: "shielded", to: MISTYPED_SHIELDED_ADDRESS, ...params })
+    ).rejects.toThrow(`Shielded ${kind} requires a shielded recipient`);
     expect(executeSpy).not.toHaveBeenCalled();
   });
 

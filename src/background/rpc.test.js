@@ -11,7 +11,10 @@ const PUBLIC_ACCOUNT =
 const OFF_CURVE_PUBLIC_ACCOUNT =
   "m6P85Y7p6eRvcJjautg8WRs54wQ6zhLDVQ5S1XdQqxF6zD72HMp9W76BYwfPXVwM4fuaUsQqUmDPaB9SEd2JdvzcLkqbUXUWqVcbYchYUpD4wXbi1TbGE6TvvyZYsufbrJL";
 const SHIELDED_ADDRESS =
-  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
+// One character off it: its points are on the curve, as the WASM checks, but it's no key.
+const MISTYPED_SHIELDED_ADDRESS =
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ78p9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 
 // The wallet a prompt is for, as rpc.js binds it (pending.js): the one
 // unlocked as the site asks.
@@ -1436,7 +1439,7 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction keeps where a deposit to DuskEVM pays on its record, read from its call", async () => {
-    const { duskEvmContracts } = await import("@dusk-network/networks/duskevm");
+    const { duskEvmContracts } = await import("@dusk-network/app-core/duskevm");
     const { default: fixtures } = await import("../shared/fixtures/duskevm-bridge-calls.json");
     const deposit = fixtures.calls.find((c) => c.name === "deposit-shoot");
 
@@ -2292,6 +2295,21 @@ describe("background rpc handler", () => {
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
       message: "Public contract_call requires a public recipient account",
+    });
+    expect(requestUserApproval).not.toHaveBeenCalled();
+    expect(engineCall).not.toHaveBeenCalledWith("dusk_sendTransaction", expect.anything());
+  });
+
+  it.each([
+    ["transfer", { amount: "1" }],
+    ["contract_call", { contractId: "0x" + "11".repeat(32), fnName: "transfer", fnArgs: "0x", amount: "0", deposit: "0" }],
+  ])("dusk_sendTransaction rejects a mistyped shielded recipient before approval on %s", async (kind, params) => {
+    connectDefaultAccount();
+    await expect(
+      askDapp("dusk_sendTransaction", { kind, privacy: "shielded", to: MISTYPED_SHIELDED_ADDRESS, ...params })
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.INVALID_PARAMS,
+      message: `Shielded ${kind} requires a shielded recipient address`,
     });
     expect(requestUserApproval).not.toHaveBeenCalled();
     expect(engineCall).not.toHaveBeenCalledWith("dusk_sendTransaction", expect.anything());

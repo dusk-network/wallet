@@ -1,6 +1,5 @@
 import { listRow } from "../../components/ListRow.js";
-import { sozuRate } from "@dusk-network/app-core/sozu";
-import { feePercent } from "@dusk-network/networks/sozu";
+import { feePercent, sozuRate } from "@dusk-network/app-core/sozu";
 
 import {
   formatDusk,

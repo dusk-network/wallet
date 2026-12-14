@@ -2,7 +2,7 @@ import { depositEvent } from "./test-helpers/sozu.js";
 import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import "fake-indexeddb/auto";
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/networks/duskevm";
+import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { keptArrivals } from "../shared/bridgeArrival.js";

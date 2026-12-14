@@ -4,7 +4,7 @@ import { ACCOUNT, makeOverview } from "../test-helpers/wallet.js";
 import { flush as drain } from "../test-helpers/dom.js";
 import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
 import { networks } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/networks/duskevm";
+import { evmAddressOf } from "@dusk-network/app-core/duskevm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";

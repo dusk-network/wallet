@@ -7,7 +7,6 @@ import { listAddressBook, markAddressBookNameChecked, removeAddressBookEntry, up
 import { duskNameErrorText, lookupDuskName } from "../shared/duskNames.js";
 import { noteChainId } from "../shared/nodeNetwork.js";
 import { TX_KIND } from "../shared/constants.js";
-import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { HIDDEN_NAME_NOTE, HIDDEN_NAME_ROW, lookAlikeText } from "./lib/contactNames.js";
 import { accessibleName, installFakeDom, isShown, settle, typeInto, visibleText } from "./testing/fakeDom.js";
 import { addressBookView, NAME_RECHECK_MS } from "./popup/views/addressbook.js";
@@ -24,7 +23,9 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   lookupDuskName: vi.fn(),
 }));
 
-const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+const ADDRESS = "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
+// One character off it: its points are on the curve, as the WASM checks, but it's no key.
+const MISTYPED_ADDRESS = "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ78p9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 const NODE = "https://testnet.nodes.dusk.network";
 const ALICE = { id: "1", name: "Alice", address: ACCOUNT, type: "account" };
 const SHOP = { ok: true, name: "alice-shop.dusk", account: ACCOUNT, address: ADDRESS };
@@ -101,9 +102,9 @@ describe("contacts whose names look like another's", () => {
       expect(rows.map(([address]) => address), mode).toEqual([
         expect.stringMatching(/^26FCH7…Tck927 /),
         // Its address, not its .dusk name, beside the name it looks like.
-        expect.stringMatching(/^2Ana1p…RbFj4T /),
+        expect.stringMatching(/^62b5gi…2SV6wU /),
         expect.stringMatching(/^21n5nc…fMMLNx /),
-        expect.stringMatching(/^2Ana1p…RbFj4y /),
+        expect.stringMatching(/^62b5gi…2SV6wy /),
         expect.stringMatching(/^26FCH7…Tck92z /),
       ]);
       // What each one's name looks like: another contact's, or a profile's; Bob's, no one's. As an extra check, the
@@ -190,11 +191,11 @@ describe("contacts", () => {
   });
 
   describe("what a new contact warns of", () => {
-    // Other accounts that are keys, and shielded addresses of the right length.
+    // Other accounts and shielded addresses that are keys.
     const BOB = "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi";
     const CAROL = "zFVXTQZfY6gB2rWZFEm4ToWY2NKrpgeswTboWMAe7cjzaqHjsdGuADp8GsYzeruRkP3ZozA34mhWedEHkEiUr73iv8EcK3A192Y5b2uQYxLgprkZ2u8WKZyfDuZiyy4yEuL";
     const ADDRESS_OWN = "4QpZhL54DtNrCpXRK54BhfF8WYsgvPbfVTfeNf2ePSRPTCnuZYMk988Es2NMbwCXMPTKGTLfYunZ4mbFc7i743QE";
-    const ADDRESS_SECOND = encodeBase58(decodeBase58(ADDRESS_OWN).map((byte, i, all) => (i === all.length - 1 ? byte ^ 1 : byte)));
+    const ADDRESS_SECOND = "65o8MqReyCqCVEdRZJpniEn2kUtKG58AQ1kbvPAoA4U49DdTXyQX2Z6mB9YoVBH613HNQZW1St58hyFJLumYkJiE";
     const shownNote = () =>
       dom.document.body.querySelectorAll(".contact-note").filter(isShown).map((el) => (el.querySelector(".contact-note__words") ?? el).textContent);
     // A note that names each of `values`, whatever its words: whose name it is, and that one's address. Each whole,
@@ -212,11 +213,11 @@ describe("contacts", () => {
       expect(shownNote()).toEqual([]);
       for (const typed of ["Estudio Marta", "  estudio   marta ", "Estudió Marta"]) {
         typeInto(name, typed);
-        expect(shownNote()).toEqual([naming("Estudio Marta", "2Ana1p…RbFj4T")]);
+        expect(shownNote()).toEqual([naming("Estudio Marta", "62b5gi…2SV6wU")]);
       }
       // A name it starts as, word for word, is asked about too; another name isn't.
       typeInto(name, "Estudio Marta 2");
-      expect(shownNote()).toEqual([naming("Estudio Marta", "2Ana1p…RbFj4T")]);
+      expect(shownNote()).toEqual([naming("Estudio Marta", "62b5gi…2SV6wU")]);
       typeInto(name, "Estudio Pablo");
       expect(shownNote()).toEqual([]);
 
@@ -237,7 +238,7 @@ describe("contacts", () => {
       typeInto(view.field("Name"), "Lucas");
       typeInto(view.field("Address"), BOB);
       await click(view.save());
-      expect(shownNote()).toEqual([naming("Lucas (petit-fils)", "2Ana1p…RbFj4T")]);
+      expect(shownNote()).toEqual([naming("Lucas (petit-fils)", "62b5gi…2SV6wU")]);
       expect(upsertAddressBookEntry).not.toHaveBeenCalled();
       // Changed after the question: the question goes, and Yes is for none.
       typeInto(view.field("Name"), "Lucas Martin");
@@ -274,7 +275,7 @@ describe("contacts", () => {
       typeInto(name, "Dav1d");
       expect(shownNote()).toEqual([naming("David", "26FCH7…Tck927")]);
       typeInto(name, "Wendv");
-      expect(shownNote()).toEqual([naming("Wendy", "2Ana1p…RbFj4T")]);
+      expect(shownNote()).toEqual([naming("Wendy", "62b5gi…2SV6wU")]);
       typeInto(name, "Davina");
       expect(shownNote()).toEqual([]);
     });
@@ -407,7 +408,7 @@ describe("contacts", () => {
     expect(row.querySelector(".row-title").textContent).toBe("\\u202eecilA");
     // Its own address first in its line, and that its name has hidden characters (as an extra check, the app's words).
     const subs = row.querySelectorAll(".row-sub").map((el) => el.textContent);
-    expect(subs).toEqual([expect.stringMatching(/^2Ana1p…RbFj4T /), expect.stringMatching(/hidden characters/i)]);
+    expect(subs).toEqual([expect.stringMatching(/^62b5gi…2SV6wU /), expect.stringMatching(/hidden characters/i)]);
     expect(subs[1]).toBe(HIDDEN_NAME_ROW);
     expect(visibleText(dom.document.body)).not.toContain("\u202e");
 
@@ -475,6 +476,17 @@ describe("contacts", () => {
     typeInto(view.field("Address"), ADDRESS);
     await click(view.save());
     expect(upsertAddressBookEntry).toHaveBeenCalledWith(expect.objectContaining({ name: "Shop", address: ADDRESS }), shown);
+  });
+
+  it("refuses a mistyped shielded address, as it's typed and on Save", async () => {
+    const view = mount({ view: "edit", editId: null, editReturnView: "list" }, { isUnlocked: true, nodeUrl: NODE, accounts: [OWN], selectedAccountIndex: 0, txs: [] });
+    const errors = () => dom.document.body.querySelectorAll(".field-error").filter(isShown).map(visibleText);
+    typeInto(view.field("Name"), "Shop");
+    typeInto(view.field("Address"), MISTYPED_ADDRESS);
+    expect(errors()).toEqual(["Not a valid address. Check it and try again."]);
+    await click(view.save());
+    expect(errors()).toEqual(["Not a valid address. Check it and try again."]);
+    expect(upsertAddressBookEntry).not.toHaveBeenCalled();
   });
 
   describe("a name read through a node the wallet doesn't know", () => {

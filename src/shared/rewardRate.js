@@ -1,9 +1,9 @@
 // About what native staking pays a year across the network lately, as
-// @dusk-network/networks/rates estimates it from the node's provisioners and
+// @dusk-network/app-core/sozu estimates it from the node's provisioners and
 // its tip: read at most once a day for each network, and kept. A read that
 // failed is tried again the next time.
 
-import { nativeRateEstimate } from "@dusk-network/networks/rates";
+import { nativeRateEstimate } from "@dusk-network/app-core/sozu";
 
 import { fetchWithTimeout } from "./networkStatus.js";
 import { networkForNode } from "./nodeNetwork.js";

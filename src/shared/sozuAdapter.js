@@ -1,8 +1,8 @@
 // Sozu as the wallet sends and shows it: a stake or an unstake as the
-// wallet's transaction (the pool's call, from @dusk-network/networks), the
+// wallet's transaction (the pool's call, from @dusk-network/app-core), the
 // stDUSK token, and the engine's status figures parsed for the views.
 
-import { SOZU_FN, sozuCall } from "@dusk-network/networks/sozu";
+import { SOZU_FN, sozuCall } from "@dusk-network/app-core/sozu";
 
 import { TX_KIND } from "./constants.js";
 import { LUX_DECIMALS } from "./amount.js";

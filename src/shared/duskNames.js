@@ -9,6 +9,7 @@
 // driver ships with the extension in public/drivers/dusk-domains, and the SDK
 // checks it against the sha256 of its pinned release. Nothing else is fetched.
 
+import { isAddress } from "@dusk-network/app-core/account";
 import { nameToShow, toDuskName } from "@duskdomains/sdk/names";
 import { nameDuskNames } from "@dusk-network/app-core/names";
 import { PINNED_RELEASES } from "@duskdomains/sdk/releases";
@@ -268,14 +269,15 @@ export async function resolveDuskName(input, { nodeUrl } = {}) {
   try {
     const sdk = await loadSdk();
     reader = await readerFor(sdk.createLensReader, network, nodeHref(nodeUrl));
-    // The public account only when it's a valid key, the shielded address only when it's exactly one.
+    // The SDK validates moonlight_address keys; validate phoenix_payment_endpoint with isAddress.
     const { status, account, address } = await sdk.resolveAccounts(reader, name);
     took(reader);
     if (status === "Absent" || status === "Released") return fail("not_registered");
     if (status === "Grace" || status === "Expired") return fail("expired");
     if (status !== "Active") return fail("lookup_failed");
-    if (!account && !address) return fail("no_account");
-    return { ok: true, name, ...(account ? { account } : {}), ...(address ? { address } : {}) };
+    const validAddress = address && isAddress(address) ? address : undefined;
+    if (!account && !validAddress) return fail("no_account");
+    return { ok: true, name, ...(account ? { account } : {}), ...(validAddress ? { address: validAddress } : {}) };
   } catch (error) {
     failed(PINNED_RELEASES[network], error, reader);
     return fail("lookup_failed");

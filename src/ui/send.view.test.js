@@ -19,7 +19,7 @@ import {
 } from "@dusk-network/app-core/payment-links";
 import { bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
 import { TX_KIND } from "../shared/constants.js";
-import { isAccount } from "@dusk-network/networks/account";
+import { isAccount } from "@dusk-network/app-core/account";
 import { duskNamesOwners, lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
 import fixtures from "../shared/fixtures/duskevm-bridge-calls.json";
 import { entryOf } from "../shared/fixtures/rows.js";
@@ -35,13 +35,25 @@ import { EVM_ADDRESS_TEXT, chainMismatchText, sendConfirmView, sendFormView } fr
 import { activityKey } from "./popup/activity.js";
 import { asKept, keepOpenSend, takeOpenSend } from "./lib/sendDraft.js";
 
+// Every route pays out now: a test pauses the bridge's to see how the wallet says so.
+const bridge = vi.hoisted(() => ({ paused: false }));
+vi.mock("@dusk-network/networks", async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    routeForAccount: (...args) => {
+      const route = original.routeForAccount(...args);
+      return route && bridge.paused ? { ...route, running: false } : route;
+    },
+  };
+});
 vi.mock("./components/QrScanModal.js", () => ({
   openQrScanModal: vi.fn(),
   parseDuskQrPayload: vi.fn(() => null),
 }));
 vi.mock("../shared/addressBook.js", () => ({ listAddressBook: vi.fn(async () => []) }));
 // The accounts here are made up, so none is a key: a test says when it matters.
-vi.mock("@dusk-network/networks/account", async (importOriginal) => ({
+vi.mock("@dusk-network/app-core/account", async (importOriginal) => ({
   ...(await importOriginal()),
   isAccount: vi.fn(() => true),
 }));
@@ -52,9 +64,10 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   lookupPrimaryName: vi.fn(async () => null),
 }));
 
-// Public accounts and shielded addresses of the right shapes, told apart by their last byte.
-const ADDRESS =
-  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+// Shielded addresses as keys: a link to one that isn't is refused.
+const ADDRESS = "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
+const OTHER_PROFILE_ADDRESS = "65o8MqReyCqCVEdRZJpniEn2kUtKG58AQ1kbvPAoA4U49DdTXyQX2Z6mB9YoVBH613HNQZW1St58hyFJLumYkJiE";
+// Public accounts of the right shape, told apart by their last byte.
 const vary = (value, n) =>
   encodeBase58(decodeBase58(value).map((b, i, all) => (i === all.length - 1 ? b ^ n : b)));
 
@@ -64,17 +77,17 @@ const OTHER_PROFILE = vary(ACCOUNT, 1);
 // Others' accounts as keys: a link to one that isn't is refused, as Send can't pay it.
 const ALICE = {
   account: "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi",
-  address: vary(ADDRESS, 2),
+  address: "5p6MhzYJE5ddfcgqJhJ3cRba6sYQP5ocfQYFJm2USs4naiLwsaDBbEUoB8JKfh7fbpKWdjafyUPuXJeCzzec6yPi",
 };
 const BOB = {
   account: "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz",
-  address: vary(ADDRESS, 3),
+  address: "2cjjDfHEqP3nBQNXqukyKRCJ466VoWGyJmiCbgWuinnK6JEmftzuoHBNjs1gej19A8dgZN8XfGLvKDam2AxJuhya",
 };
 
 const NAMES = {
   "alice.dusk": { ok: true, name: "alice.dusk", ...ALICE },
   "bob.dusk": { ok: true, name: "bob.dusk", ...BOB },
-  "carol.dusk": { ok: true, name: "carol.dusk", address: vary(ADDRESS, 4) },
+  "carol.dusk": { ok: true, name: "carol.dusk", address: "34cgGax8BYoic5WnxkCkueAw3xA39am6jnnnHkrdQjv1thh2xMtJA5JViZpnhAd18zLXCnUUdaqaeNBbHLLN4rG2" },
   "dave.dusk": { ok: true, name: "dave.dusk", account: vary(ACCOUNT, 5) },
   "me.dusk": { ok: true, name: "me.dusk", ...OWN },
   "listed.dusk": { ok: true, name: "listed.dusk", account: networks.testnet.display.blocklist[0].account },
@@ -86,7 +99,7 @@ const overview = (over = {}) => ({
   isUnlocked: true,
   nodeUrl: "https://testnet.nodes.dusk.network",
   accounts: [OWN.account, OTHER_PROFILE],
-  addresses: [OWN.address, vary(ADDRESS, 1)],
+  addresses: [OWN.address, OTHER_PROFILE_ADDRESS],
   selectedAccountIndex: 0,
   balance: { value: "177986500000" },
   shieldedBalance: { value: "25000000000", spendable: "25000000000" },
@@ -112,7 +125,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(restoreDom);
+afterEach(() => {
+  bridge.paused = false;
+  restoreDom();
+});
 
 function newState() {
   // Contacts are loaded, so the form doesn't redraw itself when they come in.
@@ -552,6 +568,18 @@ describe("what the To field says about what's typed", () => {
     expect(visibleText(form.nameBox())).toBe("");
     expect(form.pill()).toBe("Public");
     expect(form.review.disabled).toBe(false);
+  });
+
+  it("says a mistyped shielded address isn't an address, and Review stays off", () => {
+    // One character off ALICE's: its points are on the curve, as the WASM checks, but it's no key.
+    const { form } = sendTo("5p6MhzYJE5ddfcgqJhJ3cRba6sYQP5ocfQYFJm2USs4na2LwsaDBbEUoB8JKfh7fbpKWdjafyUPuXJeCzzec6yPi");
+    expect(visibleText(form.nameBox())).toBe("Not a valid address. Check it and try again.");
+    expect(form.pill()).toBe("");
+    expect(form.review.disabled).toBe(true);
+
+    typeInto(form.to, ALICE.address);
+    expect(visibleText(form.nameBox())).toBe("");
+    expect(form.pill()).toBe("Shielded");
   });
 
   // R12, Sofía's, Lena's, Nandini's: a .dusk name with a dot-like point in To got "? Unknown" in the extension, which
@@ -1601,12 +1629,13 @@ describe("a send to the bridge's account", () => {
     expect(view.actions.send.mock.calls.some(([m]) => m.type === "DUSK_UI_SEND_TX")).toBe(false);
   });
 
-  it("says the testnet bridge to Sepolia isn't running right now, and checks the memo is an address there", async () => {
+  it("says a paused bridge isn't running right now, and checks the memo is an address there", async () => {
+    bridge.paused = true;
     review({ to: testnet.account }, overview());
     await settle();
-    // Not running: its one warning, and a line where nothing arrives on Sepolia.
+    // Not running: its one warning, and a line where nothing arrives there.
     const paused = serviceOf({ to: testnet.account }, overview());
-    expect([paused.chain, paused.running]).toEqual(["Sepolia", false]);
+    expect([paused.chain, paused.running]).toEqual(["BSC test chain", false]);
     expect(bridgeServiceWarnings(paused).map((note) => note.kind)).toEqual(["off"]);
     // Said first, calmly, above the amount: nothing is sent or charged.
     const banner = body().querySelector(".send-review > .review-paused");
@@ -1614,7 +1643,7 @@ describe("a send to the bridge's account", () => {
     expect([visibleText(banner.querySelector(".callout-title")), visibleText(banner.querySelector(".muted"))]).toEqual(
       bridgeServiceWarnings(paused).map((note) => [note.title, note.text])[0]
     );
-    expect(visibleText(banner.querySelector(".callout-title"))).toEqual(saying("Sepolia"));
+    expect(visibleText(banner.querySelector(".callout-title"))).toEqual(saying("BSC test chain"));
     expect(visibleText(banner.querySelector(".muted"))).toMatch(/^Nothing will be sent or charged\b/);
     // Not again below, nor a line under the amount that says the fee is taken and nothing arrives.
     expect(warnings()).toEqual([]);
@@ -1626,8 +1655,9 @@ describe("a send to the bridge's account", () => {
     expect(customFee()).toBeNull();
     expect(visibleText(body().querySelector(".send-review"))).not.toMatch(/\b(?:Fee|Total)\b|bridge fee/);
     expect(body().querySelectorAll(".review-actions > .field-error").filter(isShown)).toEqual([]);
-    expect(visibleText(confirm())).toBe("Paused on Sepolia");
+    expect(visibleText(confirm())).toBe("Paused on BSC test chain");
 
+    bridge.paused = false;
     review({ memo: "Order 1042" });
     await settle();
     // A memo that's no address on BNB Smart Chain: its warning names that chain, and the line doesn't say anything arrives.
@@ -1641,12 +1671,13 @@ describe("a send to the bridge's account", () => {
   });
 
   it("fails closed while the route is paused: Confirm says so and sends nothing, though the memo is an address there", async () => {
+    bridge.paused = true;
     const draft = { to: testnet.account, amountDusk: "3", amountLux: "3000000000" };
     const view = review(draft, overview());
     await settle();
     const paused = serviceOf(draft, overview());
-    expect([paused.chain, paused.running, paused.recipientOk]).toEqual(["Sepolia", false, true]);
-    expect(visibleText(confirm())).toBe("Paused on Sepolia");
+    expect([paused.chain, paused.running, paused.recipientOk]).toEqual(["BSC test chain", false, true]);
+    expect(visibleText(confirm())).toBe("Paused on BSC test chain");
     expect(confirm().disabled).toBe(true);
     // Paused: nothing to save as a contact here (Joost's and Priya's, round 14).
     expect(body().querySelector(".review-save-contact").hidden).toBe(true);
@@ -3254,7 +3285,8 @@ describe("on a desktop's full view", () => {
     expect(rowsOf().map(([label]) => label).indexOf("Bridge fee")).toBe(rowsOf().map(([label]) => label).indexOf("Amount") + 1);
     expect(isShown(custom())).toBe(true);
 
-    // Testnet's paused route: nothing sent, and no fee to set.
+    // Testnet's route, paused: nothing sent, and no fee to set.
+    bridge.paused = true;
     mount({ ...newState(), draft: { to: route(networks.testnet).account, amountDusk: "3", amountLux: "3000000000", memo: EVM, privacy: "public" } });
     await settle();
     expect(rowsOf()).toEqual(expect.arrayContaining([["Recipient receives", "Paused — nothing sent"]]));
@@ -3262,7 +3294,7 @@ describe("on a desktop's full view", () => {
     // Round 3: said in the summary before Review, as Review says it, with no fee or total that contradicts it.
     const note = dom.document.body.querySelector(".send-sum .send-paused-note");
     expect(isShown(note)).toBe(true);
-    expect(visibleText(note.querySelector(".callout-title"))).toBe("Bridge paused on Sepolia");
+    expect(visibleText(note.querySelector(".callout-title"))).toBe("Bridge paused on BSC test chain");
     expect(rowsOf().map(([label]) => label)).not.toEqual(expect.arrayContaining(["Bridge fee"]));
     expect(rowsOf().map(([label]) => label).filter((label) => /fee|total/i.test(label))).toEqual([]);
 
@@ -3287,13 +3319,14 @@ describe("on a desktop's full view", () => {
 
 describe("on a phone or the popup", () => {
   it("says a paused bridge in the form as it's entered, before Review, and warns what a memo is", async () => {
+    bridge.paused = true;
     const service = routes(networks.testnet).find((r) => r.kind === "service");
     const form = mount();
     const note = () => dom.document.body.querySelector(".send-form .send-paused-note");
     expect(isShown(note())).toBe(false);
     await type(form.to, service.account);
     expect(isShown(note())).toBe(true);
-    expect(visibleText(note())).toMatch(/^Bridge paused on Sepolia[\s\S]*Nothing will be sent or charged/);
+    expect(visibleText(note())).toMatch(/^Bridge paused on BSC test chain[\s\S]*Nothing will be sent or charged/);
     await type(form.to, ALICE.account);
     expect(isShown(note())).toBe(false);
     expect(visibleText(dom.document.body.querySelector(".send-form .send-memo-hint"))).toBe("Visible on chain, for good — don't put personal details in it.");
