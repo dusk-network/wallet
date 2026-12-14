@@ -533,9 +533,9 @@ function pulseClass(state, hash) {
  *   details to show it from (`txDetailRow`), as Receive's requests hand theirs;
  *   `columns`: a desktop page's, who can see it on chain beside the amount
  *   ("rail"), or in a column of its own with the fee paid ("ledger")
+ * @param {object} [said] - the description already computed when filtering this row
  */
-export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns }) {
-  const said = describeTx(tx, { contactName, nodeUrl });
+export function txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns }, said = describeTx(tx, { contactName, nodeUrl })) {
   // Who can see it is said beside the amount ("Public", "Shielded"), or in a
   // ledger's column of its own, on every surface: not in the line under the name.
   const desc = { ...said, note: "" };
@@ -630,6 +630,24 @@ export function explorerTitle(url) {
     host = new URL(url).host;
   } catch {}
   return host ? `Open in external explorer (${host})` : "Open in external explorer";
+}
+
+export function explorerButton(url, actions, { text = "View in explorer", className = "btn-outline tx-explorer-btn", titled = true, hideIcon = true } = {}) {
+  if (!url) return null;
+  return h(
+    "button",
+    {
+      class: className,
+      type: "button",
+      // That it leaves the wallet, and for where, as a row's own link says.
+      title: titled ? explorerTitle(url) : undefined,
+      onclick: async () => {
+        const ok = await openUrl(url);
+        if (!ok) actions?.showToast?.("Couldn't open the explorer");
+      },
+    },
+    [h("span", { text }), h("span", { class: "btn-ico", "aria-hidden": hideIcon ? "true" : undefined, html: iconSvg("ext") })]
+  );
 }
 
 // A ledger row's own Copy transaction ID and Open in explorer, small, beside

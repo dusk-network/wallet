@@ -9,7 +9,6 @@ import { searchKey } from "@dusk-network/app-core/text";
 
 import { explorerAccountUrl } from "../../../shared/explorer.js";
 import { TX_KIND } from "../../../shared/constants.js";
-import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { textInput } from "../../components/FormControls.js";
 import { waiting } from "../../components/Waiting.js";
@@ -19,7 +18,7 @@ import { bracketTitle } from "../../components/BracketTitle.js";
 import { subnav } from "../../components/Subnav.js";
 import { activityKey, activityRows, hasMoreActivity, searchedActivity, showMoreActivity } from "../activity.js";
 import { activityExportPanel } from "../activityExport.js";
-import { ACTIVITY_FILTERS, clockText, contactNames, dayLabel, describeTx, explorerTitle, inFilter, recentText, stampText, txRowEl, whenText } from "./txRow.js";
+import { ACTIVITY_FILTERS, clockText, contactNames, dayLabel, describeTx, explorerButton, inFilter, recentText, stampText, txRowEl, whenText } from "./txRow.js";
 import { isDesktopShell, railFolded, setRailFolded } from "../../lib/layout.js";
 
 /** Rows Home shows. */
@@ -59,6 +58,43 @@ function searchedText(state, filter, query, searched) {
 const empty = (text) =>
   h("div", { class: "group" }, [text === LOOKING || text === LOOKING_BACK ? waiting(text, { tag: "p", className: "tx-empty" }) : h("p", { class: "tx-empty", text })]);
 
+function seeAllButton(state, actions, filter) {
+  return h(
+    "button",
+    {
+      class: "see-all chain-link",
+      type: "button",
+      onclick: () => {
+        state.route = "activity";
+        state.activityFilter = filter;
+        actions?.render?.()?.catch?.(() => {});
+      },
+    },
+    [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
+  );
+}
+
+// The redraw keeps the focus on the chip (app.js).
+function filterChips(state, actions, key, filters, selected, modifier = "", label = "Show") {
+  return h(
+    "div",
+    { class: modifier ? `filter-chips filter-chips--${modifier}` : "filter-chips", role: "group", "aria-label": label },
+    filters.map((f) =>
+      h("button", {
+        class: "filter-chip",
+        type: "button",
+        text: f.label,
+        "aria-pressed": f.id === selected,
+        onclick: () => {
+          if (f.id === selected) return;
+          state[key] = f.id;
+          actions?.render?.()?.catch?.(() => {});
+        },
+      })
+    )
+  );
+}
+
 /**
  * Home's Activity: the newest rows, and See all.
  * @returns {HTMLElement}
@@ -72,21 +108,7 @@ export function recentActivitySection(ov, { state, actions } = {}) {
   const now = Date.now();
   const when = (row) => whenText(row, (t) => recentText(t, now));
 
-  const seeAll = rows.length
-    ? h(
-        "button",
-        {
-          class: "see-all chain-link",
-          type: "button",
-          onclick: () => {
-            state.route = "activity";
-            state.activityFilter = "all";
-            actions?.render?.()?.catch?.(() => {});
-          },
-        },
-        [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
-      )
-    : null;
+  const seeAll = rows.length ? seeAllButton(state, actions, "all") : null;
 
   return h("section", { class: "box home-activity" }, [
     h("div", { class: "section-head" }, [bracketTitle({ text: "Activity" }), seeAll].filter(Boolean)),
@@ -122,77 +144,52 @@ export const RAIL_ROWS = 8;
  * newest rows with their day and time, who can see each on chain, and See all.
  * @returns {HTMLElement}
  */
-export function activityRail(ov, { state, actions } = {}) {
-  const folded = railFolded("home");
+export function activityRail(ov, { state, actions, staking = false } = {}) {
+  const key = staking ? "stake" : "home";
+  const title = staking ? "Staking activity" : "Activity";
+  const folded = railFolded(key);
+  const toggle = `${folded ? "Show" : "Hide"} ${title.toLowerCase()}`;
   const fold = h(
     "button",
     {
       class: "rail-fold",
       type: "button",
       "aria-expanded": String(!folded),
-      "aria-controls": "home-rail-body",
-      "aria-label": folded ? "Show activity" : "Hide activity",
-      title: folded ? "Show activity" : "Hide activity",
+      "aria-controls": `${key}-rail-body`,
+      "aria-label": toggle,
+      title: toggle,
       onclick: () => {
-        setRailFolded("home", !folded);
+        setRailFolded(key, !folded);
         // Drawn again folded or not: the focus stays on its toggle, never dropped to the page.
         actions
           ?.render?.()
-          ?.then?.(() => document.querySelector(".home-side .rail-fold")?.focus?.())
+          ?.then?.(() => document.querySelector(`.${key}-side .rail-fold`)?.focus?.())
           ?.catch?.(() => {});
       },
     },
     [h("span", { class: "rail-fold__ico", "aria-hidden": "true", html: iconSvg("panel") })]
   );
-  if (folded) return h("aside", { class: "home-side is-folded", "aria-label": "Activity" }, [fold]);
+  if (folded) return h("aside", { class: `${key}-side is-folded`, "aria-label": title }, [fold]);
 
   const hidden = balancesHidden(ov);
   const contactName = contactNames(state, actions, ov);
   const nodeUrl = String(ov?.nodeUrl ?? "");
-  const filter = RAIL_FILTERS.some((f) => f.id === state?.homeRailFilter) ? state.homeRailFilter : "all";
-  const rows = activityRows(ov, state)
-    .filter((tx) => inFilter(describeTx(tx, { contactName, nodeUrl }), filter))
-    .slice(0, RAIL_ROWS);
+  const filter = staking ? "staking" : RAIL_FILTERS.some((f) => f.id === state?.homeRailFilter) ? state.homeRailFilter : "all";
   const now = Date.now();
   const when = (row) => whenText(row, (t) => stampText(t, now));
-  const chips = h(
-    "div",
-    { class: "filter-chips filter-chips--rail", role: "group", "aria-label": "Show" },
-    RAIL_FILTERS.map((f) =>
-      h("button", {
-        class: "filter-chip",
-        type: "button",
-        text: f.label,
-        "aria-pressed": f.id === filter,
-        onclick: () => {
-          if (f.id === filter) return;
-          state.homeRailFilter = f.id;
-          actions?.render?.()?.catch?.(() => {});
-        },
-      })
-    )
-  );
-  const seeAll = h(
-    "button",
-    {
-      class: "see-all chain-link",
-      type: "button",
-      onclick: () => {
-        state.route = "activity";
-        state.activityFilter = filter;
-        actions?.render?.()?.catch?.(() => {});
-      },
-    },
-    [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
-  );
-  return h("aside", { class: "home-side", "aria-labelledby": "home-rail-title" }, [
-    h("div", { class: "home-side__head" }, [h("div", { id: "home-rail-title", class: "home-side__title" }, [bracketTitle({ text: "Activity" })]), fold]),
-    h("div", { class: "home-side__body", id: "home-rail-body" }, [
-      chips,
-      rows.length
-        ? h("ul", { class: "group tx-list tx-list--rail" }, rows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, columns: "rail" })))
-        : empty(emptyText(state, filter)),
-      seeAll,
+  const rows = [];
+  for (const tx of activityRows(ov, state)) {
+    const desc = describeTx(tx, { contactName, nodeUrl });
+    if (!inFilter(desc, filter)) continue;
+    rows.push(txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, columns: "rail" }, desc));
+    if (rows.length === RAIL_ROWS) break;
+  }
+  return h("aside", { class: `${key}-side`, "aria-labelledby": `${key}-rail-title` }, [
+    h("div", { class: "home-side__head" }, [h("div", { id: `${key}-rail-title`, class: "home-side__title" }, [bracketTitle({ text: title })]), fold]),
+    h("div", { class: "home-side__body", id: `${key}-rail-body` }, [
+      staking ? null : filterChips(state, actions, "homeRailFilter", RAIL_FILTERS, filter, "rail"),
+      rows.length ? h("ul", { class: "group tx-list tx-list--rail" }, rows) : empty(staking ? "No staking yet." : emptyText(state, filter)),
+      seeAllButton(state, actions, filter),
     ]),
   ]);
 }
@@ -239,10 +236,6 @@ export function activityView(ov, { state, actions } = {}) {
   // A desktop's ledger: who can see each row, its fee, and a filter by who can see it.
   const ledger = isDesktopShell();
   const seen = ledger && VISIBILITY_FILTERS.some((f) => f.id === state?.activityVisibility) ? state.activityVisibility : "all";
-  const rows = activityRows(ov, state, searched.whole).filter((tx) => {
-    const desc = describeTx(tx, { contactName, nodeUrl });
-    return inFilter(desc, filter) && inVisibility(tx, seen) && inSearch(tx, desc, query, { hidden });
-  });
   const when = (row) => whenText(row, clockText);
 
   // Drawn again as it's typed in: the redraw keeps the field's focus and caret (app.js).
@@ -258,42 +251,30 @@ export function activityView(ov, { state, actions } = {}) {
     actions?.render?.()?.catch?.(() => {});
   });
 
-  const chips = h(
-    "div",
-    { class: "filter-chips", role: "group", "aria-label": "Show" },
-    ACTIVITY_FILTERS.map((f) =>
-      h("button", {
-        class: "filter-chip",
-        type: "button",
-        text: f.label,
-        "aria-pressed": f.id === filter,
-        // The redraw keeps the focus on the chip (app.js).
-        onclick: () => {
-          if (f.id === filter) return;
-          state.activityFilter = f.id;
-          actions?.render?.()?.catch?.(() => {});
-        },
-      })
-    )
-  );
-
-  // Rows by day, newest first, as activityRows sorts them.
-  const now = Date.now();
-  const days = [];
-  for (const tx of rows) {
-    const t = rowTime(tx, state);
-    const label = t ? dayLabel(t, now) : "Earlier";
-    const last = days[days.length - 1];
-    if (last?.label === label) last.rows.push(tx);
-    else days.push({ label, rows: [tx] });
-  }
+  const chips = filterChips(state, actions, "activityFilter", ACTIVITY_FILTERS, filter);
 
   // A search's rows past the page go to their details with themselves: the page doesn't have them.
   const context = searched.whole ? activityKey(ov) : undefined;
+  const rowOptions = { state, actions, hidden, nodeUrl, contactName, when, context, columns: ledger ? "ledger" : undefined };
+  // Rows by day, newest first, as activityRows sorts them.
+  const now = Date.now();
+  const days = [];
+  for (const tx of activityRows(ov, state, searched.whole)) {
+    if (!inVisibility(tx, seen)) continue;
+    const desc = describeTx(tx, rowOptions);
+    if (!inFilter(desc, filter) || !inSearch(tx, desc, query, { hidden })) continue;
+    const row = txRowEl(tx, rowOptions, desc);
+    const t = rowTime(tx, state);
+    const label = t ? dayLabel(t, now) : "Earlier";
+    const last = days[days.length - 1];
+    if (last?.label === label) last.rows.push(row);
+    else days.push({ label, rows: [row] });
+  }
+
   const groups = days.map(({ label, rows: dayRows }) =>
     h("section", { class: "tx-day" }, [
       h("h2", { class: "tx-day-label", text: label }),
-      h("ul", { class: ledger ? "group tx-list tx-list--ledger" : "group tx-list" }, dayRows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when, context, columns: ledger ? "ledger" : undefined }))),
+      h("ul", { class: ledger ? "group tx-list tx-list--ledger" : "group tx-list" }, dayRows),
     ])
   );
 
@@ -321,21 +302,7 @@ export function activityView(ov, { state, actions } = {}) {
   // The account's page on Dusk's explorer, for history beyond this wallet.
   const accountIdx = Math.max(0, Math.floor(Number(ov?.selectedAccountIndex) || 0));
   const explorerUrl = explorerAccountUrl(nodeUrl, String(ov?.accounts?.[accountIdx] ?? ""));
-  const explorer = explorerUrl
-    ? h(
-        "button",
-        {
-          class: "text-btn tx-explorer chain-link",
-          type: "button",
-          title: explorerTitle(explorerUrl),
-          onclick: async () => {
-            const ok = await openUrl(explorerUrl);
-            if (!ok) actions?.showToast?.("Couldn't open the explorer");
-          },
-        },
-        [h("span", { text: "View in explorer" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("ext") })]
-      )
-    : null;
+  const explorer = explorerButton(explorerUrl, actions, { className: "text-btn tx-explorer chain-link" });
 
   // Export: a file for an accountant, from a panel under the head.
   const ex = (state.activityExport ??= { open: false, withContacts: false });
@@ -360,25 +327,16 @@ export function activityView(ov, { state, actions } = {}) {
     },
   });
 
+  const panel = ex.open ? activityExportPanel(ov, { state, actions }) : null;
+  const content = [
+    ...(groups.length ? groups : [empty(searchedText(state, filter, query, searched))]),
+    groups.length && searched.reading && !searched.whole ? empty(LOOKING_BACK) : null,
+    more,
+    explorer,
+  ];
   if (ledger) {
     // Public, Shielded or both: who can see a row on chain.
-    const seenChips = h(
-      "div",
-      { class: "filter-chips filter-chips--seen", role: "group", "aria-label": "Visibility" },
-      VISIBILITY_FILTERS.map((f) =>
-        h("button", {
-          class: "filter-chip",
-          type: "button",
-          text: f.label,
-          "aria-pressed": f.id === seen,
-          onclick: () => {
-            if (f.id === seen) return;
-            state.activityVisibility = f.id;
-            actions?.render?.()?.catch?.(() => {});
-          },
-        })
-      )
-    );
+    const seenChips = filterChips(state, actions, "activityVisibility", VISIBILITY_FILTERS, seen, "seen", "Visibility");
     const head = h("div", { class: "ledger-head", "aria-hidden": "true" }, [
       h("span", { class: "ledger-head__main", text: "Transaction" }),
       h("span", { class: "ledger-head__vis", text: "Visibility" }),
@@ -389,29 +347,13 @@ export function activityView(ov, { state, actions } = {}) {
     return [
       h("div", { class: "desk-wide activity-desk" }, [
         nav,
-        ex.open ? activityExportPanel(ov, { state, actions }) : null,
+        panel,
         h("div", { class: "activity-toolbar" }, [chips, seenChips, search]),
         groups.length ? head : null,
-        h("div", { class: "activity-page activity-page--ledger" }, [
-          ...(groups.length ? groups : [empty(searchedText(state, filter, query, searched))]),
-          groups.length && searched.reading && !searched.whole ? empty(LOOKING_BACK) : null,
-          more,
-          explorer,
-        ].filter(Boolean)),
-      ].filter(Boolean)),
+        h("div", { class: "activity-page activity-page--ledger" }, content),
+      ]),
     ];
   }
 
-  return [
-    nav,
-    h("div", { class: "activity-page" }, [
-      ex.open ? activityExportPanel(ov, { state, actions }) : null,
-      search,
-      chips,
-      ...(groups.length ? groups : [empty(searchedText(state, filter, query, searched))]),
-      groups.length && searched.reading && !searched.whole ? empty(LOOKING_BACK) : null,
-      more,
-      explorer,
-    ].filter(Boolean)),
-  ];
+  return [nav, h("div", { class: "activity-page" }, [panel, search, chips, ...content])];
 }

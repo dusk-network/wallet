@@ -6,7 +6,6 @@ import { isDuskName } from "@duskdomains/sdk/names";
 import { explorerAccountUrl } from "../../../shared/explorer.js";
 import { duskNameErrorText, duskNameRecipient, duskNamesNetwork, lookupDuskName } from "../../../shared/duskNames.js";
 import { nameCheckNote } from "../../../shared/nodeNetwork.js";
-import { openUrl } from "../../../platform/index.js";
 import { h } from "../../lib/dom.js";
 import { joinedAddress } from "../../lib/recipient.js";
 import { readInto } from "../../lib/resource.js";
@@ -25,7 +24,7 @@ import { parseDuskQrPayload } from "../../components/QrScanModal.js";
 import { emptyAddressBook } from "../contactVisit.js";
 import { activityRows } from "../activity.js";
 import { carriedDropped } from "../../lib/sendDraft.js";
-import { contactNames, describeTx, recentText, txRowEl, whenText } from "./txRow.js";
+import { contactNames, describeTx, explorerButton, recentText, txRowEl, whenText } from "./txRow.js";
 
 import {
   listAddressBook,
@@ -405,20 +404,7 @@ export function addressBookView(ov, { state, actions } = {}) {
     ]);
 
     const explorerUrl = typ === "account" ? explorerAccountUrl(nodeUrl, addr) : null;
-    const explorer = explorerUrl
-      ? h(
-          "button",
-          {
-            class: "text-btn tx-explorer chain-link",
-            type: "button",
-            onclick: async () => {
-              const ok = await openUrl(explorerUrl);
-              if (!ok) actions?.showToast?.("Couldn't open the explorer");
-            },
-          },
-          [h("span", { text: "View in explorer" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("ext") })]
-        )
-      : null;
+    const explorer = explorerButton(explorerUrl, actions, { className: "text-btn tx-explorer chain-link", titled: false });
 
     return [
       subnav({ title: "Contact", onBack: back }),

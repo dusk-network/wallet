@@ -20,7 +20,6 @@ import { waiting } from "../../components/Waiting.js";
 import { ratePercent, shortAddress } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
 import { kv } from "../../components/KvRow.js";
-import { iconSvg } from "../../components/ActionIcon.js";
 import { amountField } from "../../components/AmountField.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
@@ -29,9 +28,9 @@ import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
-import { contactNames, describeTx, lastReadText, stampText, txRowEl, whenText } from "./txRow.js";
-import { activityRows } from "../activity.js";
-import { isDesktopShell, railFolded, setRailFolded } from "../../lib/layout.js";
+import { lastReadText } from "./txRow.js";
+import { activityRail } from "./activityView.js";
+import { isDesktopShell } from "../../lib/layout.js";
 import { keepBalances, keptBalancesOf } from "../../../shared/keptBalances.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
 import { keptRatesOf, nativeRewardsOf, rewardYearsOf, sozuGrowthOf } from "../activity.js";
@@ -919,58 +918,8 @@ function stakingOverview(ov, ctx, { state, actions }) {
     ]);
 
     // What staking did lately, in a rail that folds away.
-    const folded = railFolded("stake");
-    const fold = h(
-      "button",
-      {
-        class: "rail-fold",
-        type: "button",
-        "aria-expanded": String(!folded),
-        "aria-controls": "stake-rail-body",
-        "aria-label": folded ? "Show staking activity" : "Hide staking activity",
-        title: folded ? "Show staking activity" : "Hide staking activity",
-        onclick: () => {
-          setRailFolded("stake", !folded);
-          // Drawn again folded or not: the focus stays on its toggle, never dropped to the page.
-          actions
-            ?.render?.()
-            ?.then?.(() => document.querySelector(".stake-side .rail-fold")?.focus?.())
-            ?.catch?.(() => {});
-        },
-      },
-      [h("span", { class: "rail-fold__ico", "aria-hidden": "true", html: iconSvg("panel") })]
-    );
-    let rail;
-    if (folded) rail = h("aside", { class: "stake-side is-folded", "aria-label": "Staking activity" }, [fold]);
-    else {
-      const contactName = contactNames(state, actions, ov);
-      const nodeUrl = String(ov?.nodeUrl ?? "");
-      const now = Date.now();
-      const rows = activityRows(ov, state)
-        .filter((tx) => describeTx(tx, { contactName, nodeUrl }).category === "staking")
-        .slice(0, 8);
-      rail = h("aside", { class: "stake-side", "aria-labelledby": "stake-rail-title" }, [
-        h("div", { class: "home-side__head" }, [h("div", { id: "stake-rail-title", class: "home-side__title" }, [bracketTitle({ text: "Staking activity" })]), fold]),
-        h("div", { class: "home-side__body", id: "stake-rail-body" }, [
-          rows.length
-            ? h("ul", { class: "group tx-list tx-list--rail" }, rows.map((tx) => txRowEl(tx, { state, actions, hidden, nodeUrl, contactName, when: (row) => whenText(row, (t) => stampText(t, now)), columns: "rail" })))
-            : h("div", { class: "group" }, [h("p", { class: "tx-empty", text: "No staking yet." })]),
-          h(
-            "button",
-            {
-              class: "see-all chain-link",
-              type: "button",
-              onclick: () => {
-                state.route = "activity";
-                state.activityFilter = "staking";
-                actions?.render?.()?.catch?.(() => {});
-              },
-            },
-            [h("span", { text: "See all" }), h("span", { class: "btn-ico", "aria-hidden": "true", html: iconSvg("chev-r") })]
-          ),
-        ]),
-      ]);
-    }
+    const rail = activityRail(ov, { state, actions, staking: true });
+    const folded = rail.classList.contains("is-folded");
 
     return [
       h("div", { class: folded ? "desk-wide stake-desk is-folded" : "desk-wide stake-desk" }, [
