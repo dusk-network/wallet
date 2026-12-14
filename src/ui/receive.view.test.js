@@ -1,6 +1,6 @@
 import { coingecko } from "./test-helpers/prices.js";
 import { ACCOUNT, SECOND as SENDER } from "./test-helpers/wallet.js";
-import { click, exactly, restoreDom } from "./test-helpers/dom.js";
+import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
 import { requestMessage } from "@dusk-network/app-core/payment-links";
 import { inCurrency } from "@dusk-network/app-core/prices";
@@ -105,6 +105,15 @@ function expectRequest(text, { amount = "", lux = null, name = null, network = "
   if (name) expect(line.slice(0, name.length + 1)).toBe(`${name} `);
   for (const value of [network, memo].filter(Boolean)) expect(line).toMatch(exactly(value));
   expect(text).toBe(requestMessage({ lux, memo, link, name, network }));
+}
+
+function androidApp() {
+  dom.document.body.dataset.runtime = "tauri";
+  dom.window.matchMedia = () => ({ matches: true });
+  const invoke = vi.fn(async () => null);
+  dom.window.__TAURI_INTERNALS__ = { invoke };
+  vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+  return invoke;
 }
 
 describe("receive", () => {
@@ -223,8 +232,7 @@ describe("receive", () => {
   it("says what a request asks comes to in your currency on mainnet, with the price's time, the link still in DUSK, and nothing on testnet", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "es-ES" });
     // DUSK's price as the stub above gives it, read now: its time is this.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-10T09:30:00Z"));
+    freezeDate(new Date("2026-11-10T09:30:00Z"));
     const quote = { at: Date.now(), currency: "EUR", price: 0.060722 };
     const shown = (selector) => {
       const el = dom.document.body.querySelector(selector);
@@ -369,10 +377,7 @@ describe("receive", () => {
 
   // Lena's: the app offered no dusk: link, which opens the app's own Send.
   it("copies the app's dusk: link in the app, of the account or of the request", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    dom.window.__TAURI_INTERNALS__ = { invoke: vi.fn(async () => null) };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    androidApp();
     // The copy by the address that isn't the address's own.
     const appLink = () => dom.document.body.querySelectorAll(".receive-address-actions button[data-label]").find((b) => !b.classList.contains("receive-copy-address"));
     await receive("public");
@@ -383,8 +388,7 @@ describe("receive", () => {
 
   // Sofía's, Chen's and Lena's: every QR named alike, without a label, and the message naming an older file.
   it("saves a request's QR in the app named by what it asks and when, its code the request's, the lines under it what it asks and whom it pays, and says the name Android gave it", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 10, 4, 12));
+    freezeDate(new Date(2026, 10, 10, 4, 12));
     // A canvas that keeps what's written on it, a picture that loads, and the code each picture is drawn from.
     const written = [];
     const drawn = [];
@@ -433,11 +437,7 @@ describe("receive", () => {
 
   // Sofía's: Share sent one bare long web link; and then the client got only a ~270-character link, no sentence.
   it("shares a request in the app as a line of who asks for what, and its link", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.03", memo: "Invoice 2026-115" } };
     const actions = { render: vi.fn(async () => {}), showToast: vi.fn() };
     lookupPrimaryName.mockResolvedValue("sofiadesign.dusk");
@@ -637,11 +637,7 @@ describe("the requests made here", () => {
   // Sofía's, Nandini's, Marek's and Chen's: a request in the list paid already said only "Copied" as its Copy link
   // gave it out again, and its Share sent a fresh "asks you to pay".
   it("says on a paid request's card that it was paid, and when, beside its Copy and Share, which ask first there", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" }), kept({ id: "b", lux: "20000000", memo: "Factura 118", at: T0 + 30_000 })] };
     const entries = [paidIn("a2".repeat(32), "16000000", "Factura 117", T0 + 2 * HOUR, 4_687_100), paidIn("a1".repeat(32), "16000000", "Factura 117", T0 + HOUR, 4_687_000)];
     const state = { route: "receive", receive: { tab: "public" }, activity: { key: activityKey(unlocked), entries, names: new Map() } };
@@ -677,11 +673,7 @@ describe("the requests made here", () => {
 
   // Chen's and Sofía's: the requests in the list had Copy link and Remove, and their Share was up by the address.
   it("shares each request in the list in the app from beside its Copy request, as it was asked, and copies the same", async () => {
-    dom.document.body.dataset.runtime = "tauri";
-    dom.window.matchMedia = () => ({ matches: true });
-    const invoke = vi.fn(async () => null);
-    dom.window.__TAURI_INTERNALS__ = { invoke };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) Chrome/156.0 Mobile Safari/537.36" });
+    const invoke = androidApp();
     // Two waiting: the one picked gives its own request, not the other's.
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" }), kept({ id: "b", lux: "20000000", memo: "Factura 118", at: T0 + 30_000 })] };
     await draw({ receive: { tab: "public" } });

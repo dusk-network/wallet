@@ -1,5 +1,5 @@
 import { dusk } from "./test-helpers/wallet.js";
-import { exactly } from "./test-helpers/dom.js";
+import { exactly, freezeDate } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../shared/fixtures/activity-testnet.json";
@@ -71,8 +71,7 @@ function history(account) {
 let dom;
 beforeEach(() => {
   dom = installFakeDom();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
+  freezeDate(NOW);
 });
 afterEach(() => {
   vi.useRealTimers();

@@ -1,4 +1,4 @@
-import { exactly } from "./test-helpers/dom.js";
+import { exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, visibleText } from "./testing/fakeDom.js";
@@ -207,27 +207,23 @@ describe("payments from Send waiting for the network, on Home", () => {
     for (const [said] of showToast.mock.calls) expect(said).not.toMatch(/went out|couldn't/i);
   };
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
+  afterEach(restoreDom);
+
+  function home({ now = at(2, 40), items = [{ address: LUCAS, name: "Lucas (petit-fils)" }], reply = () => ({ ok: true }) } = {}) {
+    freezeDate(now);
+    const { document } = installFakeDom();
+    const state = { route: "home", addressBook: { loaded: true, items } };
+    const actions = { render: vi.fn(async () => {}), showToast: vi.fn(), send: vi.fn(async (message) => reply(message)) };
+    function draw(waiting, extra) {
+      document.body.replaceChildren(...homeView(ov(waiting, extra), { state, actions }));
+      return boxes(document);
+    }
+    return { document, state, actions, draw };
+  }
 
   it("says what each pays, to whom, its memo and when it was made, to tell them apart, each to be called off", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(2, 40));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [{ address: LUCAS, name: "Lucas (petit-fils)" }] } };
-    const sent = [];
-    const actions = {
-      render: vi.fn(async () => {}),
-      showToast: vi.fn(),
-      send: vi.fn(async (message) => {
-        sent.push(message);
-        return { ok: true, result: { cancelled: true } };
-      }),
-    };
-    document.body.replaceChildren(...homeView(ov([send(), send({ sendId: "s2", memo: "Hors ligne deux", at: at(2, 36), waits: false })]), { state, actions }));
-    const [waits, going] = boxes(document);
+    const { actions, draw } = home({ reply: () => ({ ok: true, result: { cancelled: true } }) });
+    const [waits, going] = draw([send(), send({ sendId: "s2", memo: "Hors ligne deux", at: at(2, 36), waits: false })]);
     pays(waits, { memo: "Hors ligne un", made: "02:34" });
     pays(going, { memo: "Hors ligne deux", made: "02:36" });
     // Chen's and Lena's: "Not sent yet … It's being sent. Cancel" as it went out. One state at a time: the one that waits
@@ -241,33 +237,26 @@ describe("payments from Send waiting for the network, on Home", () => {
     // Called off, the second: that one alone, and said.
     going.buttons[0].click();
     await vi.waitFor(() => expect(actions.showToast).toHaveBeenCalled());
-    expect(sent).toEqual([{ type: "DUSK_UI_CANCEL_SEND", sendId: "s2" }]);
+    expect(actions.send.mock.calls).toEqual([[{ type: "DUSK_UI_CANCEL_SEND", sendId: "s2" }]]);
     // Chen's: a red Send failed for what she chose. In plain words, in no colour.
     calledOff(actions.showToast);
     expect(actions.render).toHaveBeenCalledWith({ forceRefresh: true });
 
     // Hidden balances hide what it pays, anywhere; another profile's aren't this one's to list.
-    document.body.replaceChildren(...homeView(ov([send()], { hideBalances: true }), { state, actions }));
-    const [hidden] = boxes(document);
+    const [hidden] = draw([send()], { hideBalances: true });
     expect(hidden.title).toMatch(exactly("•••• DUSK"));
     expect(hidden.title).not.toMatch(/\d/);
     expect(everything(hidden.el)).not.toContain("0.01");
-    document.body.replaceChildren(...homeView(ov([send({ profileIndex: 1 })]), { state, actions }));
-    expect(boxes(document)).toEqual([]);
+    expect(draw([send({ profileIndex: 1 })])).toEqual([]);
   });
 
   // Chen's: one handed over as the Wi-Fi died showed as sent in Activity, though the node never had it.
   it("says one handed over without a clear answer may have gone out, with nothing to call it off, until the node's asked", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(2, 40));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [{ address: LUCAS, name: "Lucas (petit-fils)" }] } };
-    const actions = { render: vi.fn(async () => {}), showToast: vi.fn(), send: vi.fn(async () => ({ ok: true })) };
+    const { document, draw } = home();
     const waits = send({ unclear: true });
     const checks = send({ sendId: "s2", memo: "Hors ligne deux", at: at(2, 36), waits: false, unclear: true, checks: true });
     const going = send({ sendId: "s3", memo: "Trois", at: at(2, 38), waits: false, unclear: true });
-    document.body.replaceChildren(...homeView(ov([waits, checks, going]), { state, actions }));
-    const [waitsBox, checksBox, goingBox] = boxes(document);
+    const [waitsBox, checksBox, goingBox] = draw([waits, checks, going]);
     pays(waitsBox, { memo: "Hors ligne un", made: "02:34" });
     pays(checksBox, { memo: "Hors ligne deux", made: "02:36" });
     pays(goingBox, { memo: "Trois", made: "02:38" });
@@ -289,15 +278,10 @@ describe("payments from Send waiting for the network, on Home", () => {
   // Chen's, Sofía's, Nandini's and Amélie's: Send it now dropped the notice at once and only filled Send in, so
   // leaving that form lost the payment without a word; and the extension said Drop where the web wallet says Don't send.
   it("says plainly one the wallet stopped waiting for wasn't sent, never sends it by itself, and offers Send it now, straight to Review, or Don't send", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(9, 0));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [] } };
-    const actions = { render: vi.fn(async () => {}), showToast: vi.fn(), send: vi.fn(async () => ({ ok: true, result: { dropped: true } })) };
+    const { state, actions, draw } = home({ now: at(9, 0), items: [], reply: () => ({ ok: true, result: { dropped: true } }) });
     const closed = send({ waiting: false, waits: false, ended: "closed" });
     const failed = send({ sendId: "s2", memo: "", waiting: false, waits: false, ended: "failed", error: "Failed to fetch" });
-    document.body.replaceChildren(...homeView(ov([closed, failed]), { state, actions }));
-    const [closedBox, failedBox] = boxes(document);
+    const [closedBox, failedBox] = draw([closed, failed]);
     pays(closedBox, { to: "lucas-…jWmUdk", memo: "Hors ligne un", made: "02:34" });
     pays(failedBox, { to: "lucas-…jWmUdk", made: "02:34" });
     // Not sent, each, and why: the wallet closed, or no network, and no fee; each with Send it now or Don't send.
@@ -325,14 +309,9 @@ describe("payments from Send waiting for the network, on Home", () => {
 
   // Lena's, in the app: "Sending: 0.01 DUSK…", then for 20 s no card, no payment and the old balance.
   it("says one that went out after it waited is confirming, with no button, till the network has run it", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(2, 40));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [{ address: LUCAS, name: "Lucas (petit-fils)" }] } };
-    const actions = { render: vi.fn(async () => {}), showToast: vi.fn(), send: vi.fn(async () => ({ ok: true })) };
+    const { draw } = home();
     const went = send({ waiting: false, waits: false, went: at(2, 39), hash: "w1".repeat(32) });
-    document.body.replaceChildren(...homeView(ov([went]), { state, actions }));
-    const [box, ...more] = boxes(document);
+    const [box, ...more] = draw([went]);
     expect(more).toEqual([]);
     pays(box, { memo: "Hors ligne un", made: "02:34" });
     // Confirming: nothing to wait for, or to call off.
@@ -342,17 +321,13 @@ describe("payments from Send waiting for the network, on Home", () => {
 
   // Marek's, Lena's, Chen's: "something else" was the very same payment, from another device, and nothing said what.
   it("names what its account sent while a held payment waited, and says so where it's this same payment, Don't send leading", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(2, 40));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [{ address: LUCAS, name: "Lucas (petit-fils)" }] } };
-    const actions = { render: vi.fn(async () => {}), showToast: vi.fn(), send: vi.fn(async () => ({ ok: true, result: {} })) };
+    const { document, state, actions, draw } = home({ reply: () => ({ ok: true, result: {} }) });
     const OWN_2 = "own-second-account-24ZKdvP2";
     const other = { hash: "ab".repeat(32), to: OWN_2, lux: "1000000", memo: "", at: at(2, 36) };
     const same = { hash: "cd".repeat(32), to: LUCAS, lux: "10000000", memo: "Hors ligne un", at: at(2, 37) };
     // Its note, and the answer it leads with.
     const shown = (meanwhile) => {
-      document.body.replaceChildren(...homeView(ov([send({ waits: false, held: true, meanwhile })], { accounts: ["mine", OWN_2] }), { state, actions }));
+      draw([send({ waits: false, held: true, meanwhile })], { accounts: ["mine", OWN_2] });
       const box = document.body.querySelector(".home-waiting--held");
       return { note: visibleText(box.querySelector(".home-waiting__note")), lead: box.querySelector("button.btn-primary") };
     };
@@ -380,7 +355,7 @@ describe("payments from Send waiting for the network, on Home", () => {
     // Chen's, Marek's: "something else", Send it too live, for the seconds before it named this same payment.
     // While it's read, it says so, its answers off; past the node's time, what's known.
     const checking = (since) => {
-      document.body.replaceChildren(...homeView(ov([send({ waits: false, held: true, checking: since })], { accounts: ["mine", OWN_2] }), { state, actions }));
+      draw([send({ waits: false, held: true, checking: since })], { accounts: ["mine", OWN_2] });
       const box = document.body.querySelector(".home-waiting--held");
       return [visibleText(box.querySelector(".home-waiting__note")), box.querySelectorAll("button").map((b) => b.disabled)];
     };
@@ -395,23 +370,12 @@ describe("payments from Send waiting for the network, on Home", () => {
   // its copy too once it had the network back, without asking. Then Chen's again: Send it too paid at once, with no
   // Review; Don't send said a red Send failed.
   it("says one held as its account sent something else while it waited, with what it pays, Send it too through Review and Don't send", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(at(2, 40));
-    const { document } = installFakeDom();
-    const state = { route: "home", addressBook: { loaded: true, items: [{ address: LUCAS, name: "Lucas (petit-fils)" }] } };
-    const sent = [];
-    const actions = {
-      render: vi.fn(async () => {}),
-      showToast: vi.fn(),
-      send: vi.fn(async (message) => {
-        sent.push(message);
-        return { ok: true, result: message.type === "DUSK_UI_SEND_HELD" ? { sending: true } : { cancelled: true } };
-      }),
-    };
+    const { document, state, actions, draw } = home({
+      reply: ({ type }) => ({ ok: true, result: type === "DUSK_UI_SEND_HELD" ? { sending: true } : { cancelled: true } }),
+    });
     const held = send({ waits: false, held: true });
     const stopped = send({ sendId: "s2", memo: "Hors ligne deux", waiting: false, waits: false, ended: "locked", held: true });
-    document.body.replaceChildren(...homeView(ov([held, stopped]), { state, actions }));
-    const [heldBox, stoppedBox] = boxes(document);
+    const [heldBox, stoppedBox] = draw([held, stopped]);
     pays(heldBox, { memo: "Hors ligne un", made: "02:34" });
     pays(stoppedBox, { memo: "Hors ligne deux", made: "02:34" });
     // One held, still waiting; the other not sent, as the wallet stopped while it waited. For each, its account sent
@@ -429,13 +393,13 @@ describe("payments from Send waiting for the network, on Home", () => {
     buttons()[0].click();
     await vi.waitFor(() => expect(state.route).toBe("confirm"));
     expect(state.draft).toMatchObject({ to: LUCAS, amountLux: "10000000", memo: "Hors ligne un", replaces: "s1" });
-    expect(sent).toEqual([]);
+    expect(actions.send).not.toHaveBeenCalled();
     // Don't send: called off, and said plainly.
     state.route = "home";
-    document.body.replaceChildren(...homeView(ov([held, stopped]), { state, actions }));
+    draw([held, stopped]);
     buttons()[1].click();
     await vi.waitFor(() => expect(actions.showToast).toHaveBeenCalled());
-    expect(sent.at(-1)).toEqual({ type: "DUSK_UI_CANCEL_SEND", sendId: "s1" });
+    expect(actions.send.mock.lastCall[0]).toEqual({ type: "DUSK_UI_CANCEL_SEND", sendId: "s1" });
     calledOff(actions.showToast);
     // One the wallet stopped as it waited for the answer: Send it too opens Review, as Send it now does.
     buttons()[2].click();
@@ -445,8 +409,7 @@ describe("payments from Send waiting for the network, on Home", () => {
     // With balances hidden, Home hides what it pays; its Review is the same, which shows it.
     const shown = state.draft;
     state.route = "home";
-    document.body.replaceChildren(...homeView(ov([held, stopped], { hideBalances: true }), { state, actions }));
-    for (const box of boxes(document)) expect(everything(box.el)).not.toContain("0.01");
+    for (const box of draw([held, stopped], { hideBalances: true })) expect(everything(box.el)).not.toContain("0.01");
     buttons()[2].click();
     await vi.waitFor(() => expect(state.route).toBe("confirm"));
     expect(state.draft).toEqual(shown);

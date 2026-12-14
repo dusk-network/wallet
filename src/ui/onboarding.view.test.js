@@ -1,4 +1,4 @@
-import { click, exactly, mainButton, pageDepartures, restoreDom, visibility } from "./test-helpers/dom.js";
+import { ANDROID_WEBVIEW, FIREFOX_ANDROID, click, exactly, mainButton, pageDepartures, restoreDom, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
@@ -215,7 +215,7 @@ describe("setting up and unlocking", () => {
 
   // Marek's: words shown in clear stayed in Android's app switcher and in Firefox's tab list.
   it("hides the words shown in Check your recovery words on a phone the moment the page is hidden, left or loses the focus", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36" });
+    vi.stubGlobal("navigator", { userAgent: ANDROID_WEBVIEW });
     dom.window.__TAURI_INTERNALS__ = { invoke: vi.fn() };
     const state = { route: "onboard_create_confirm", onboard: { ...onboard(), checkPlaces: [3, 6, 9] } };
     const body = show(onboardingCreateConfirmView({ state, actions: actions() }));
@@ -306,7 +306,7 @@ describe("a new recovery phrase", () => {
 
   // Marek's: in Firefox for Android the app switcher took its picture before the page heard it was leaving.
   it("shows its words in Firefox for Android only while Hold to show words is held, with no Copy", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const state = { route: "onboard_create_phrase", onboard: { ...emptyFlow(), mnemonic: MNEMONIC, reveal: true } };
     const acts = actions();
     const body = show(onboardingCreatePhraseView({ state, actions: acts }));
@@ -546,7 +546,7 @@ describe("the recovery words and passwords, as a browser's password manager read
     ["Remove wallet", () => removeWalletView(ov, { state: { route: "wallet_remove", walletRemove: "k2" }, actions: acts() })],
   ];
   const DEVICES = [
-    ["Firefox for Android", "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0"],
+    ["Firefox for Android", FIREFOX_ANDROID],
     ["Firefox on a computer", "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"],
   ];
   const wordBoxes = (body) => body.querySelectorAll(".mnemonic-input input");

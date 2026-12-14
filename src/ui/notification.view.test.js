@@ -1,5 +1,5 @@
 import { ACCOUNT as MAIN, SECOND as SAVINGS } from "./test-helpers/wallet.js";
-import { click, exactly, restoreDom, visibility } from "./test-helpers/dom.js";
+import { FIREFOX_ANDROID, click, exactly, freezeDate, restoreDom, visibility } from "./test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { hashTypedDataHex } from "@dusk/typed-data";
@@ -1986,9 +1986,15 @@ describe("contract-call decoding", () => {
   });
 });
 
-describe("typed-data approval", () => {
-  const input = {
-    origin: "https://shop.example",
+function shopOrder(origin, quantity) {
+  const Order = [{ name: "item", type: "string" }];
+  const message = { item: "Dusk hoodie" };
+  if (quantity !== undefined) {
+    Order.push({ name: "quantity", type: "uint64" });
+    message.quantity = quantity;
+  }
+  return {
+    origin,
     domain: { name: "Shop", version: "1", chainId: "dusk:2" },
     types: {
       DuskTypedDataDomain: [
@@ -1997,14 +2003,15 @@ describe("typed-data approval", () => {
         { name: "chainId", type: "string" },
         { name: "verifyingContract", type: "bytes32" },
       ],
-      Order: [
-        { name: "item", type: "string" },
-        { name: "quantity", type: "uint64" },
-      ],
+      Order,
     },
     primaryType: "Order",
-    message: { item: "Dusk hoodie", quantity: "2" },
+    message,
   };
+}
+
+describe("typed-data approval", () => {
+  const input = shopOrder("https://shop.example", "2");
   const params = (over = {}) => ({ domain: input.domain, types: input.types, primaryType: input.primaryType, message: input.message, digestHex: hashTypedDataHex(input), ...over });
   const value = (label) =>
     app.querySelectorAll(".kv").find((kv) => kv.querySelector(".kv-label")?.textContent === label)?.querySelector("code")?.textContent;
@@ -2100,21 +2107,7 @@ describe("decisions", () => {
 });
 
 describe("an approval's button, the moment the window shows", () => {
-  const typed = {
-    origin: "https://dapp.example",
-    domain: { name: "Shop", version: "1", chainId: "dusk:2" },
-    types: {
-      DuskTypedDataDomain: [
-        { name: "name", type: "string" },
-        { name: "version", type: "string" },
-        { name: "chainId", type: "string" },
-        { name: "verifyingContract", type: "bytes32" },
-      ],
-      Order: [{ name: "item", type: "string" }],
-    },
-    primaryType: "Order",
-    message: { item: "Dusk hoodie" },
-  };
+  const typed = shopOrder("https://dapp.example");
   const { origin: _origin, ...typedParams } = typed;
 
   it.each([
@@ -2177,7 +2170,7 @@ describe("the wallet locking while an approval is open", () => {
 
 // Marek's: Approve as the signal dropped; the approval closed at once, and only the site said "NetworkError".
 describe("an approved send on a phone", () => {
-  const onPhone = () => vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+  const onPhone = () => vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: FIREFOX_ANDROID });
 
   it("stays while the wallet hands it to the network, and says in the wallet why nothing went", async () => {
     onPhone();
@@ -2208,25 +2201,22 @@ describe("an approved send on a phone", () => {
 
 describe("approval click-guard re-arming and full-origin display (#236)", () => {
   it("re-arms Approve after window focus, resize, and returning to visibility", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    freezeDate(new Date("2026-06-01T12:00:00Z"));
     await render("send_tx", transfer(BOB));
 
-    pastClickGuard();
-    dom.window.dispatchEvent(fakeEvent("focus"));
-    await click(approve());
-    expect(decision("approve")).toBeUndefined();
-
-    pastClickGuard();
-    dom.window.dispatchEvent(fakeEvent("resize"));
-    await click(approve());
-    expect(decision("approve")).toBeUndefined();
-
-    pastClickGuard();
-    dom.document.hidden = false;
-    visibility(dom.document, "visible");
-    await click(approve());
-    expect(decision("approve")).toBeUndefined();
+    for (const rearm of [
+      () => dom.window.dispatchEvent(fakeEvent("focus")),
+      () => dom.window.dispatchEvent(fakeEvent("resize")),
+      () => {
+        dom.document.hidden = false;
+        visibility(dom.document, "visible");
+      },
+    ]) {
+      pastClickGuard();
+      rearm();
+      await click(approve());
+      expect(decision("approve")).toBeUndefined();
+    }
 
     // Once the guard window elapses without interruption, Approve goes through.
     approveAfterDelay();

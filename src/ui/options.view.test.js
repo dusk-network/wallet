@@ -1,4 +1,4 @@
-import { click, exactly, mainButton, visibility } from "./test-helpers/dom.js";
+import { ANDROID_WEBVIEW, FIREFOX_ANDROID, click, exactly, mainButton, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
@@ -831,7 +831,7 @@ describe("security in the app on a phone", () => {
         return args.action === "status" ? { ok: true, available, on, enroll } : { ok: true };
       }),
     };
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36" });
+    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: ANDROID_WEBVIEW });
     return { asked };
   };
   const finger = () => dom.document.body.querySelector("#fingerprint-unlock");
@@ -986,7 +986,7 @@ describe("security in the app on a phone", () => {
   // Marek's: in Firefox for Android the app switcher took its picture before the page heard it was leaving.
   it("shows the recovery phrase in Firefox for Android only while Hold to show words is held", async () => {
     const view = await settings();
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: FIREFOX_ANDROID });
     const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     view.actions.send.mockImplementation(async (m) => (m.type === "DUSK_UI_RECOVERY_PHRASE" ? { ok: true, result: MNEMONIC } : {}));
     const { recoveryPhraseView } = await import("./popup/views/wallets.js");

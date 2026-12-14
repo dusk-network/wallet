@@ -1,5 +1,5 @@
 import { coingecko } from "./test-helpers/prices.js";
-import { mountView } from "./test-helpers/view.js";
+import { answerGas, expectReviewPrices, mountView } from "./test-helpers/view.js";
 import { click, messages, restoreDom, type } from "./test-helpers/dom.js";
 import { ACCOUNT } from "./test-helpers/wallet.js";
 import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
@@ -1347,8 +1347,7 @@ describe("review", () => {
   // Marek's: the default followed the mempool's median with no ceiling, so a spammed mempool could raise every
   // default fee; Lena's: the two wallets paid different prices for the same unstake. Both use app-core's one rule.
   it("starts from the network's median up to a ceiling, saying the network is busy while the price in use is under its median", async () => {
-    const at = (median) => async (message) =>
-      message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median, max: "1000" } : { ok: true, result: { hash: "ab".repeat(32) } };
+    const at = (median) => answerGas({ min: "1", median, max: "1000" });
     const busy = () => {
       const note = dom.document.body.querySelector("dusk-gas-editor .gas-busy");
       return note && isShown(note) ? note.textContent : "";
@@ -1370,30 +1369,15 @@ describe("review", () => {
     expect([...feeAndTotal(), busy()]).toEqual([saying("0.005 DUSK"), saying("1.005 DUSK"), ""]);
   });
 
-  // Lena's, three rounds: a default worked out from the mempool's median made one waiting transaction everyone's
-  // price, as Sozu's activation at 2 after a stake. What waits fits in a block: the minimum.
   it.each([
     ["a public transfer", () => ({ to: ALICE.account, privacy: "public" })],
     ["a shielded transfer", () => ({ to: ALICE.address, privacy: "shielded" })],
   ])("starts %s from the minimum with one transaction waiting at 2, and from the capped median with a full mempool", async (_, draft) => {
-    const priceSent = async (stats) => {
-      const sent = [];
-      const send = async (message) => {
-        if (message.type === "DUSK_UI_SEND_TX") sent.push(message);
-        return message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? stats : { ok: true, result: { hash: "ab".repeat(32) } };
-      };
-      review(draft(), overview({ shieldedBalance: { value: "5000000000", spendable: "5000000000" } }), send);
-      await settle();
-      const busy = visibleText(dom.document.body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" });
-      pastClickGuard();
-      await click(confirmButton());
-      return [sent[0]?.params.gas?.price, busy];
-    };
-    expect(await priceSent({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toEqual(["1", ""]);
-    const full = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
-    const [price, busy] = await priceSent(full);
-    expect([price, busy]).toEqual(["5", GAS_PRICE_BUSY]);
-    expect(busy).toMatch(/\bbusy\b/i);
+    await expectReviewPrices((stats) => {
+      const ov = overview({ shieldedBalance: { value: "5000000000", spendable: "5000000000" } });
+      const { actions } = review(draft(), ov, answerGas(stats));
+      return { send: actions.send, confirm: confirmButton() };
+    });
   });
 
   it("says what a public send shows everyone, with only the parts that apply, and nothing for a shielded one", async () => {

@@ -1,4 +1,4 @@
-import { mountView } from "../../test-helpers/view.js";
+import { expectReviewPrices, mountView } from "../../test-helpers/view.js";
 import { ACCOUNT } from "../../test-helpers/wallet.js";
 import { click, exactly, flush, messages, restoreDom } from "../../test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -538,7 +538,7 @@ describe("a token send's Review", () => {
       return {};
     };
     const { actions } = mountView(state, overview, { asset_token_confirm: assetTokenConfirmView }, answer, { redraw: false });
-    return { state, sends: () => messages(actions.send, "DUSK_UI_SEND_TX"), confirm: document.body.querySelector(".review-actions button") };
+    return { state, send: actions.send, sends: () => messages(actions.send, "DUSK_UI_SEND_TX"), confirm: document.body.querySelector(".review-actions button") };
   }
 
   it("names the wallet and profile it goes from with more than one wallet, and adds nothing with one", () => {
@@ -553,23 +553,9 @@ describe("a token send's Review", () => {
     expect(from(ov([{ key: "w1", n: 1, active: true }]))).toBeNull();
   });
 
-  // Lena's, three rounds: the default followed the mempool's median, which one transaction waiting alone at 2 made
-  // everyone's price. What waits fits in a block: a token's transfer starts from the minimum too.
   it("starts a token's transfer from the minimum with one transaction waiting at 2, and the capped median with a full mempool", async () => {
     installFakeDom();
-    const priceSent = async (stats) => {
-      const { sends, confirm } = review(ov(), stats);
-      await settle();
-      // Whether it says the network is busy.
-      const busy = visibleText(document.body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" }) !== "";
-      pastClickGuard();
-      // Its Confirm, whatever it says: the one button at the Review's end.
-      await click(confirm);
-      return [sends()[0]?.params.gas?.price, busy];
-    };
-    expect(await priceSent({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toEqual(["1", false]);
-    const full = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
-    expect(await priceSent(full)).toEqual(["5", true]);
+    await expectReviewPrices((stats) => review(ov(), stats));
   });
 
   it("ignores a click on Confirm the moment it's up, and sends one a moment later", async () => {

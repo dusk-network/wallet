@@ -1,6 +1,6 @@
 import { mountView } from "./test-helpers/view.js";
 import { ACCOUNT, SECOND as OTHER, dusk } from "./test-helpers/wallet.js";
-import { click, exactly, messages, restoreDom } from "./test-helpers/dom.js";
+import { FIREFOX_ANDROID, click, exactly, messages, restoreDom } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
@@ -650,7 +650,7 @@ describe("a Review's Confirm, the moment the Review is up", () => {
 
 // Hein's: arrival notices on a phone, asked for by the person, never by the wallet.
 describe("Tell me when it arrives, on a phone", () => {
-  const ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0";
+  const ANDROID = FIREFOX_ANDROID;
   // Sent in Firefox on a phone, its send on its way, the wallet answering where notices stand as `states` say, in
   // turn: what was asked of the wallet, and with what; what Sent says; whether it says notices are off; and the
   // button that asks for them, whatever it says.

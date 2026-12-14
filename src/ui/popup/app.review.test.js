@@ -1,6 +1,6 @@
 import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
 import { ACCOUNT as A, SECOND as B, makeOverview } from "../test-helpers/wallet.js";
-import { exactly, flush as drain, messages, visibility } from "../test-helpers/dom.js";
+import { ANDROID_WEBVIEW, exactly, flush as drain, freezeDate, messages, visibility } from "../test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, visibleText } from "../testing/fakeDom.js";
@@ -67,8 +67,6 @@ const finalStep = (t) => {
   return step ? { done: step.classList.contains("is-done"), sub: step.querySelector(".step-sub")?.textContent ?? "" } : null;
 };
 
-// The popup on `route` with wallet A open; `t.open` is what the wallet's
-// overview says, `t.deliver` the wallet's own messages to the popup.
 // The extension's session store, which outlives a popup: what's in `kept`, as browser.storage.session holds it.
 const sessionArea = (kept) => ({
   get: async (key) => Object.fromEntries([key].flat().filter((k) => kept.has(k)).map((k) => [k, structuredClone(kept.get(k))])),
@@ -86,13 +84,15 @@ const pageSession = (kept = new Map()) => {
   return kept;
 };
 
+// The popup on `route` with wallet A open; `t.open` is what the wallet's
+// overview says, `t.deliver` the wallet's own messages to the popup.
 async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session, nav } = {}) {
   const dom = installPopupDom({ pill: false });
   if (history) dom.window.history = history(dom.window);
   // The app on an Android phone: Tauri's bridge to the wrapper.
   if (tauri) {
     dom.window.__TAURI_INTERNALS__ = tauri;
-    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36" });
+    vi.stubGlobal("navigator", { ...globalThis.navigator, userAgent: ANDROID_WEBVIEW });
   }
   // `nav`: the full page's tabs and brand (full.html), each going to its page.
   if (nav) {
@@ -1244,8 +1244,7 @@ describe("a payment link that opens the app before there's a wallet in it", () =
   afterEach(() => vi.useRealTimers());
 
   it("says on the setup screen that a payment link waits, for which network and since when, or hands it to the browser", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 17, 7, 2));
+    freezeDate(new Date(2026, 10, 17, 7, 2));
     const { t } = await opened(WEB, { open_in_browser: true });
     expect(t.state.route).toBe("onboard_welcome");
     // Chen's: it didn't say Testnet; Sofía's: nor when it was opened.
@@ -1325,8 +1324,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
   // Sofía's: a link opened while the wallet was locked filled Send in after a later unlock from the app's icon, even
   // one opened long before by someone else on a shared phone, saying nothing of where or when it came from.
   it("says on Send when it was opened, once unlocked within ten minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 15, 23, 59));
     await unlock(t);
@@ -1339,8 +1337,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
 
   // Astra's: unlocked at minute 8 and the form edited, a redraw at minute 10 threw the payment away.
   it("keeps it once it opened after an unlock in time, edited, through redraws past ten minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 15, 23, 59));
     await unlock(t);
@@ -1355,8 +1352,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
   });
 
   it("goes Home as usual on an unlock past ten minutes, the link's payment gone", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 15, 23, 51));
+    freezeDate(new Date(2026, 10, 15, 23, 51));
     const t = await opened();
     vi.setSystemTime(new Date(2026, 10, 16, 0, 2));
     await unlock(t);

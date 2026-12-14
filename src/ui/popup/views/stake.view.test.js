@@ -1,8 +1,8 @@
 import { memoryStorage } from "../../../shared/fixtures/memoryStorage.js";
 import { poolSnapshot, u64 } from "../../test-helpers/sozu.js";
-import { mountView } from "../../test-helpers/view.js";
+import { expectReviewPrices, mountView } from "../../test-helpers/view.js";
 import { ACCOUNT, SECOND as OTHER, dusk } from "../../test-helpers/wallet.js";
-import { click, exactly, flush, messages } from "../../test-helpers/dom.js";
+import { click, exactly, flush, freezeDate, messages } from "../../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
@@ -14,7 +14,6 @@ import { activityKey } from "../activity.js";
 import { lookupPrimaryName } from "../../../shared/duskNames.js";
 import { maxAmountLux } from "../../../shared/amount.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
-import { GAS_PRICE_BUSY } from "../../../shared/txDefaults.js";
 import { stakeConfirmView, stakeFormView, stDuskRateText } from "./stake.js";
 import { SOZU_UNSTAKE_LINE, sozuConfirmView } from "./sozu.js";
 import { screenShown } from "../../lib/clickGuard.js";
@@ -959,8 +958,7 @@ describe("a stake with Sozu in figures", () => {
       return st;
     };
     beforeEach(() => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.UTC(2026, 10, 11, 12));
+      freezeDate(Date.UTC(2026, 10, 11, 12));
     });
 
     it("says what grew while held and what unstaking took out, from the pool's events and Sozu's status", async () => {
@@ -1730,31 +1728,17 @@ describe("a staking Review's Confirm, the moment the Review is up", () => {
 });
 
 describe("a staking Review's default gas price", () => {
-  // Lena's, three rounds: the extension's unstake paid gas price 2 where the web wallet's paid 1. Sozu's operator
-  // sends its own activation at 2 just after a stake, and while that waited alone in the mempool its median was 2.
-  const sozuActivation = { mempool: [{ gasPrice: "2", gasLimit: "6000000" }] };
-  const busyMempool = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
   afterEach(() => {
     gasAnswer = MEDIAN_ONE;
   });
 
   it.each(stakeReviews)("is the minimum with Sozu's activation waiting alone, and the capped median, said busy, with a full mempool (%s)", async (_, start, toReview) => {
-    const priceSent = async (answer) => {
-      gasAnswer = answer;
-      const state = start();
-      const app = popup(state);
+    await expectReviewPrices((stats) => {
+      gasAnswer = stats;
+      const app = popup(start());
       toReview();
-      await settle();
-      const busy = visibleText(body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" });
-      pastClickGuard();
-      await click(confirm());
-      const sent = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
-      return [sent?.params.gas?.price, busy];
-    };
-    expect(await priceSent(sozuActivation)).toEqual(["1", ""]);
-    const busy = await priceSent(busyMempool);
-    expect(busy).toEqual(["5", expect.stringMatching(/busy/i)]);
-    expect(busy[1]).toBe(GAS_PRICE_BUSY);
+      return { send: app.actions.send, confirm: confirm() };
+    });
   });
 });
 

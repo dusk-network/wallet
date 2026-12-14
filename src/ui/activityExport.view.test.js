@@ -1,6 +1,6 @@
 import { depositEvent } from "./test-helpers/sozu.js";
 import { ACCOUNT, SECOND as SAVINGS } from "./test-helpers/wallet.js";
-import { click, exactly } from "./test-helpers/dom.js";
+import { click, exactly, freezeDate } from "./test-helpers/dom.js";
 import { CSV_COLUMNS } from "@dusk-network/app-core/export";
 import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
@@ -106,8 +106,7 @@ function page(pathname) {
 const ON_MAINNET = { ov: { nodeUrl: "https://nodes.dusk.network", networkName: "Mainnet" }, shielded: { walletId: ACCOUNT, nodeUrl: "https://nodes.dusk.network", entries: [], profileIndex: 0 } };
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
+  freezeDate(NOW);
   vi.clearAllMocks();
   archive.query.mockImplementation(async () => ({}));
 });

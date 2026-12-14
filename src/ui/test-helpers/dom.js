@@ -31,6 +31,15 @@ export const pageDepartures = (dom) => [
 export const mainButton = (root) => root.querySelectorAll("button.btn-primary, button.btn-destructive").find(isShown);
 export const messages = (send, type) => send.mock.calls.map(([message]) => message).filter((m) => m.type === type);
 
+// Keep actual async tasks running while the view reads a fixed wall clock.
+export function freezeDate(now) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+}
+
+export const FIREFOX_ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0";
+export const ANDROID_WEBVIEW = "Mozilla/5.0 (Linux; Android 15; Pixel 6; wv) AppleWebKit/537.36 Chrome/156.0 Mobile Safari/537.36";
+
 export function restoreDom() {
   vi.useRealTimers();
   vi.unstubAllGlobals();

@@ -1,5 +1,5 @@
 import { depositEvent } from "./test-helpers/sozu.js";
-import { click, exactly, restoreDom } from "./test-helpers/dom.js";
+import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import "fake-indexeddb/auto";
 import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
@@ -394,8 +394,7 @@ describe("transaction details", () => {
 
   it("follows DUSK bridged to BNB Smart Chain to its end: on its way, late, then what arrived and where", async () => {
     // Noon on 20 November 2026.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.UTC(2026, 10, 20, 12, 0, 0));
+    freezeDate(Date.UTC(2026, 10, 20, 12, 0, 0));
     const MAINNET = "https://nodes.dusk.network";
     const bsc = routes(networks.mainnet).find((r) => r.id === "dusk-to-bsc");
     const evm = "0xAB84EDFFd745AF9420ac74FeC73121FBEE9fC86F";

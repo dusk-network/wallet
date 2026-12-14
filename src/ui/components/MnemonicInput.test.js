@@ -1,4 +1,4 @@
-import { exactly, pageDepartures, restoreDom, visibility } from "../test-helpers/dom.js";
+import { FIREFOX_ANDROID, exactly, pageDepartures, restoreDom, visibility } from "../test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +65,7 @@ describe("on a phone", () => {
   // Marek's: Firefox for Android told the keyboard nothing of "don't learn" for these boxes;
   // then, typed in password boxes, Firefox offered to keep a word as a password.
   it("types each word unseen in a box that's no password box, a password's to the keyboard, shown read-only on asking", async () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box, words } = mount();
     const grid = input.el.querySelector(".srp-grid");
     const boxes = () => input.el.querySelectorAll("input").map((i) => [i.getAttribute("type"), Boolean(i.readOnly)]);
@@ -93,7 +93,7 @@ describe("on a phone", () => {
   });
 
   it("shows the words in Firefox for Android only while Hold to show words is held, by a finger or a key", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box } = mount();
     paste(box(1), TWELVE);
     const grid = input.el.querySelector(".srp-grid");
@@ -145,7 +145,7 @@ describe("on a phone", () => {
   it("keeps the words for a still hold, hides them a minute into one hold, and a press after a hold whose end it never heard shows nothing", () => {
     vi.useFakeTimers();
     try {
-      vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+      vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
       const { input, box } = mount();
       paste(box(1), TWELVE);
       const grid = input.el.querySelector(".srp-grid");
@@ -508,7 +508,7 @@ describe("words suggested as a box is typed in", () => {
   // Marek's: Firefox for Android's app switcher took its card of the page before the page heard it was leaving,
   // chips and all, the word being typed in clear beside its masked box.
   it("shows none in Firefox for Android, and still says when letters start no word", () => {
-    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0" });
+    vi.stubGlobal("navigator", { userAgent: FIREFOX_ANDROID });
     const { input, box, words } = mount();
     box(1).focus();
     typeKeys("ca", { as: "text" });
