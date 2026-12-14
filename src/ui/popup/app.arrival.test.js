@@ -1,17 +1,15 @@
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT, makeOverview } from "../test-helpers/wallet.js";
+import { flush as drain, memoryStorage } from "../test-helpers/dom.js";
 import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
 import { networks } from "@dusk-network/networks";
 import { evmAddressOf } from "@dusk-network/networks/duskevm";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";
-import { installPopupDom, settle, visibleText } from "../testing/fakeDom.js";
+import { installPopupDom, visibleText } from "../testing/fakeDom.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
@@ -24,8 +22,6 @@ vi.mock("../../shared/bridgeArrival.js", async (importOriginal) => ({
   arrivalCheckDelay: () => 30,
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const TESTNET = "https://testnet.nodes.dusk.network";
 const MAINNET = "https://nodes.dusk.network";
 const TO = "0xAB84EDFFd745AF9420ac74FeC73121FBEE9fC86F";
@@ -65,37 +61,15 @@ const sent = {
   origin: "ee".repeat(32),
 };
 
-const overview = (over = {}) => ({
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: TESTNET,
+const overview = (over = {}) => makeOverview({
   chainId: 2,
-  accounts: [ACCOUNT],
   accountCount: 1,
-  selectedAccountIndex: 0,
   balance: { value: "0" },
   txs: [deposit()],
   ...over,
 });
 
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
-
-const flush = async () => {
-  for (let i = 0; i < 8; i++) await settle();
-};
+const flush = () => drain(8);
 
 // The popups opened, each its own app.js: one that draws again after its
 // test (its address book loading) is off Activity by then, as if closed.
@@ -137,16 +111,11 @@ async function popup(ov, route = "activity", { arrived = true } = {}) {
     return new Response(JSON.stringify({ data: { out: listed ? { json: [sent] } : null } }));
   };
   vi.stubGlobal("fetch", vi.fn(async (url, init) => (chain.answers(url) ? chain.answer(url, init) : archive(url, init))));
-  vi.resetModules();
-  const { send } = await import("../../wallet/bus.js");
-  send.mockReset();
-  send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? structuredClone(ov) : {}));
-  const { state } = await import("./state.js");
-  state.route = route;
+  const { state, render } = await mountPopupApp(dom, {
+    initial: { route }, turns: 8,
+    answer: async (message) => message.type === "DUSK_UI_OVERVIEW" ? structuredClone(ov) : {},
+  });
   opened.push(state);
-  const { render } = await import("./app.js");
-  await render();
-  await flush();
   const status = () => dom.document.body.querySelectorAll(".tx-row .tx-status").map(visibleText);
   // What the wallet tells this page, as the desktop app's does (and the extension's, with runtime messages).
   const tell = (message) =>

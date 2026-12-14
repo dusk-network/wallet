@@ -1,13 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT as A, SECOND as B, makeOverview } from "../test-helpers/wallet.js";
+import { exactly, flush as drain, messages, visibility } from "../test-helpers/dom.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, settle, visibleText } from "../testing/fakeDom.js";
+import { accessibleName, fakeEvent, installPopupDom, pastClickGuard, visibleText } from "../testing/fakeDom.js";
 
-// Warm the popup module graph outside test #1's 5 s budget (CI runner contention).
-beforeAll(async () => {
-  installPopupDom();
-  await import("./app.js");
-  vi.clearAllMocks();
-}, 20_000);
+warmPopup();
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
 // Deposits' arrivals, read as the popup draws: held for wallet B, to stop a
@@ -20,20 +18,11 @@ vi.mock("../../shared/bridgeArrival.js", async (importOriginal) => ({
   }),
 }));
 
-const A =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const B =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const TO =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck929";
-const wallet = (account, key) => ({
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: "https://testnet.nodes.dusk.network",
+const wallet = (account, key) => makeOverview({
   accounts: [account],
   accountCount: 1,
-  selectedAccountIndex: 0,
   balance: { value: "1500000000000" },
   shieldedBalance: { value: "0", spendable: "0" },
   txs: [],
@@ -50,9 +39,7 @@ afterEach(() => {
   arrivals.gate = null;
 });
 
-const flush = async () => {
-  for (let i = 0; i < 8; i++) await settle();
-};
+const flush = () => drain(8);
 
 // A Review's Confirm, whatever it says: the one button at the Review's end (FormControls.js reviewActions).
 const confirmOf = (root) => root.querySelector(".review-actions button");
@@ -66,9 +53,6 @@ const paymentStatus = (t) => {
   const el = t.app.querySelector(".tx-hero-status");
   return el ? { ok: el.classList.contains("is-ok"), word: el.textContent } : null;
 };
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // What a row says, found by its label (a string, or a pattern for a label that may be worded otherwise); null for none.
 const rowValue = (root, label) => {
   const row = root.querySelectorAll(".kv").find((kv) => {
@@ -104,7 +88,6 @@ const pageSession = (kept = new Map()) => {
 
 async function popupOn(route, extra = {}, answer = async () => undefined, { history, tauri, tab, session, nav } = {}) {
   const dom = installPopupDom({ pill: false });
-  const { app } = dom;
   if (history) dom.window.history = history(dom.window);
   // The app on an Android phone: Tauri's bridge to the wrapper.
   if (tauri) {
@@ -125,37 +108,22 @@ async function popupOn(route, extra = {}, answer = async () => undefined, { hist
     brand.className = "brand-home";
     dom.document.body.append(tabs, brand);
   }
-  let onMessage = null;
-  vi.stubGlobal("browser", {
-    runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
+  const browser = {
     // `tab`: the page in a tab of its own, as the extension's full page.
     ...(tab ? { tabs: { getCurrent: async () => tab } } : {}),
     // `session`: the extension's session store, as it outlives the page.
     ...(session ? { storage: { session: sessionArea(session) } } : {}),
-  });
-  vi.resetModules();
-  const { send } = await import("../../wallet/bus.js");
-  const t = { dom, app, send, open: wallet(A, "wa") };
-  send.mockReset();
-  send.mockImplementation(async (message) => {
+  };
+  const t = { dom, app: dom.app, open: wallet(A, "wa") };
+  const respond = async (message) => {
     const answered = await answer(message, t);
     if (answered !== undefined) return answered;
     if (message.type === "DUSK_UI_OVERVIEW") return t.open;
     if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { ok: true, result: { min: "1", median: "1", max: "1" } };
     if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ab".repeat(32) } };
     return { ok: true, result: null };
-  });
-  const { state } = await import("./state.js");
-  Object.assign(state, { route, ...extra });
-  const { render } = await import("./app.js");
-  await render();
-  await flush();
-  return Object.assign(t, {
-    state,
-    render,
-    deliver: (message, sender = {}, sendResponse = () => {}) => onMessage(message, sender, sendResponse),
-    asked: (type) => send.mock.calls.map(([m]) => m).filter((m) => m.type === type),
-  });
+  };
+  return Object.assign(t, await mountPopupApp(dom, { initial: { route, ...extra }, answer: respond, browser, turns: 8 }));
 }
 
 describe("a Review drawn for wallet A, with wallet B opened in another window", () => {
@@ -184,7 +152,7 @@ describe("a Review drawn for wallet A, with wallet B opened in another window", 
     arrivals.gate.resolve();
     await flush();
 
-    expect(send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
+    expect(messages(send, "DUSK_UI_SEND_TX")).toEqual([]);
     expect([state.route, state.sent?.phase]).toEqual(["sent", "not_sent"]);
     // With why.
     expect(state.sent?.error).toBeTruthy();
@@ -373,8 +341,7 @@ describe("a payment Home says wasn't sent, its Review closed", () => {
         field(t, "Amount").dispatchEvent(fakeEvent("input"));
       }
       // The popup closed: out of sight, then gone.
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       t.dom.window.dispatchEvent(fakeEvent("pagehide"));
       await flush();
       pageSession();
@@ -788,8 +755,7 @@ describe("coming back to the wallet during a payment", () => {
     const { WENT_AFTER_ALL_TEXT } = await import("./views/sent.js");
     const toast = () => t.dom.document.body.querySelector(".toast")?.textContent ?? "";
     const back = async () => {
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       await flush();
     };
     t.open = { ...t.open, txs: [record] };
@@ -833,8 +799,7 @@ describe("coming back to the wallet during a payment", () => {
     expect(t.asked("DUSK_UI_RECHECK_TX")).toEqual([]);
 
     // Home pressed, then back once it's through: the page shows again.
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "visible");
     await flush();
     expect(t.asked("DUSK_UI_RECHECK_TX").map((m) => m.hash)).toEqual([HASH]);
     // Completed, with its real fee.
@@ -866,8 +831,7 @@ describe("the app on a phone", () => {
     const values = (t) => ["To", "Amount", "Memo"].map((name) => field(t, name)?.value);
     const filled = { to: B, amountDusk: "0.01", memo: "Deep link test", requestChainId: "dusk:2", filledFrom: "link", filledIn: true };
     const open = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: filled }, undefined, { tauri: tauriBridge() });
-    open.dom.document.visibilityState = "hidden";
-    open.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(open.dom.document, "hidden");
     // Kept on the phone for that: the payment, never a password.
     expect(JSON.stringify([...kept.values()])).toContain(B);
     expect(JSON.stringify([...kept.values()])).not.toMatch(/password/i);
@@ -913,10 +877,8 @@ describe("the app on a phone", () => {
     // What was read while the app was away: the node offline, the send not heard of.
     t.open = { ...t.open, txs: [record], networkStatus: { nodeStatus: "offline", nodeUrl: t.open.nodeUrl } };
     const comeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -998,11 +960,9 @@ describe("the app on a phone", () => {
       (m.sent !== null && (m.sent !== "sent" || !/look/i.test(m.step))) ||
       (m.payment !== null && (m.payment.ok !== completed.ok || m.payment.word !== completed.word));
     const leaveAndComeBack = async (how) => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       away = how;
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       shown.push(now());
       for (let i = 0; i < 6; i++) {
         await flush();
@@ -1060,10 +1020,8 @@ describe("the app on a phone", () => {
     };
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, answer, { tauri: bridge });
     const comeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -1108,10 +1066,8 @@ describe("the app on a phone", () => {
     t.open = { ...t.open, txs: [record] };
     await t.render({ forceRefresh: true });
     const leaveAndComeBack = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
+      visibility(t.dom.document, "visible");
       await flush();
     };
 
@@ -1143,8 +1099,7 @@ describe("the app on a phone", () => {
     const kept = new Map();
     vi.stubGlobal("localStorage", { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) });
     const typed = await popupOn("send", { addressBook: { loaded: true, items: [] }, draft: { to: B, amountDusk: "0.02", memo: "satay" } }, undefined, { tauri: tauriBridge() });
-    typed.dom.document.visibilityState = "hidden";
-    typed.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(typed.dom.document, "hidden");
     // Opened on another profile: not its Send.
     const profileTwo = async (message, t) => (message.type === "DUSK_UI_OVERVIEW" ? { ...t.open, selectedAccountIndex: 1 } : undefined);
     const other = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, profileTwo, { tauri: tauriBridge() });
@@ -1155,10 +1110,8 @@ describe("the app on a phone", () => {
     t.state.route = "confirm";
     await t.render();
     await flush();
-    t.dom.document.visibilityState = "hidden";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "hidden");
+    visibility(t.dom.document, "visible");
     await flush();
     pastClickGuard();
     confirmOf(t.app).click();
@@ -1180,13 +1133,11 @@ describe("the app on a phone", () => {
     };
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, locks, { tauri: bridge });
     const hide = async () => {
-      t.dom.document.visibilityState = "hidden";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "hidden");
       await flush();
     };
     const show = async () => {
-      t.dom.document.visibilityState = "visible";
-      t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(t.dom.document, "visible");
       await flush();
     };
     // Off, as it starts: nothing locks.
@@ -1243,11 +1194,9 @@ describe("the app on a phone", () => {
     const field = (name) => t.app.querySelectorAll("input, textarea").find((f) => accessibleName(f) === name);
     expect(["To", "Amount", "Memo"].map((name) => field(name).value)).toEqual([B, "0.01", "Deep link test"]);
 
-    t.dom.document.visibilityState = "hidden";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "hidden");
     await flush();
-    t.dom.document.visibilityState = "visible";
-    t.dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(t.dom.document, "visible");
     await flush();
     expect(t.asked("DUSK_UI_LOCK")).toHaveLength(1);
     t.app.querySelector("#unlock-password").value = "the password";

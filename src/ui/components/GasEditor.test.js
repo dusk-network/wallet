@@ -1,3 +1,4 @@
+import { exactly, restoreDom } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes first: it defines HTMLElement for the gas editor to extend.
@@ -11,13 +12,8 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // The fee's value and the total's (or what comes back), each in its own element.
 const feeValue = (editor) => visibleText(editor.querySelector(".gas-fee-value"));
 const totalValue = (editor) => visibleText(editor.querySelector(".gas-total-value"));

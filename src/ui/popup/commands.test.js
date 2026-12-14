@@ -1,3 +1,4 @@
+import { ACCOUNT as ADDR } from "../test-helpers/wallet.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../../shared/constants.js";
@@ -9,7 +10,6 @@ vi.mock("./activity.js", () => ({ activityRows: () => rows.list }));
 import { walletCommands } from "./commands.js";
 import { filterCommands } from "../components/CommandBar.js";
 
-const ADDR = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const OV = { isUnlocked: true, accounts: [ADDR], selectedAccountIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network" };
 
 beforeEach(() => {

@@ -1,3 +1,5 @@
+import { ACCOUNT } from "./test-helpers/wallet.js";
+import { click, exactly, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
 import { requestMessage } from "@dusk-network/app-core/payment-links";
 import { inCurrency } from "@dusk-network/app-core/prices";
@@ -37,8 +39,6 @@ vi.mock("@duskdomains/sdk/lens-reader", async (importOriginal) => ({
   createLensReader: vi.fn(),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 
@@ -68,10 +68,7 @@ beforeEach(() => {
   lookupShieldedName.mockResolvedValue(null);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // Renders Receive as the popup does, and finds the parts the tests read.
 async function receive(tab, { state = { receive: { tab } }, ov = overview } = {}) {
@@ -93,8 +90,7 @@ async function receive(tab, { state = { receive: { tab } }, ov = overview } = {}
 // Presses a copy button: what it put on the clipboard, if anything.
 async function copiedBy(button) {
   dom.clipboard.writeText.mockClear();
-  button.click();
-  await settle();
+  await click(button);
   return dom.clipboard.writeText.mock.calls.at(-1)?.[0];
 }
 
@@ -103,10 +99,6 @@ async function copiedBy(button) {
 const requestCopy = () => dom.document.body.querySelector(".receive-request button[data-label]");
 const addressShare = () => dom.document.body.querySelectorAll(".receive-address-actions button").find((b) => !b.hasAttribute("data-label"));
 const qrDownload = () => dom.document.body.querySelectorAll(".receive-address-actions button").at(-1);
-
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 
 // What Copy and Share give for a request, each value written here: the line a person reads, first, led by who asks,
 // holding the amount asked, exactly (none where any amount will do), the test network and the memo; then the exact
@@ -179,8 +171,7 @@ describe("receive", () => {
     state.receive.amountDusk = "1.5";
     await receive("public", { state });
     expect(requestCopy().disabled).toBe(false);
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // A line a person reads, then the web wallet's Send on the network it's for, which survives email and chat.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1.5 DUSK",
@@ -194,8 +185,7 @@ describe("receive", () => {
   it("copies a shielded request with its memo, and the dusk: link where the network has no web wallet", async () => {
     const state = { receive: { tab: "shielded", requestOpen: true, amountDusk: "", memo: "Factura 33" } };
     await receive("shielded", { state });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // Its memo, and no amount: any will do.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       memo: "Factura 33",
@@ -205,8 +195,7 @@ describe("receive", () => {
     // A chain there's no file for: nothing to open, so the link a wallet reads.
     state.receive.tab = "public";
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://node.example", chainId: 42 } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], { memo: "Factura 33", link: `dusk:public-${ACCOUNT}@dusk:42?memo=Factura+33` });
   });
 
@@ -214,8 +203,7 @@ describe("receive", () => {
   it("copies a request with the name given the profile here, where it has no .dusk name", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.02", memo: "chicken rice" } };
     await receive("public", { state, ov: { ...overview, networkName: "Testnet", accountNames: { 0: "Chen" } } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // Who asks, for what, on which test network, and its memo.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "0.02 DUSK",
@@ -230,8 +218,7 @@ describe("receive", () => {
   it("asks for a network by the chain a custom node signs for", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "1", memo: "" } };
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://node.example", chainId: 1 } });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1 DUSK",
       lux: 1_000_000_000n,
@@ -261,8 +248,7 @@ describe("receive", () => {
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://nodes.dusk.network" } });
     await vi.waitFor(() => expect(shown(".receive-in-currency")).not.toBe(""));
     inEuros(shown(".receive-in-currency"));
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     // What's asked stays in DUSK.
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "30 DUSK",
@@ -283,8 +269,7 @@ describe("receive", () => {
   it("asks for the amount a decimal comma writes", async () => {
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "1,5", memo: "" } };
     await receive("public", { state });
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
       amount: "1.5 DUSK",
       lux: 1_500_000_000n,
@@ -329,8 +314,7 @@ describe("receive", () => {
       expect(readings().map(visibleText)).toEqual(["1.2340 DUSK", "1234 DUSK"]);
       expect(requestCopy().disabled).toBe(true);
       // A reading tapped: in the field, which asks nothing, and the request can go.
-      readings()[0].click();
-      await settle();
+      await click(readings()[0]);
       expect([dom.document.body.querySelector(".receive-request input").value, amountError(), requestCopy().disabled]).toEqual(["1.2340", "", false]);
     });
 
@@ -338,8 +322,7 @@ describe("receive", () => {
       inLanguage("en-US");
       await receive("public", { state: open({ amountDusk: "1." }) });
       expect(amountError()).toBe("");
-      requestCopy().click();
-      await settle();
+      await click(requestCopy());
       expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], {
         amount: "1 DUSK",
         lux: 1_000_000_000n,
@@ -601,16 +584,14 @@ describe("the requests made here", () => {
     expect(items[KEY][ACCOUNT]).toEqual([expect.objectContaining({ lux: "1250000000", memo: "Factura 33", network: "testnet", to: ACCOUNT })]);
 
     // The same one copied again is the same request.
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expect(items[KEY][ACCOUNT]).toHaveLength(1);
 
     // Sofía's and Chen's: the list's Copy link gave the bare link. Its Copy request gives what the form's gave.
     const fromForm = dom.clipboard.writeText.mock.lastCall?.[0];
     expectRequest(fromForm, { amount: "1.25 DUSK", lux: 1_250_000_000n, memo: "Factura 33", link: link("1.25", "Factura 33") });
     dom.clipboard.writeText.mockClear();
-    copyOf(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
     expect(dom.clipboard.writeText.mock.calls).toEqual([[fromForm]]);
   });
 
@@ -630,8 +611,7 @@ describe("the requests made here", () => {
 
     // Nothing copied yet: asked first, on the form itself.
     dom.clipboard.writeText.mockClear();
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     expectAskedPaid(askedIn(form()));
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     // Kept through a redraw; Cancel, and nothing is copied.
@@ -641,8 +621,7 @@ describe("the requests made here", () => {
     expect(askedIn(form())).toBe("");
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     // Copy anyway: the request it was asked with, as before, and no second request.
-    requestCopy().click();
-    await settle();
+    await click(requestCopy());
     answer(0);
     await settle();
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.01 DUSK", lux: 10_000_000n, memo: "Factura 2026-151", link: link("0.01", "Factura 2026-151") });
@@ -650,8 +629,7 @@ describe("the requests made here", () => {
     expect(items[KEY][ACCOUNT].map((r) => r.id)).toEqual(["a"]);
     expect(shown().map((row) => row.state)).toEqual(["Paid"]);
     // Its QR too: asked first.
-    qrDownload().click();
-    await settle();
+    await click(qrDownload());
     const asks = dom.document.body.querySelectorAll(".request-paid-ask").filter(isShown);
     expect(asks).toHaveLength(1);
     expectAskedPaid(asks[0].querySelector(".request-paid-ask__text").textContent);
@@ -677,8 +655,7 @@ describe("the requests made here", () => {
     expect(paidLine).toContain(whenAtText(T0 + HOUR));
     expect(waiting.querySelector(".request-row__paid")).toBeNull();
 
-    actionsOf(paid).at(-2).click();
-    await settle();
+    await click(actionsOf(paid).at(-2));
     expectAskedPaid(askedIn(rows()[0]));
     expect(invoke.mock.calls.some(([cmd]) => cmd === "share_text")).toBe(false);
     anywayIn(rows()[0]).click();
@@ -686,19 +663,16 @@ describe("the requests made here", () => {
     const [, shared] = invoke.mock.calls.find(([cmd]) => cmd === "share_text");
 
     dom.clipboard.writeText.mockClear();
-    copyOf(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
     expect(dom.clipboard.writeText).not.toHaveBeenCalled();
     await actions.render();
     expectAskedPaid(askedIn(rows()[0]));
-    anywayIn(rows()[0]).click();
-    await settle();
+    await click(anywayIn(rows()[0]));
     // Sofía's and Chen's: Copy link gave the bare link, Share the whole message. Copy request gives what Share gives.
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(shared.text);
     expectRequest(shared.text, { amount: "0.016 DUSK", lux: 16_000_000n, memo: "Factura 117", link: link("0.016", "Factura 117") });
     // One not paid gives its request at once.
-    copyOf(rows()[1]).click();
-    await settle();
+    await click(copyOf(rows()[1]));
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.02 DUSK", lux: 20_000_000n, memo: "Factura 118", link: link("0.02", "Factura 118") });
   });
 
@@ -719,8 +693,7 @@ describe("the requests made here", () => {
     expectRequest(args.text, { amount: "0.02 DUSK", lux: 20_000_000n, memo: "Factura 118", link: link("0.02", "Factura 118") });
     // Sofía's and Chen's: its copy gave the bare link. It gives what Share gives.
     dom.clipboard.writeText.mockClear();
-    copyOf(card()).click();
-    await settle();
+    await click(copyOf(card()));
     expect(dom.clipboard.writeText.mock.calls).toEqual([[args.text]]);
   });
 
@@ -851,10 +824,8 @@ describe("the requests made here", () => {
     expect(sentBack).toContain(whenAtText(T0 + 3 * HOUR, Date.now(), { seconds: true }));
 
     // The request, its words and link, to copy again (the web wallet's list has it), once it's said it was paid already.
-    copyOf(rows()[0]).click();
-    await settle();
-    anywayIn(rows()[0]).click();
-    await settle();
+    await click(copyOf(rows()[0]));
+    await click(anywayIn(rows()[0]));
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.016 DUSK", lux: 16_000_000n, memo: "Factura 117", link: link("0.016", "Factura 117") });
   });
 

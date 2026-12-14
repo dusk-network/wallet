@@ -1,3 +1,5 @@
+import { ACCOUNT, SECOND as SAVINGS } from "./test-helpers/wallet.js";
+import { click, exactly } from "./test-helpers/dom.js";
 import { CSV_COLUMNS } from "@dusk-network/app-core/export";
 import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
@@ -5,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
 import { entryOf } from "../shared/fixtures/rows.js";
-import { installFakeDom, isShown, settle, visibleText } from "./testing/fakeDom.js";
+import { installFakeDom, isShown, settle } from "./testing/fakeDom.js";
 import { recordedEvm, recordedMigration } from "./testing/recordedEvm.js";
 import { activityView } from "./popup/views/activityView.js";
 import { txDetailsView } from "./popup/views/txDetails.js";
@@ -43,8 +45,6 @@ process.env.TZ = "UTC";
 const NOW = new Date("2026-10-23T09:00:00Z");
 const NODE = "https://testnet.nodes.dusk.network";
 
-const ACCOUNT = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const SAVINGS = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
 const FAUCET = "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi";
 const EVM = "0xAB84EDFFd745AF9420ac74FeC73121FBEE9fC86F";
@@ -170,9 +170,6 @@ const panel = () => body().querySelector("#activity-export");
 // Export, and Save CSV, its panel's one button: by where they are, not their words.
 const exportToggle = () => body().querySelector(".activity-export-toggle");
 const saveCsv = () => panel().querySelector("button");
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 const fieldError = () => panel().querySelectorAll(".field-error").filter(isShown).map((el) => el.textContent).join("");
 
 // The file saved, by its columns' names.
@@ -202,8 +199,7 @@ describe("Activity's Export", () => {
     page("/full.html");
     const { actions, history } = setup();
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(history.sync).toHaveBeenCalled();
     expect(saved).toHaveLength(1);
     expect(saved[0].blob.type).toBe("text/csv;charset=utf-8");
@@ -239,8 +235,7 @@ describe("Activity's Export", () => {
     page("/full.html");
     setup();
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const own = (await linesOf()).find((l) => l.TxHash === "c3".repeat(32));
     expect(own).toMatchObject({ "Counterparty Name": "Profile 2", "Internal Transfer": "yes", Tag: "", Description: "Transfer to own profile Profile 2" });
   });
@@ -251,8 +246,7 @@ describe("Activity's Export", () => {
       ov: { accounts: [ACCOUNT], addresses: [ADDRESS], wallets: [{ key: "w1", n: 1, active: true, accounts: [ACCOUNT] }, { key: "w2", n: 2, name: "Savings", accounts: [SAVINGS], accountNames: { 0: "Rainy day" } }] },
     });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === "c3".repeat(32))).toMatchObject({ "Counterparty Name": "Savings · Rainy day", "Internal Transfer": "yes" });
   });
 
@@ -262,14 +256,12 @@ describe("Activity's Export", () => {
     exportToggle().click();
     pickPeriod("2026-3");
     expect(body().querySelector("#activity-export-period").value).toBe("2026-3");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).map((l) => l.TxHash)).toEqual(["c2".repeat(32), "c3".repeat(32)]);
 
     exportToggle().click();
     pickPeriod("2025-1");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     expect(fieldError()).not.toBe("");
     // Still open, to pick another.
@@ -286,20 +278,17 @@ describe("Activity's Export", () => {
       input.value = value;
       input.dispatchEvent(new Event("input"));
     };
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(fieldError()).not.toBe("");
     day("activity-export-from", "2026-10-23");
     day("activity-export-to", "2026-10-01");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     // Round 3: said the right way round, never "The last day is after the first".
     expect(fieldError()).toBe("The first day is after the last.");
     expect(saved).toHaveLength(0);
     day("activity-export-to", "2026-10-23");
     day("activity-export-from", "2026-10-23");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     expect((await linesOf()).map((l) => l.TxHash)).toContain("c1".repeat(32));
     expect((await linesOf()).map((l) => l.TxHash)).not.toContain("c2".repeat(32));
@@ -309,15 +298,13 @@ describe("Activity's Export", () => {
     page("/full.html");
     const { state, actions } = setup({ contacts: [{ name: "Marta", address: FAUCET }] });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === "c1".repeat(32))["Counterparty Name"]).toBe("");
 
     exportToggle().click();
     choose("activity-export-contacts");
     expect(state.activityExport.withContacts).toBe(true);
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf(1)).find((l) => l.TxHash === "c1".repeat(32))["Counterparty Name"]).toBe("Marta");
 
     // The page's own read of the contacts is still out: it waits for them.
@@ -325,8 +312,7 @@ describe("Activity's Export", () => {
     const read = Promise.withResolvers();
     listAddressBook.mockReturnValueOnce(read.promise);
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(2);
     expect(saveCsv().disabled).toBe(true);
     read.resolve([{ id: "1", name: "Marta", address: FAUCET }]);
@@ -336,8 +322,7 @@ describe("Activity's Export", () => {
     // They can't be read: nothing saved, and it says so.
     listAddressBook.mockRejectedValueOnce(new Error("Wallet locked"));
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(3);
     expect(fieldError()).not.toBe("");
     // Said saved for the three files alone.
@@ -362,8 +347,7 @@ describe("Activity's Export", () => {
       },
     });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(history.sync).toHaveBeenCalledTimes(3);
     expect(history.fillDetails.mock.calls[0][0].map((e) => e.hash)).toEqual(["c2".repeat(32)]);
     expect(saved).toHaveLength(1);
@@ -385,8 +369,7 @@ describe("Activity's Export", () => {
       page("/full.html");
       setup(options);
       exportToggle().click();
-      saveCsv().click();
-      await settle();
+      await click(saveCsv());
     };
 
     it.each([
@@ -450,15 +433,13 @@ describe("Activity's Export", () => {
     };
     setup({ history: { sync: vi.fn(async () => Promise.reject(new Error("offline"))) } });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(0);
     expectHalfRead();
 
     setup({ history: { read: vi.fn(async () => ({ entries: [], state: {}, complete: false, coveredTo: 0 })) } });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(0);
     expectHalfRead();
   });
@@ -467,8 +448,7 @@ describe("Activity's Export", () => {
     page("/full.html");
     const { actions } = setup({ shielded: { walletId: ACCOUNT, nodeUrl: NODE, entries: [], profileIndex: 0, pending: true }, entries: [...WHOLE, { hash: "c9".repeat(32), direction: "in", counterparty: FAUCET, payer: false, value: "5", detailsAt: 0, timestamp: null, success: null }] });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const said = actions.showToast.mock.calls.at(-1)[0];
     // The one line left out, and the shielded activity still to come.
     expect(said).toMatch(exactly("1"));
@@ -496,15 +476,13 @@ describe("Activity's Export", () => {
     );
     const { actions } = setup(ON_MAINNET);
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(asked).toEqual([]);
     expect((await linesOf()).every((l) => l["Net Worth Amount"] === "" && l["Net Worth Currency"] === "")).toBe(true);
 
     exportToggle().click();
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const lines = await linesOf(1);
     expect(lines.find((l) => l.TxHash === "c1".repeat(32))).toMatchObject({ "Net Worth Amount": "0.62500000", "Net Worth Currency": "EUR" });
     // No price near that time: its columns stay empty, and it says how many lines have none.
@@ -525,8 +503,7 @@ describe("Activity's Export", () => {
     const { actions } = setup({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
     exportToggle().click();
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(saved).toHaveLength(1);
     // Said: lines with no value in euros, the currency named, written here; as an extra check, by the app's own name for it.
     expect(actions.showToast.mock.calls.at(-1)[0]).toMatch(exactly("euro"));
@@ -552,8 +529,7 @@ describe("Activity's Export", () => {
     setup({ ...ON_MAINNET, entries: WHOLE.slice(0, 1) });
     exportToggle().click();
     choose("activity-export-value");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(asked.length).toBeGreaterThan(0);
     for (const url of asked) expect(url).toContain(`vs_currency=${vs}&from=`);
   });
@@ -569,8 +545,7 @@ describe("Activity's Export", () => {
     // Ticked before, as on Mainnet: Testnet's file has none all the same.
     state.activityExport.fiat = true;
     expect(body().querySelector("#activity-export-value")).toBeNull();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(asked).toEqual([]);
     expect((await linesOf()).every((l) => l["Net Worth Amount"] === "" && l["Net Worth Currency"] === "")).toBe(true);
   });
@@ -580,13 +555,11 @@ describe("Activity's Export", () => {
     setup();
     const firstBytes = async (i) => [...new Uint8Array(await saved[i].blob.arrayBuffer()).slice(0, 3)];
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await firstBytes(0)).toEqual([0x44, 0x61, 0x74]);
     exportToggle().click();
     choose("activity-export-excel");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await firstBytes(1)).toEqual([0xef, 0xbb, 0xbf]);
   });
 
@@ -874,8 +847,7 @@ describe("Activity's Export", () => {
     }));
     setup({ entries: [{ hash, kind: TX_KIND.CONTRACT_CALL, contractId: pool, counterparty: pool, fnName: "sozu_stake", value: "100000000000", fee: "5000000", timestamp: AT, blockHeight: 4_700_000 }] });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await linesOf()).find((l) => l.TxHash === hash)).toMatchObject({
       "Sent Amount": "100",
       "Sent Currency": "DUSK",
@@ -892,8 +864,7 @@ describe("Activity's Export", () => {
     exportToggle().click();
     pickPeriod("2026-3");
     choose("activity-export-contacts");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     // The popup saves nothing itself: what's asked goes to the tab it opens.
     expect(saved).toHaveLength(0);
     const [[items]] = storageSessionSet.mock.calls;
@@ -940,13 +911,11 @@ describe("Activity's Export", () => {
     setup();
     exportToggle().click();
     pickPeriod("2026-3");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     setup();
     exportToggle().click();
     pickPeriod("2026-4");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const handed = Object.values(kept);
     expect(handed).toHaveLength(2);
     expect(new Set(handed.map((h) => h.id)).size).toBe(2);
@@ -984,8 +953,7 @@ describe("Activity's Export", () => {
     setup();
     tabsCreate.mockRejectedValueOnce(new Error("Couldn't open a tab"));
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     const [[items]] = storageSessionSet.mock.calls;
     expect(storageSessionRemove).toHaveBeenCalledWith(Object.keys(items)[0]);
     expect(close).not.toHaveBeenCalled();
@@ -1019,8 +987,7 @@ describe("A token in Activity's Export", () => {
     page("/full.html");
     setup({ ov: { txs: [record] }, entries: [called] });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await lineOf(record.hash)).toMatchObject({
       "Sent Amount": "123.4567891",
       "Sent Currency": "TKN",
@@ -1037,8 +1004,7 @@ describe("A token in Activity's Export", () => {
     setup({ ov: { txs: [record] }, entries: [called], contacts: [{ name: "Faucet shop", address: FAUCET }] });
     exportToggle().click();
     choose("activity-export-contacts");
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect((await lineOf(record.hash))["Counterparty Name"]).toBe("Faucet shop");
   });
 
@@ -1046,8 +1012,7 @@ describe("A token in Activity's Export", () => {
     page("/full.html");
     setup({ ov: { txs: [{ ...record, asset: { ...ASSET, to: SAVINGS } }] }, entries: [called] });
     exportToggle().click();
-    saveCsv().click();
-    await settle();
+    await click(saveCsv());
     expect(await lineOf(record.hash)).toMatchObject({ Counterparty: SAVINGS, "Internal Transfer": "yes", "Sent Currency": "TKN" });
   });
 });

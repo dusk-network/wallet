@@ -1,3 +1,4 @@
+import { click, exactly, mainButton, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
@@ -71,8 +72,6 @@ async function settings(over = {}, { app = false } = {}) {
   return { ov, state, actions, draw, section };
 }
 
-// A screen's main button, whatever it says: the primary or destructive one shown.
-const mainButton = (root) => root.querySelectorAll("button.btn-primary, button.btn-destructive").find(isShown);
 // The errors a screen shows.
 const shownErrors = (root) => root.querySelectorAll(".field-error").filter(isShown).map((el) => el.textContent).filter(Boolean);
 // The error shown under a field, as the field is described by it.
@@ -84,9 +83,6 @@ const errorOf = (field) =>
     .filter((el) => el?.classList.contains("field-error") && isShown(el))
     .map((el) => el.textContent)
     .join("");
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // A site's row in Settings, connected or earlier, by its host.
 const siteRow = (host) => dom.document.body.querySelectorAll(".settings-site").find((row) => visibleText(row.querySelector(".settings-site__host")) === host);
 // The row in Security that opens `route`, whatever it's called: each row pressed until one does.
@@ -236,8 +232,7 @@ describe("profile names", () => {
     expect(view.actions.showToast).not.toHaveBeenCalled();
     // Yes, save it: saved, once, though the field is left as it's pressed.
     label(2).dispatchEvent(fakeEvent("blur"));
-    yes(2).click();
-    await settle();
+    await click(yes(2));
     expect([question(2), setAccountName.mock.calls]).toEqual([[], [[ACCOUNTS[0], 1, "wendy.dusk"]]]);
 
     // The first profile goes by its verified .dusk name.
@@ -353,8 +348,7 @@ describe("profile names", () => {
       expect(dom.document.activeElement).toBe(label(2));
       await enter();
       expect([question().length, setAccountName.mock.calls]).toEqual([1, []]);
-      label(2).parentNode.querySelector(".contact-note__yes").click();
-      await settle();
+      await click(label(2).parentNode.querySelector(".contact-note__yes"));
       expect(setAccountName.mock.calls).toEqual([[ACCOUNTS[0], 1, "Lucas"]]);
     } finally {
       listAddressBook.mockResolvedValue([]);
@@ -381,8 +375,7 @@ describe("profile names", () => {
     typeInto(label(1), "Lucas");
     label(1).dispatchEvent(fakeEvent("blur"));
     await settle();
-    label(1).parentNode.querySelector(".contact-note__yes").click();
-    await settle();
+    await click(label(1).parentNode.querySelector(".contact-note__yes"));
     expect([question(), setAccountName.mock.calls.at(-1)]).toEqual([[], [ACCOUNTS[0], 0, "Lucas"]]);
     listAddressBook.mockResolvedValue([]);
   });
@@ -498,8 +491,7 @@ describe("settings", () => {
       const view = await settings({ permissions, siteRecords: records });
       const earlier = view.section("Connected sites").querySelector(".settings-sites-earlier");
       expect(earlier.querySelectorAll(".settings-site__host").map(visibleText).sort()).toEqual(["old.example", "refused.example"]);
-      siteRow("old.example").querySelector("button").click();
-      await settle();
+      await click(siteRow("old.example").querySelector("button"));
       expect(view.actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_FORGET_SITE_RECORD", origin: "https://old.example", siteWallet: ACCOUNTS[0] });
       expect(view.actions.render).toHaveBeenLastCalledWith({ forceRefresh: true });
       // A site's connection isn't touched by it, and none listed means no list.
@@ -519,8 +511,7 @@ describe("settings", () => {
     expect(sites.querySelectorAll(".settings-site__host").map(visibleText)).toEqual(["app.example", "shop.example"]);
     // The profile the site sees.
     expect(siteRow("app.example").querySelectorAll("select").find((s) => !s.closest("details")).value).toBe("1");
-    siteRow("app.example").querySelector(".settings-site__head button").click();
-    await settle();
+    await click(siteRow("app.example").querySelector(".settings-site__head button"));
     expect(view.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_DISCONNECT_ORIGIN", origin: "https://app.example" });
 
     // All of them only after a yes, to a question that says how many.
@@ -556,8 +547,7 @@ describe("settings", () => {
     const browserConfirm = vi.fn(() => true);
     vi.stubGlobal("confirm", browserConfirm);
     const resets = () => view.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_RESET_WALLET");
-    view.section("Reset").querySelector("button").click();
-    await settle();
+    await click(view.section("Reset").querySelector("button"));
     expect([view.state.route, browserConfirm.mock.calls, resets()]).toEqual(["wallet_reset", [], []]);
 
     const { resetWalletView } = await import("./popup/views/wallets.js");
@@ -569,20 +559,17 @@ describe("settings", () => {
     // Said first: the funds stay on Dusk, and each wallet's recovery phrase is what gets them back.
     expect(visibleText(body.querySelector(".auth-lead"))).toMatch(/recovery phrase/i);
     // Nothing typed: said under the password, and nothing asked of the wallet.
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(password())).not.toBe("");
     expect(resets()).toEqual([]);
     // A wrong one: the wallet says so, under the field.
     view.actions.send.mockImplementation(async (m) => (m.type === "DUSK_UI_RESET_WALLET" && m.password !== "the password" ? { error: { message: "Incorrect password" } } : {}));
     typeInto(password(), "not it");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(password())).toBe("Incorrect password");
     expect(view.state.route).toBe("wallet_reset");
     typeInto(password(), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(resets().at(-1)[0]).toEqual({ type: "DUSK_UI_RESET_WALLET", password: "the password" });
     expect(view.state.route).toBe("home");
 
@@ -624,8 +611,7 @@ describe("settings", () => {
     const view = await settings({ selectedAccountIndex: 1 });
     const copy = view.section("Profile").querySelector(".settings-profile-pick .settings-copy-address");
     expect(accessibleName(copy)).toBe("Copy address");
-    copy.click();
-    await settle();
+    await click(copy);
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(ACCOUNTS[1]);
   });
 
@@ -646,15 +632,12 @@ describe("settings", () => {
     await settle();
     typeInto(dom.document.body.querySelectorAll("input").find((i) => accessibleName(i) === "Node URL"), "https://nodes.dusk.network");
     // The node's Save, then Lock at the top.
-    dom.document.body.querySelector(".settings-nodes button").click();
-    await settle();
-    dom.document.body.querySelector(".subnav-actions button").click();
-    await settle();
+    await click(dom.document.body.querySelector(".settings-nodes button"));
+    await click(dom.document.body.querySelector(".subnav-actions button"));
     const { resetWalletView } = await import("./popup/views/wallets.js");
     dom.document.body.replaceChildren(...resetWalletView(view.ov, { state: view.state, actions: view.actions }));
     typeInto(dom.document.body.querySelector("input[type=password]"), "the password");
-    mainButton(dom.document.body).click();
-    await settle();
+    await click(mainButton(dom.document.body));
     expect(asked.map(([type, context]) => [type, context?.reason])).toEqual([
       ["DUSK_UI_SET_ACCOUNT_INDEX", "switch"],
       ["DUSK_UI_SET_NODE_URL", "switch"],
@@ -719,13 +702,11 @@ describe("settings", () => {
     expect(remove).toBeTruthy();
 
     vi.stubGlobal("confirm", vi.fn(() => false));
-    remove.click();
-    await settle();
+    await click(remove);
     expect(clearAddressBook).not.toHaveBeenCalled();
 
     vi.stubGlobal("confirm", vi.fn(() => true));
-    remove.click();
-    await settle();
+    await click(remove);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(clearAddressBook).toHaveBeenCalledTimes(1);
     expect(view.state.addressBook).toMatchObject({ loaded: false, items: null });
@@ -792,8 +773,7 @@ describe("the network", () => {
     ]) {
       const view = await settings(testnet);
       typeInto(field(name), typed);
-      saveButton().click();
-      await settle();
+      await click(saveButton());
       // Why, as the one alert under the addresses: which address, and what it needs. Nothing saved.
       const alerts = view.section("Network").querySelectorAll("[role=alert]").filter(isShown).map((n) => n.textContent);
       expect(alerts, typed).toEqual([expect.stringMatching(why)]);
@@ -806,8 +786,7 @@ describe("the network", () => {
     view.actions.send.mockImplementation(async () => ({ ok: true }));
     const sends = () => saved(view);
     typeInto(field("Prover URL"), "http://127.0.0.1:8080");
-    saveButton().click();
-    await settle();
+    await click(saveButton());
     expect(sends()).toEqual([[expect.objectContaining({ nodeUrl: "https://testnet.nodes.dusk.network", proverUrl: "http://127.0.0.1:8080" })]]);
   });
 
@@ -818,15 +797,13 @@ describe("the network", () => {
     view.actions.send.mockImplementation(async (message) => (message.acceptChain ? { ok: true } : refused));
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
-    saveButton().click();
-    await settle();
+    await click(saveButton());
     expect(confirm).toHaveBeenCalledWith(question);
     expect(view.actions.send).toHaveBeenCalledTimes(1);
     expect(shownText(view.section("Network"))).toContain(refused.error.message);
 
     confirm.mockReturnValue(true);
-    saveButton().click();
-    await settle();
+    await click(saveButton());
     expect(view.actions.send).toHaveBeenLastCalledWith(expect.objectContaining({ acceptChain: 1 }));
   });
 });
@@ -867,12 +844,10 @@ describe("wallets", () => {
     disconnect("app.example");
     await settle();
     expect(view.actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_DISCONNECT_ORIGIN", origin: "https://app.example" });
-    dom.document.body.querySelector(".settings-disconnect-all").click();
-    await settle();
+    await click(dom.document.body.querySelector(".settings-disconnect-all"));
     expect(view.actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_CLEAR_PERMISSIONS", siteWallets: [ACCOUNTS[0], W2[0]] });
   });
 });
-
 
 // The app on a phone: Auto-lock's Immediately, and fingerprint unlock, as phone wallets have them.
 describe("security in the app on a phone", () => {
@@ -910,8 +885,7 @@ describe("security in the app on a phone", () => {
     // A wrong password: said, and no fingerprint asked.
     view.actions.send.mockImplementation(async (m) => (m.type === "DUSK_UI_CHECK_PASSWORD" && m.password !== "right one" ? { error: { message: "Incorrect password" } } : {}));
     typeInto(pwd, "wrong one");
-    turnOn().click();
-    await settle();
+    await click(turnOn());
     expect(dom.document.body.querySelector("#fingerprint-error").textContent).not.toBe("");
     expect(asked.map(([action]) => action)).toEqual(["status"]);
 
@@ -994,8 +968,7 @@ describe("security in the app on a phone", () => {
     expect(isShown(view.section("Security").querySelector(".settings-change-password"))).toBe(true);
     const phraseRow = rowTo(view, "recovery_phrase");
     expect(phraseRow).toBeTruthy();
-    phraseRow.click();
-    await settle();
+    await click(phraseRow);
     expect(view.state.route).toBe("recovery_phrase");
 
     const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1008,13 +981,11 @@ describe("security in the app on a phone", () => {
     const password = () => body.querySelector("input[type=password]");
     expect(body.querySelector(".srp-grid")).toBeNull();
     typeInto(password(), "not it");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(password())).toBe("Incorrect password");
     expect(body.querySelector(".srp-grid")).toBeNull();
     typeInto(password(), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(body.querySelectorAll(".srp-word-text").map((w) => w.textContent)).toEqual(MNEMONIC.split(" "));
     expect(view.actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_RECOVERY_PHRASE", password: "the password" });
     // Marek's: words in clear stayed in Android's app switcher and Firefox's tab list. Hidden the moment the page is
@@ -1026,8 +997,7 @@ describe("security in the app on a phone", () => {
     expect([blurred(), body.querySelectorAll("button").length]).toEqual([false, 3]);
     for (const away of [
       () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       },
       () => dom.window.dispatchEvent(fakeEvent("pagehide")),
       () => dom.window.dispatchEvent(fakeEvent("blur")),
@@ -1036,8 +1006,7 @@ describe("security in the app on a phone", () => {
       dom.document.visibilityState = "visible";
       away();
       expect(blurred()).toBe(true);
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       dom.window.dispatchEvent(fakeEvent("focus"));
       expect(blurred()).toBe(true);
       toggle().click();
@@ -1058,8 +1027,7 @@ describe("security in the app on a phone", () => {
     dom.document.body.replaceChildren(...recoveryPhraseView(view.ov, { state: view.state, actions: view.actions }));
     const body = dom.document.body;
     typeInto(body.querySelector("input[type=password]"), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     const blurred = () => body.querySelector(".srp-grid").classList.contains("srp-grid--blur");
     const hold = body.querySelectorAll("button").find((b) => b.textContent === HOLD_TO_SHOW_TEXT);
     expect(blurred()).toBe(true);
@@ -1075,8 +1043,7 @@ describe("security in the app on a phone", () => {
   // Nandini's and Amélie's: one word wrong, or three made up, put the whole phrase on screen.
   it("checks three of the recovery words behind the password, in the extension too, and says no more than that they don't match", async () => {
     const view = await settings();
-    rowTo(view, "check_words").click();
-    await settle();
+    await click(rowTo(view, "check_words"));
     expect(view.state.route).toBe("check_words");
 
     const MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -1096,13 +1063,11 @@ describe("security in the app on a phone", () => {
     const password = () => body.querySelector("input[type=password]");
     const boxes = () => body.querySelectorAll("input").filter((i) => /^Word \d+$/.test(accessibleName(i)));
     typeInto(password(), "not it");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(password())).toBe("Incorrect password");
     expect(boxes()).toEqual([]);
     typeInto(password(), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     // Three of its twelve words, by their places, as Import's boxes are.
     expect(boxes()).toHaveLength(3);
     const places = boxes().map((i) => Number(accessibleName(i).slice(5)));
@@ -1116,13 +1081,11 @@ describe("security in the app on a phone", () => {
     boxes()[0].dispatchEvent(fakeEvent("keydown", { key: "Enter" }));
     await settle();
     expect([check.disabled, asked]).toEqual([true, ["count", "count"]]);
-    check.click();
-    await settle();
+    await click(check);
     expect(shownErrors(body)).toEqual([]);
     for (const input of boxes()) typeInto(input, MNEMONIC.split(" ")[Number(accessibleName(input).slice(5)) - 1]);
     expect(check.disabled).toBe(false);
-    check.click();
-    await settle();
+    await click(check);
     // They match: nothing said against them, no Show my recovery words, and no word of the phrase shown.
     expect([shownErrors(body), body.querySelector(".words-show"), body.querySelector(".srp-grid"), boxes()]).toEqual([[], null, null, []]);
     expect(asked).toEqual(["count", "count", places]);
@@ -1133,13 +1096,11 @@ describe("security in the app on a phone", () => {
     // Again: one word wrong, then three made up. Said, and nothing else: no word of the phrase.
     draw();
     typeInto(password(), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     const again = boxes().map((i) => Number(accessibleName(i).slice(5)));
     for (const typed of [again.map((p, i) => (i === 0 ? "zoo" : MNEMONIC.split(" ")[p - 1])), ["kiwi", "lemon", "cabin"]]) {
       boxes().forEach((input, i) => typeInto(input, typed[i]));
-      mainButton(body).click();
-      await settle();
+      await click(mainButton(body));
       expect([shownErrors(body), body.querySelector(".srp-grid"), boxes()]).toEqual([[expect.stringMatching(/\bdoesn['’]t match\b/i)], null, []]);
       expect(shownErrors(body)).toEqual([RECOVERY_WORDS_MISMATCH]);
       // Try again: the same three, empty, with nothing asked of the wallet till Check.
@@ -1152,11 +1113,9 @@ describe("security in the app on a phone", () => {
 
     // Show my recovery words, apart: the recovery phrase, behind the password again.
     for (const input of boxes()) typeInto(input, "zoo");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     view.actions.render.mockClear();
-    body.querySelector(".words-show").click();
-    await settle();
+    await click(body.querySelector(".words-show"));
     expect(view.state.route).toBe("recovery_phrase");
     expect(view.actions.render).toHaveBeenCalled();
     view.actions.send.mockImplementation(async (m) =>
@@ -1166,8 +1125,7 @@ describe("security in the app on a phone", () => {
     body.replaceChildren(...recoveryPhraseView(view.ov, { state: view.state, actions: view.actions }));
     expect(body.querySelector(".srp-grid")).toBeNull();
     typeInto(password(), "the password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(body.querySelectorAll(".srp-word-text").map((w) => w.textContent)).toEqual(MNEMONIC.split(" "));
   });
 
@@ -1198,8 +1156,7 @@ describe("Appearance", () => {
     expect(tabs().map(visibleText)).toEqual(["System", "Light", "Dark"]);
     expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
 
-    tabs()[2].click();
-    await settle();
+    await click(tabs()[2]);
     const root = dom.document.documentElement;
     expect([root.getAttribute("data-theme"), root.getAttribute("data-theme-pref"), kept.get("dusk_theme_v1")]).toEqual(["dark", "dark", "dark"]);
     expect(state.theme).toBe("dark");
@@ -1210,8 +1167,7 @@ describe("Appearance", () => {
 
     // A save that fails says so; the page keeps showing the pick.
     actions.send.mockResolvedValueOnce({ error: { message: "Couldn't save." } });
-    tabs()[1].click();
-    await settle();
+    await click(tabs()[1]);
     expect(root.getAttribute("data-theme")).toBe("light");
     expect(actions.showToast).toHaveBeenCalledWith("Couldn't save.", 2500);
   });

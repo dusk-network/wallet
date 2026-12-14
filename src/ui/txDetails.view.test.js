@@ -1,3 +1,4 @@
+import { click, exactly, restoreDom } from "./test-helpers/dom.js";
 import "fake-indexeddb/auto";
 import { networks, routes } from "@dusk-network/networks";
 import { duskEvmContracts } from "@dusk-network/networks/duskevm";
@@ -24,9 +25,6 @@ const DEVNET_TX = "https://explorer.devnet.dusk.network/transactions/transaction
 const FEE = /^(network )?fee( charged)?$/i;
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Values in a sentence, in this order: where a transaction is, then where you are.
 const inOrder = (...values) => new RegExp(values.map(escape).join("[\\s\\S]*"));
 // The row of a field in a transaction's details, by its label.
@@ -47,8 +45,7 @@ const explorers = async (root, chain) => {
   const opened = {};
   for (const button of buttons) {
     dom.window.open = vi.fn(() => ({}));
-    button.click();
-    await settle();
+    await click(button);
     opened[visibleText(button).includes(chain) ? chain : "Dusk"] = dom.window.open.mock.calls;
   }
   return [buttons.length, opened];
@@ -62,10 +59,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // Renders a transaction's details as the popup does.
 function details(tx, { hidden = false, own = {} } = {}) {
@@ -125,14 +119,12 @@ describe("transaction details", () => {
     expect(view.fee).toBeTruthy();
     expect(view.fee).not.toMatch(/[1-9]/);
     expect(visibleText(view.body)).not.toContain("Confirming");
-    view.buttons[0].click();
-    await settle();
+    await click(view.buttons[0]);
     expect(actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_RESEND_TX", hash: HASH });
     expect(actions.render).toHaveBeenCalled();
 
     view = show({ ...stake, status: "unsent", signedTx: "ab12" });
-    view.buttons[1].click();
-    await settle();
+    await click(view.buttons[1]);
     expect(actions.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_DROP_TX", hash: HASH });
     // Astra's: its hand-over had no clear answer, so it may still arrive; said so, never that nothing left.
     expect(actions.showToast.mock.lastCall[0]).toMatch(/still arrives/i);
@@ -145,8 +137,7 @@ describe("transaction details", () => {
     answers.DUSK_UI_RESEND_TX = { error: { code: -32603, message: "Failed to fetch", data: { sent: "unknown", hash: HASH } } };
     view = show({ ...stake, status: "unsent", signedTx: "ab12" });
     actions.showToast.mockClear();
-    view.buttons[0].click();
-    await settle();
+    await click(view.buttons[0]);
     expect(actions.showToast).toHaveBeenCalledTimes(1);
     expect(actions.showToast.mock.lastCall[0]).toMatch(/may have gone out/i);
     expect(actions.showToast.mock.lastCall[0]).not.toMatch(/fail|couldn't|not sent/i);
@@ -240,8 +231,7 @@ describe("transaction details", () => {
     // Each Copy beside it copies all of it.
     for (const copy of [view.body.querySelector(".tx-hero-name-line button"), recipient.querySelector("button")]) {
       dom.clipboard.writeText.mockClear();
-      copy.click();
-      await settle();
+      await click(copy);
       expect(dom.clipboard.writeText).toHaveBeenCalledWith(evm);
     }
     // Without it, no recipient: no address it went to.
@@ -277,11 +267,9 @@ describe("transaction details", () => {
     const there = fieldRow(view.body, "DuskEVM transaction");
     expect(visibleText(there.querySelector(".tx-id"))).toBe("0x029e…d61b");
     dom.window.open = vi.fn(() => ({}));
-    there.querySelector(".tx-id").click();
-    await settle();
+    await click(there.querySelector(".tx-id"));
     expect(dom.window.open.mock.calls).toEqual([[l2Url, "_blank", "noopener,noreferrer"]]);
-    there.querySelector(".mini-btn").click();
-    await settle();
+    await click(there.querySelector(".mini-btn"));
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(l2);
     // And from its own button, beside Dusk's explorer's, which opens it on Dusk.
     expect(await explorers(view.body, "DuskEVM")).toEqual([
@@ -325,8 +313,7 @@ describe("transaction details", () => {
     // The migration's transaction there, copied in full.
     const there = fieldRow(dom.document.body, "BNB Smart Chain transaction");
     expect(visibleText(there.querySelector(".tx-id"))).toBe(`${migration.slice(0, 6)}…${migration.slice(-4)}`);
-    there.querySelector(".mini-btn").click();
-    await settle();
+    await click(there.querySelector(".mini-btn"));
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(migration);
     // Asked again a minute on at most, not each time the details draw.
     const asked = chain.calls.length;
@@ -445,8 +432,7 @@ describe("transaction details", () => {
     const there = fieldRow(arrived.body, "BNB Smart Chain transaction");
     expect(visibleText(there.querySelector(".tx-id"))).toBe(`${payout.slice(0, 6)}…${payout.slice(-4)}`);
     dom.window.open = vi.fn(() => ({}));
-    there.querySelector(".tx-id").click();
-    await settle();
+    await click(there.querySelector(".tx-id"));
     expect(dom.window.open.mock.calls).toEqual([[payoutUrl, "_blank", "noopener,noreferrer"]]);
     expect(await explorers(arrived.body, "BNB Smart Chain")).toEqual([
       2,
@@ -571,8 +557,7 @@ describe("transaction details", () => {
       await vi.waitFor(() => expect(actions.render).toHaveBeenCalled());
       dom.document.body.replaceChildren(...txDetailsView({ txs: [], wallets, ...ov }, { state, actions }));
       const body = dom.document.body;
-      body.querySelector(".tx-explorer-btn").click();
-      await settle();
+      await click(body.querySelector(".tx-explorer-btn"));
       return [visibleText(body.querySelector(".tx-missing")), dom.window.open.mock.lastCall?.[0]];
     };
     const onTestnet = `${TESTNET_TX}${hash}`;
@@ -611,8 +596,7 @@ describe("transaction details", () => {
       dom.document.body.replaceChildren(...txDetailsView({ txs: [], accounts: [A], selectedAccountIndex: 0, ...ov }, { state, actions }));
       await vi.waitFor(() => expect(actions.render).toHaveBeenCalled());
       dom.document.body.replaceChildren(...txDetailsView({ txs: [], accounts: [A], selectedAccountIndex: 0, ...ov }, { state, actions }));
-      dom.document.body.querySelector(".tx-explorer-btn").click();
-      await settle();
+      await click(dom.document.body.querySelector(".tx-explorer-btn"));
       return [visibleText(dom.document.body.querySelector(".tx-missing")), dom.window.open.mock.lastCall?.[0]];
     };
     try {

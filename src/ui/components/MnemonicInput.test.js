@@ -1,3 +1,4 @@
+import { exactly, restoreDom, visibility } from "../test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +21,7 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 function mount(opts = {}) {
   const onCheck = vi.fn();
@@ -50,9 +49,6 @@ const leave = (field, to = null) => field.dispatchEvent(fakeEvent("focusout", { 
 const showButton = (input) => input.el.querySelector(".srp-show");
 // The numbers a sentence names, in order: the words it means, or a count.
 const numbersIn = (text) => text.match(/\d+/g) ?? [];
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Says a phrase isn't valid, in its key words ("isn't a valid recovery phrase"), and never that it is one.
 const notValid = (text, name) => {
   expect(text, name).toMatch(/\b(?:isn['’]t|is not) a valid\b|\binvalid\b/i);
@@ -111,8 +107,7 @@ describe("on a phone", () => {
       [{ type: "keydown", key: "Enter" }, { type: "blur" }],
       [{ type: "pointerdown", button: 0, pointerId: 3 }, { page: () => dom.window.dispatchEvent(fakeEvent("blur")) }],
       [{ type: "pointerdown", button: 0, pointerId: 4 }, { page: () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       } }],
       [{ type: "pointerdown", button: 0, pointerId: 5 }, { page: () => dom.window.dispatchEvent(fakeEvent("pagehide")) }],
       // Marek's: a second touch while it's held, anywhere on the page.
@@ -214,8 +209,7 @@ describe("on a phone", () => {
     paste(box(1), TWELVE);
     for (const away of [
       () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       },
       () => dom.window.dispatchEvent(fakeEvent("pagehide")),
       () => dom.window.dispatchEvent(fakeEvent("blur")),
@@ -226,8 +220,7 @@ describe("on a phone", () => {
       away();
       expect(seen()).toEqual([false, "false"]);
       // Back in sight: still hidden, till Show words.
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       dom.window.dispatchEvent(fakeEvent("focus"));
       expect(seen()).toEqual([false, "false"]);
     }
@@ -480,8 +473,7 @@ describe("words suggested as a box is typed in", () => {
     const { input, box } = mount();
     for (const away of [
       () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       },
       () => dom.window.dispatchEvent(fakeEvent("pagehide")),
       () => dom.window.dispatchEvent(fakeEvent("blur")),
@@ -493,8 +485,7 @@ describe("words suggested as a box is typed in", () => {
       away();
       expect([chips(input), listOf(input).hidden]).toEqual([[], true]);
       // Back, the box still focused: nothing till a key.
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       box(4).dispatchEvent(fakeEvent("focus"));
       expect(chips(input)).toEqual([]);
       typeInto(box(4), "cab");

@@ -1,3 +1,5 @@
+import { dusk } from "./test-helpers/wallet.js";
+import { exactly } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../shared/fixtures/activity-testnet.json";
@@ -32,13 +34,9 @@ const [A] = Object.keys(fixture.accounts);
 const NODE = fixture.nodeUrl;
 const FAUCET = fixture.accounts[A].receiver[0].events[0].data.sender;
 const SENDER = fixture.accounts[A].receiver[1].events[0].data.sender;
-const dusk = (n) => (BigInt(n) * 1_000_000_000n).toString();
 const short = (address) => `${address.slice(0, 6)}…${address.slice(-6)}`;
 // The network fee's field, as a sent, a failed or a dropped transaction labels it.
 const FEE = /^(network )?fee( charged)?$/i;
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Everything a screen gives away: all its text, shown or not, and each element's title and aria-label.
 const everything = (root) => [root.textContent, ...[root, ...root.querySelectorAll("*")].flatMap((el) => [el.getAttribute("title"), el.getAttribute("aria-label")])].filter(Boolean).join("\n");
 

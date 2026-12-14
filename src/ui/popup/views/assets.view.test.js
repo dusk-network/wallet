@@ -1,8 +1,5 @@
+import { click, exactly } from "../../test-helpers/dom.js";
 import { describe, expect, it } from "vitest";
-
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 
 describe("tokens and NFTs after a switch to another wallet, on the same network and profile", () => {
   it("shows none of the last wallet's, and what was being read for it lands nowhere", async () => {
@@ -435,8 +432,7 @@ describe("sending a token from its page", () => {
     const actions = { send, render: vi.fn(async () => {}), showToast: vi.fn() };
     document.body.replaceChildren(...assetTokenView(ov, { state, actions }));
     const press = async (text) => {
-      document.body.querySelectorAll("button").find((b) => b.textContent === text).click();
-      await settle();
+      await click(document.body.querySelectorAll("button").find((b) => b.textContent === text));
     };
     return { press, send, state };
   }
@@ -644,8 +640,7 @@ describe("a token send's Review", () => {
       const busy = visibleText(document.body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" }) !== "";
       pastClickGuard();
       // Its Confirm, whatever it says: the one button at the Review's end.
-      document.body.querySelector(".review-actions button").click();
-      await settle();
+      await click(document.body.querySelector(".review-actions button"));
       return [sent[0]?.params.gas?.price, busy];
     };
     try {
@@ -687,13 +682,11 @@ describe("a token send's Review", () => {
       const confirm = document.body.querySelector(".review-actions button");
       const sends = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX");
 
-      confirm.click();
-      await settle();
+      await click(confirm);
       expect([sends(), state.route, confirm.disabled]).toEqual([[], "asset_token_confirm", false]);
 
       pastClickGuard();
-      confirm.click();
-      await settle();
+      await click(confirm);
       expect(sends()).toHaveLength(1);
       expect(state.route).toBe("sent");
     } finally {

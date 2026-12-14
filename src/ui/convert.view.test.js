@@ -1,3 +1,4 @@
+import { click, exactly } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";
@@ -45,7 +46,6 @@ describe("shield and unshield", () => {
   const confirm = () => body().querySelector(".review-actions button");
   // A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed
   // by more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-  const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
   // The most a fee can be, as the form says it under the amount: "up to 0.05 DUSK", never 10.05 or −0.05.
   const upTo = (text) => new RegExp(`\\bup to ${exactly(text).source}`, "i");
   // What a Review says, each in its own place: the amount, a row's value by its label, the fee and the total.
@@ -123,8 +123,7 @@ describe("shield and unshield", () => {
     expect(visibleText(body().querySelector(".amount-fee-note"))).toMatch(upTo("0.15 DUSK"));
     button("Max").click();
     expect(body().querySelector("input.amount-field__input").value).toBe("1482.7883");
-    button("Review").click();
-    await settle();
+    await click(button("Review"));
     // The fee at most, and the total at most.
     expect(reviewed()).toMatchObject({ fee: "up to 0.15 DUSK", total: "up to 1,482.9383 DUSK" });
   });
@@ -160,8 +159,7 @@ describe("shield and unshield", () => {
       // Whether it says the network is busy.
       const busy = visibleText(body().querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" }) !== "";
       pastClickGuard();
-      confirm().click();
-      await settle();
+      await click(confirm());
       return [sent[0]?.params.gas?.price, busy];
     };
     expect(await priceSent({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] })).toEqual(["1", false]);

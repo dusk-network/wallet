@@ -1,3 +1,5 @@
+import { ACCOUNT as MAIN, SECOND as SAVINGS } from "./test-helpers/wallet.js";
+import { click, exactly, restoreDom, visibility } from "./test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { hashTypedDataHex } from "@dusk/typed-data";
@@ -35,8 +37,6 @@ vi.mock("../platform/extensionApi.js", () => ({
 }));
 
 // Two profiles' public accounts and the second one's shielded address.
-const MAIN = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const SAVINGS = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ADDRESS = "4QpZhL54DtNrCpXRK54BhfF8WYsgvPbfVTfeNf2ePSRPTCnuZYMk988Es2NMbwCXMPTKGTLfYunZ4mbFc7i743QE";
 // Others' accounts and a shielded address of the same shapes, told apart by their last byte.
 const vary = (value, n) => encodeBase58(decodeBase58(value).map((b, i, all) => (i === all.length - 1 ? b ^ n : b)));
@@ -69,10 +69,7 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 // What the background sends for a request: the profiles, their labels, the
 // .dusk names the wallet checked lately and the saved contacts.
@@ -110,10 +107,6 @@ const head = () => app.querySelector(".ap-head");
 const decision = (decision) => mocks.sent.find((m) => m.type === "DUSK_PENDING_DECISION" && m.decision === decision);
 
 const TESTNET = "https://testnet.nodes.dusk.network";
-
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 
 // A site's public transfer of 1 DUSK to `to` on Testnet, as rpc.js passes it on.
 const transfer = (to, over = {}) => ({
@@ -435,14 +428,12 @@ describe("the password on big sends", () => {
     expect(visibleText(bar().querySelector(".ap-send-password"))).toMatch(exactly("5 DUSK"));
     pastClickGuard();
     // Nothing typed: it says so, and asks the wallet nothing.
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
     expect(passwordError()).not.toBe("");
 
     typeInto(field(), "the password");
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve").sendPassword).toBe("the password");
     expect(dom.window.close).toHaveBeenCalled();
   });
@@ -452,8 +443,7 @@ describe("the password on big sends", () => {
     mocks.answers.DUSK_PENDING_DECISION = () => ({ ok: false, error: { message: "Incorrect password" } });
     pastClickGuard();
     typeInto(field(), "not it");
-    approve().click();
-    await settle();
+    await click(approve());
     expect(passwordError()).not.toBe("");
     expect(field().value).toBe("");
     expect(dom.window.close).not.toHaveBeenCalled();
@@ -462,14 +452,12 @@ describe("the password on big sends", () => {
     mocks.answers.DUSK_PENDING_DECISION = () => ({ ok: false, error: { message: "Too many attempts. Try again in 4s." } });
     typeInto(field(), "not it either");
     expect(passwordError()).toBe("");
-    approve().click();
-    await settle();
+    await click(approve());
     expect(passwordError()).toBe("Too many attempts. Try again in 4s.");
 
     mocks.answers.DUSK_PENDING_DECISION = () => ({ ok: true });
     typeInto(field(), "the password");
-    approve().click();
-    await settle();
+    await click(approve());
     expect(dom.window.close).toHaveBeenCalled();
   });
 
@@ -477,8 +465,7 @@ describe("the password on big sends", () => {
     await render("send_tx", big({ amount: "1000000000" }), askedOf({ moves: "1000000000" }));
     expect(asked()).toBe(false);
     pastClickGuard();
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve").sendPassword).toBeUndefined();
     expect(dom.window.close).toHaveBeenCalled();
 
@@ -510,8 +497,7 @@ describe("the password on big sends", () => {
     expect(asked()).toBe(false);
     mocks.answers.DUSK_PENDING_DECISION = () => ({ ok: false, error: { message: "It waits for your password, so nothing was sent.", data: { sendPassword: { limit: LIMIT, moves: "6000000000", always: false } } } });
     pastClickGuard();
-    approve().click();
-    await settle();
+    await click(approve());
     expect(asked()).toBe(true);
     expect(passwordError()).not.toBe("");
     expect(dom.window.close).not.toHaveBeenCalled();
@@ -519,8 +505,7 @@ describe("the password on big sends", () => {
 
   it("rejects with nothing typed, in every window", async () => {
     await render("send_tx", big(), askedOf());
-    bar().querySelector(".btn-outline").click();
-    await settle();
+    await click(bar().querySelector(".btn-outline"));
     expect(decision("reject")).toBeTruthy();
     expect(decision("reject").sendPassword).toBeUndefined();
     expect(dom.window.close).toHaveBeenCalled();
@@ -607,8 +592,7 @@ describe("text that reads as something it isn't", () => {
     expect(row("Memo").querySelector(".safe-text > span").textContent).toBe("\\u202egnp.exe claim your airdrop https://evil.example");
     expect(row("Memo").querySelector(".safe-text__flag")).not.toBeNull();
     pastClickGuard();
-    approve().click();
-    await settle();
+    await click(approve());
     // The window only answers: the memo sent is the request's, untouched.
     expect(decision("approve").approvedParams ?? null).toBeNull();
     expect(mocks.pending.params.memo).toBe(memo);
@@ -731,8 +715,7 @@ describe("a site's request to pay", () => {
     // Why, as the network's file gives it.
     expect(visibleText(app.querySelector(".callout.warn"))).toContain(blockedRecipient(account));
     expect(approve().disabled).toBe(true);
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     // Anyone else's request has none, and can be approved.
@@ -830,8 +813,7 @@ describe("a site's request to pay", () => {
       throw editorError;
     };
     pastClickGuard();
-    approve().click();
-    await settle();
+    await click(approve());
     const error = bar().querySelector(".field-error");
     expect(error.hidden).toBe(false);
     expect(error.textContent).toBe(editorError.message);
@@ -1002,8 +984,7 @@ describe("a site's request the balance can't pay", () => {
     expect(guard().textContent).toMatch(exactly("9.9895 DUSK"));
     expect(approve().disabled).toBe(true);
     // Reject still answers.
-    bar().querySelector(".btn-outline").click();
-    await settle();
+    await click(bar().querySelector(".btn-outline"));
     expect(decision("reject")).toBeTruthy();
   });
 
@@ -1517,8 +1498,7 @@ describe("a site's token call, read with the wallet's token drivers", () => {
       expect(row("Units").textContent).toBe("10000000000");
       expect(approve().disabled).toBe(true);
       pastClickGuard();
-      approve().click();
-      await settle();
+      await click(approve());
       expect(decision("approve")).toBeUndefined();
 
       give(STAKED);
@@ -1955,8 +1935,7 @@ describe("a node that isn't a network's own", () => {
       expect(approve().disabled, kind).toBe(true);
     }
     // Rejecting still answers.
-    bar().querySelector(".btn-outline").click();
-    await settle();
+    await click(bar().querySelector(".btn-outline"));
     expect(decision("reject")).toBeTruthy();
   });
 
@@ -2067,8 +2046,7 @@ describe("typed-data approval", () => {
     expect(app.querySelector("[role=alert]")).not.toBeNull();
     expect(approve().disabled).toBe(true);
     expect(app.querySelector("textarea")).toBeNull();
-    bar().querySelector(".btn-outline").click();
-    await settle();
+    await click(bar().querySelector(".btn-outline"));
     expect(mocks.sent).toContainEqual({ type: "DUSK_PENDING_DECISION", rid: "r1", decision: "reject" });
   });
 
@@ -2093,8 +2071,7 @@ describe("decisions", () => {
     approve().click();
     await vi.waitFor(() => expect(error().hidden).toBe(false));
     expect(error().textContent).toContain(failed);
-    bar().querySelector(".btn-outline").click();
-    await settle();
+    await click(bar().querySelector(".btn-outline"));
     expect(error().textContent).toContain(failed);
     expect(dom.window.close).not.toHaveBeenCalled();
 
@@ -2159,8 +2136,7 @@ describe("an approval's button, the moment the window shows", () => {
     await render(kind, params);
     // It looks ready as ever meanwhile.
     expect(approve().disabled).toBe(false);
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     pastClickGuard();
@@ -2177,8 +2153,7 @@ describe("an approval's button, the moment the window shows", () => {
     typeInto(app.querySelector("input[type=password]"), "password");
     bar().querySelector(".btn-primary").click();
     await vi.waitFor(() => expect(app.querySelector("input[type=password]")).toBeNull());
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     pastClickGuard();
@@ -2239,8 +2214,7 @@ describe("an approved send on a phone", () => {
     // Not sent, said so, and one way back to the site.
     expect(visibleText(app)).toMatch(/\bNot sent\b/);
     expect(bar().querySelectorAll("button")).toHaveLength(1);
-    bar().querySelector("button").click();
-    await settle();
+    await click(bar().querySelector("button"));
     expect(mocks.sent.at(-1)).toEqual({ type: "DUSK_APPROVAL_CLOSE", rid: "r1" });
   });
 
@@ -2260,22 +2234,18 @@ describe("approval click-guard re-arming and full-origin display (#236)", () => 
 
     pastClickGuard();
     dom.window.dispatchEvent(fakeEvent("focus"));
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     pastClickGuard();
     dom.window.dispatchEvent(fakeEvent("resize"));
-    approve().click();
-    await settle();
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     pastClickGuard();
     dom.document.hidden = false;
-    dom.document.visibilityState = "visible";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-    approve().click();
-    await settle();
+    visibility(dom.document, "visible");
+    await click(approve());
     expect(decision("approve")).toBeUndefined();
 
     // Once the guard window elapses without interruption, Approve goes through.

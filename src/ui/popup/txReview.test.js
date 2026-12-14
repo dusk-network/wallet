@@ -1,3 +1,4 @@
+import { click, messages } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the Review: it defines HTMLElement for the gas editor.
@@ -67,7 +68,7 @@ async function review({ sendTx = async () => ({ ok: true, result: { hash: "ab".r
       confirm.dispatchEvent(fakeEvent("click"));
       await settle();
     },
-    sent: () => actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX"),
+    sent: () => messages(actions.send, "DUSK_UI_SEND_TX"),
   };
 }
 
@@ -76,8 +77,7 @@ describe("a Review's Confirm", () => {
     const t = await review({ sendTx: () => new Promise(() => {}) });
     t.gasEditor.setGas({ limit: "3000000", price: "2" });
     t.confirm.click();
-    t.confirm.click();
-    await settle();
+    await click(t.confirm);
     expect(t.sent().map((m) => m.params.gas)).toEqual([{ limit: "3000000", price: "2" }]);
     expect(t.draft.gas).toEqual({ limit: "3000000", price: "2" });
     expect(t.state.sent.feeCapLux).toBe("6000000");
@@ -191,8 +191,7 @@ describe("a Review's Confirm", () => {
     expect(t.sent()).toEqual([]);
 
     // Cancelling the password prompt leaves the user on Review with Confirm usable again.
-    body.querySelector(".send-password [data-back]").click();
-    await settle();
+    await click(body.querySelector(".send-password [data-back]"));
     expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", false]);
   });
 
@@ -274,8 +273,7 @@ describe("a Review's Confirm", () => {
     expect(redrawnConfirm.disabled).toBe(true);
 
     // Cancelling the dialog unlocks the currently mounted redrawn Confirm.
-    dialog.querySelector("[data-back]").click();
-    await settle();
+    await click(dialog.querySelector("[data-back]"));
     expect([t.sent(), redrawnConfirm.disabled]).toEqual([[], false]);
   });
 
@@ -347,8 +345,7 @@ describe("a Review's Confirm", () => {
     expect(dialog).not.toBeNull();
     const pw = dialog.querySelector("input[type=password]");
     pw.value = "the password";
-    dialog.querySelector(".btn-primary").click();
-    await settle();
+    await click(dialog.querySelector(".btn-primary"));
 
     expect(checks).toBe(2);
     expect(t.sent()).toEqual([]);

@@ -1,10 +1,10 @@
+import { restoreDom } from "../test-helpers/dom.js";
+import { SECOND as ACCOUNT } from "../test-helpers/wallet.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, press } from "../testing/fakeDom.js";
 import { nameAddressChoice } from "./NameAddressChoice.js";
 
-const ACCOUNT =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ADDRESS =
   "4QpZhL54DtNrCpXRK54BhfF8WYsgvPbfVTfeNf2ePSRPTCnuZYMk988Es2NMbwCXMPTKGTLfYunZ4mbFc7i743QE";
 
@@ -14,9 +14,7 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 function choice(opts = {}) {
   const onChoose = vi.fn();

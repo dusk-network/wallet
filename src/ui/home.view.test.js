@@ -1,3 +1,4 @@
+import { exactly } from "./test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installFakeDom, visibleText } from "./testing/fakeDom.js";
@@ -7,9 +8,6 @@ import { homeView } from "./popup/views/home.js";
 vi.mock("./popup/views/assets.js", () => ({ assetsSectionsView: () => [], ensureAssetsLoaded: () => undefined }));
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Everything a screen gives away: all its text, shown or not, and each element's title and aria-label.
 const everything = (root) => [root.textContent, ...[root, ...root.querySelectorAll("*")].flatMap((el) => [el.getAttribute("title"), el.getAttribute("aria-label")])].filter(Boolean).join("\n");
 

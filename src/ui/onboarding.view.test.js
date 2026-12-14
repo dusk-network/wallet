@@ -1,3 +1,4 @@
+import { click, exactly, mainButton, restoreDom, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
@@ -28,9 +29,7 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 function show(nodes) {
   dom.document.body.replaceChildren(...nodes);
@@ -40,7 +39,6 @@ function show(nodes) {
 const field = (body, name) => body.querySelectorAll("input").find((i) => accessibleName(i) === name);
 // A screen's buttons by what they do, not what they say: its main one (primary or destructive), Back, the
 // outline one beside the main one (Skip for now, Use fingerprint), and a dialog's yes.
-const mainButton = (body) => body.querySelectorAll("button.btn-primary, button.btn-destructive").find(isShown);
 const backButton = (body) => body.querySelector(".subnav-back");
 const outlineButton = (body) => body.querySelector("button.btn-outline");
 const dialogYes = () => dom.document.body.querySelectorAll("[role=alertdialog] button").find((b) => !b.hasAttribute("data-back"));
@@ -53,9 +51,6 @@ const describedBy = (el) =>
 const errorOf = (el) => describedBy(el).find((n) => n.classList.contains("field-error"))?.textContent ?? "";
 // The numbers a sentence names, in order: the words it means, or a count.
 const numbersIn = (text) => text.match(/\d+/g) ?? [];
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Says a phrase isn't valid, in its key words ("isn't a valid recovery phrase"), and never that it is one.
 const notValid = (text) => {
   expect(text).toMatch(/\b(?:isn['’]t|is not) a valid\b|\binvalid\b/i);
@@ -78,28 +73,24 @@ describe("setting up and unlocking", () => {
     const pwd2 = field(body, "Confirm password");
 
     typeInto(pwd, "short");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect([errorOf(pwd), pwd.getAttribute("aria-invalid")]).toEqual([expect.stringMatching(exactly("8 characters")), "true"]);
     // Typing again clears it.
     typeInto(pwd, "long enough");
     expect([errorOf(pwd), pwd.getAttribute("aria-invalid")]).toEqual(["", null]);
 
     typeInto(pwd2, "something else");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(pwd2)).not.toBe("");
 
     typeInto(pwd2, "long enough");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     const agree = body.querySelector("input[type=checkbox]");
     expect(errorOf(agree)).not.toBe("");
     expect(state.route).toBe("onboard_create_password");
 
     agree.checked = true;
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(state.route).toBe("onboard_create_phrase");
     expect(state.onboard.password).toBe("long enough");
   });
@@ -111,8 +102,7 @@ describe("setting up and unlocking", () => {
     const group = body.querySelector("[role=group]");
 
     // Nothing typed: said under the words.
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(group)).not.toBe("");
 
     // A whole phrase put in at once is checked then, before Import: not a valid phrase, naming no word or count.
@@ -120,15 +110,13 @@ describe("setting up and unlocking", () => {
     const checksum = errorOf(group);
     notValid(checksum);
     expect(numbersIn(checksum)).toEqual([]);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(group)).toBe(checksum);
 
     // A word missing, on Import: which one.
     typeInto(field(body, "Word 1"), MNEMONIC);
     typeInto(field(body, "Word 4"), "");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     const missing = errorOf(group);
     expect(missing).toMatch(/missing/i);
     expect(numbersIn(missing)).toEqual(["4"]);
@@ -137,8 +125,7 @@ describe("setting up and unlocking", () => {
     typeInto(field(body, "Word 1"), MNEMONIC);
     typeInto(field(body, "Password"), "long enough");
     typeInto(field(body, "Confirm password"), "long enough");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(group)).toBe("");
     expect(acts.send).toHaveBeenCalledWith({ type: "DUSK_UI_CREATE_WALLET", mnemonic: MNEMONIC, password: "long enough" });
     expect(state.route).toBe("home");
@@ -154,8 +141,7 @@ describe("setting up and unlocking", () => {
       typeKeys(`${MNEMONIC} `, { as });
       typeInto(field(body, "Password"), "long enough");
       typeInto(field(body, "Confirm password"), "long enough");
-      mainButton(body).click();
-      await settle();
+      await click(mainButton(body));
       expect(errorOf(body.querySelector("[role=group]")), as).toBe("");
       expect(acts.send, as).toHaveBeenCalledWith({ type: "DUSK_UI_CREATE_WALLET", mnemonic: MNEMONIC, password: "long enough" });
     }
@@ -185,15 +171,13 @@ describe("setting up and unlocking", () => {
 
     // Lena's: nothing checked, and nothing said, till every box holds a word.
     expect(mainButton(body).disabled).toBe(true);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(body.querySelectorAll("[role=alert]").filter(isShown)).toEqual([]);
     // One word wrong, then three made up: said, and nothing else; no word of the phrase, and nothing made.
     const words = MNEMONIC.split(" ");
     for (const typed of [places.map((p, i) => (i === 1 ? "zoo" : words[p - 1])), ["kiwi", "lemon", "cabin"]]) {
       wordBoxes(body).forEach((input, i) => typeInto(input, typed[i]));
-      mainButton(body).click();
-      await settle();
+      await click(mainButton(body));
       const said = body.querySelectorAll("[role=alert]").filter(isShown).map((el) => el.textContent);
       expect(said).toEqual([expect.stringMatching(/\bdoesn['’]t match\b/i)]);
       expect(said).toEqual([RECOVERY_WORDS_MISMATCH]);
@@ -208,8 +192,7 @@ describe("setting up and unlocking", () => {
 
     // Show my recovery words, apart: back to the words, hidden till Reveal, with nothing said over them.
     for (const input of wordBoxes(body)) typeInto(input, "zoo");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     body.querySelector(".words-show").click();
     expect([state.route, state.onboard.reveal]).toEqual(["onboard_create_phrase", false]);
     const phrase = show(onboardingCreatePhraseView({ state, actions: acts }));
@@ -220,8 +203,7 @@ describe("setting up and unlocking", () => {
     mainButton(phrase).click();
     body = show(onboardingCreateConfirmView({ state, actions: acts }));
     fillChecked(body, MNEMONIC);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(acts.send).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_CREATE_WALLET", mnemonic: MNEMONIC }));
     // Said once: that they match, not that they don't.
     expect(acts.showToast).toHaveBeenCalledTimes(1);
@@ -242,8 +224,7 @@ describe("setting up and unlocking", () => {
     typeInto(wordBoxes(body)[0], "abandon");
     for (const away of [
       () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       },
       () => dom.window.dispatchEvent(fakeEvent("pagehide")),
       () => dom.window.dispatchEvent(fakeEvent("blur")),
@@ -253,8 +234,7 @@ describe("setting up and unlocking", () => {
       expect([grid.classList.contains("is-hidden"), show_.getAttribute("aria-pressed")]).toEqual([false, "true"]);
       away();
       expect([grid.classList.contains("is-hidden"), show_.getAttribute("aria-pressed")]).toEqual([true, "false"]);
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       expect(grid.classList.contains("is-hidden")).toBe(true);
     }
   });
@@ -263,8 +243,7 @@ describe("setting up and unlocking", () => {
     const state = { route: "onboard_create_confirm", onboard: { ...onboard(), checkPlaces: [3, 6, 9] } };
     const acts = actions();
     const body = show(onboardingCreateConfirmView({ state, actions: acts }));
-    outlineButton(body).click();
-    await settle();
+    await click(outlineButton(body));
     expect(acts.send).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_CREATE_WALLET", mnemonic: MNEMONIC, fresh: true }));
     expect(acts.showToast).not.toHaveBeenCalled();
     expect([state.route, state.onboard.mnemonic]).toEqual(["home", null]);
@@ -278,8 +257,7 @@ describe("setting up and unlocking", () => {
     expect(visibleText(body.querySelector(".auth-lead"))).toMatch(/remov/i);
     const group = body.querySelector("[role=group]");
     typeInto(field(body, "Word 1"), MNEMONIC.replace("about", "abandon"));
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     // Not a valid phrase, naming no word or count, and nothing restored.
     const checksum = errorOf(group);
     notValid(checksum);
@@ -289,8 +267,7 @@ describe("setting up and unlocking", () => {
     typeInto(field(body, "Word 1"), MNEMONIC);
     typeInto(field(body, "New password"), "long enough");
     typeInto(field(body, "Confirm password"), "long enough");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(acts.send).toHaveBeenCalledWith({ type: "DUSK_UI_RESTORE_WALLET", mnemonic: MNEMONIC, password: "long enough" });
     expect(state.route).toBe("home");
     expect(JSON.stringify(state)).not.toContain("long enough");
@@ -306,8 +283,7 @@ describe("a new recovery phrase", () => {
     typeInto(field(body, "Password"), "long enough");
     typeInto(field(body, "Confirm password"), "long enough");
     body.querySelector("input[type=checkbox]").checked = true;
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(state.route).toBe("onboard_create_phrase");
   };
 
@@ -315,8 +291,7 @@ describe("a new recovery phrase", () => {
   it("hides its revealed words the moment the page is hidden, left or loses the focus, till Reveal again", () => {
     for (const away of [
       () => {
-        dom.document.visibilityState = "hidden";
-        dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+        visibility(dom.document, "hidden");
       },
       () => dom.window.dispatchEvent(fakeEvent("pagehide")),
       () => dom.window.dispatchEvent(fakeEvent("blur")),
@@ -332,8 +307,7 @@ describe("a new recovery phrase", () => {
       expect([blurred(body), state.onboard.reveal]).toEqual([true, false]);
       expect(acts.render).toHaveBeenCalled();
       // Back in sight, drawn again: still hidden, Copy off, till Reveal.
-      dom.document.visibilityState = "visible";
-      dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+      visibility(dom.document, "visible");
       const again = show(onboardingCreatePhraseView({ state, actions: acts }));
       const [reveal, copy] = again.querySelectorAll(".phrase-tools button");
       expect([blurred(again), reveal.disabled, copy.disabled]).toEqual([true, false, true]);
@@ -358,8 +332,7 @@ describe("a new recovery phrase", () => {
     hold.dispatchEvent(fakeEvent("pointerup", { button: 0, pointerId: 1 }));
     expect(blurred()).toBe(true);
     hold.dispatchEvent(fakeEvent("pointerdown", { button: 0, pointerId: 2 }));
-    dom.document.visibilityState = "hidden";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(dom.document, "hidden");
     expect([blurred(), acts.render.mock.calls.length]).toEqual([true, 0]);
   });
 
@@ -391,8 +364,7 @@ describe("a new recovery phrase", () => {
     state.route = "onboard_create_confirm";
     const confirm = show(onboardingCreateConfirmView({ state, actions: acts }));
     fillChecked(confirm, first);
-    mainButton(confirm).click();
-    await settle();
+    await click(mainButton(confirm));
     expect(acts.send).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_CREATE_WALLET", mnemonic: first }));
     expect(state.onboard.mnemonic).toBeNull();
     expect(JSON.stringify(state)).not.toContain(first);
@@ -436,8 +408,7 @@ describe("a new recovery phrase", () => {
     const confirm = show(onboardingCreateConfirmView({ state, actions: acts, adding: true }));
     fillChecked(confirm, second);
     typeInto(confirm.querySelector(SHARED_PASSWORD), "password123");
-    mainButton(confirm).click();
-    await settle();
+    await click(mainButton(confirm));
     expect(state.route).toBe("home");
     expect(JSON.stringify(state)).not.toContain(second);
   });
@@ -457,15 +428,13 @@ describe("adding a wallet beside the ones here", () => {
     const pwd = body.querySelector(SHARED_PASSWORD);
 
     fillChecked(body, MNEMONIC);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(pwd)).not.toBe("");
     expect(acts.send).not.toHaveBeenCalled();
 
     typeInto(pwd, "password123");
     fillChecked(body, MNEMONIC);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     // A phrase made here: the wallet sets its shielded checkpoint as it adds it.
     expect(acts.send).toHaveBeenCalledWith({ type: "DUSK_UI_ADD_WALLET", mnemonic: MNEMONIC, password: "password123", fresh: true });
     // What the wallet said, under the password, and the password gone.
@@ -474,8 +443,7 @@ describe("adding a wallet beside the ones here", () => {
     reply = { ok: true };
     typeInto(pwd, "password123");
     fillChecked(body, MNEMONIC);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect([state.route, state.onboard.mnemonic]).toEqual(["home", null]);
     expect(JSON.stringify(state)).not.toContain("password123");
     expect(acts.send.mock.calls.map(([m]) => m.type)).toEqual(["DUSK_UI_ADD_WALLET", "DUSK_UI_ADD_WALLET"]);
@@ -487,15 +455,12 @@ describe("adding a wallet beside the ones here", () => {
     const body = show(onboardingImportView({ state, actions: acts, adding: true, ov: TWO }));
     typeInto(field(body, "Word 1"), MNEMONIC);
     typeInto(body.querySelector(SHARED_PASSWORD), "password123");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(acts.send).toHaveBeenCalledWith({ type: "DUSK_UI_ADD_WALLET", mnemonic: MNEMONIC, password: "password123" });
     expect(errorOf(body.querySelector("[role=group]"))).toBe(DUP);
     expect(state.route).toBe("wallet_add_import");
-    backButton(body).click();
-    await settle();
-    dialogYes().click();
-    await settle();
+    await click(backButton(body));
+    await click(dialogYes());
     expect(state.route).toBe("wallet_add");
   });
 });
@@ -517,18 +482,15 @@ describe("removing a wallet, and a new password", () => {
     // Which wallet: by its name, then its first profile's account, as names can be alike.
     expect(visibleText(body.querySelector(".settings-profile-line"))).toMatch(/^Savings\b.*\bacct2$/);
     const pwd = body.querySelector(SHARED_PASSWORD);
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(pwd)).not.toBe("");
     expect(acts.send).not.toHaveBeenCalled();
 
     typeInto(pwd, "wrong one");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(pwd)).toBe("Incorrect password");
     typeInto(pwd, "password123");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(acts.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_REMOVE_WALLET", walletKey: "k2", password: "password123" });
     expect([state.route, state.walletRemove]).toEqual(["options", null]);
   });
@@ -546,36 +508,30 @@ describe("removing a wallet, and a new password", () => {
     const [current, next, again] = ["Current password", "New password", "Confirm password"].map((name) => field(body, name));
     typeInto(current, "password123");
     typeInto(next, "short");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(next)).toMatch(exactly("8 characters"));
     typeInto(next, "a new password");
     typeInto(again, "another one");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(again)).not.toBe("");
     // The one it has already changes nothing, so it's said: of the current one, not of its length.
     typeInto(next, "password123");
     typeInto(again, "password123");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(next)).toMatch(/current/i);
     expect(errorOf(next)).not.toMatch(exactly("8 characters"));
     expect(acts.send).not.toHaveBeenCalled();
 
     typeInto(next, "a new password");
     typeInto(again, "a new password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(errorOf(current)).toBe("Incorrect password");
-    mainButton(body).click();
-    await settle();
+    await click(mainButton(body));
     expect(acts.send).toHaveBeenLastCalledWith({ type: "DUSK_UI_CHANGE_PASSWORD", password: "password123", newPassword: "a new password" });
     expect(state.route).toBe("options");
     expect(JSON.stringify(state)).not.toContain("password");
   });
 });
-
 
 // Marek's, in Firefox for Android: leaving Import, Firefox offered to keep a
 // recovery word's box as a password; Chen's: its "Use strong password?" came
@@ -663,10 +619,8 @@ describe("fingerprint unlock", () => {
     const { asked } = phone({ on: true, unlock: { ok: false, reason: "password" } });
     show(lockedView({ state: {}, actions: actions() }));
     await vi.waitFor(() => expect(asked.filter(([action]) => action === "unlock")).toHaveLength(1));
-    dom.document.visibilityState = "hidden";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
-    dom.document.visibilityState = "visible";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(dom.document, "hidden");
+    visibility(dom.document, "visible");
     await vi.waitFor(() => expect(asked.filter(([action]) => action === "unlock")).toHaveLength(2));
   });
 

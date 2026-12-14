@@ -1,3 +1,4 @@
+import { restoreDom, visibility } from "../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CLICK_GUARD_MS, guarded, screenShown } from "./clickGuard.js";
@@ -11,10 +12,7 @@ beforeEach(() => {
   dom = installFakeDom();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreDom);
 
 describe("clickGuard", () => {
   it("ignores clicks within CLICK_GUARD_MS of screenShown and allows clicks after", () => {
@@ -107,14 +105,12 @@ describe("clickGuard", () => {
     pastClickGuard();
 
     dom.document.hidden = true;
-    dom.document.visibilityState = "hidden";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(dom.document, "hidden");
     handler(fakeEvent("click", { isTrusted: true }));
     expect(onClick).toHaveBeenCalledTimes(1);
 
     dom.document.hidden = false;
-    dom.document.visibilityState = "visible";
-    dom.document.dispatchEvent(fakeEvent("visibilitychange"));
+    visibility(dom.document, "visible");
 
     const blocked = fakeEvent("click", { isTrusted: true });
     handler(blocked);

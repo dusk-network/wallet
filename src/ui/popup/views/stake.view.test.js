@@ -1,3 +1,6 @@
+import { mountView } from "../../test-helpers/view.js";
+import { ACCOUNT, SECOND as OTHER, dusk } from "../../test-helpers/wallet.js";
+import { click, exactly, memoryStorage, messages } from "../../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
@@ -13,7 +16,7 @@ import { GAS_PRICE_BUSY } from "../../../shared/txDefaults.js";
 import { stakeConfirmView, stakeFormView, stDuskRateText } from "./stake.js";
 import { SOZU_UNSTAKE_LINE, sozuConfirmView } from "./sozu.js";
 import { screenShown } from "../../lib/clickGuard.js";
-import { reviewOf, sentView } from "./sent.js";
+import { sentView } from "./sent.js";
 import { switchContext } from "../context.js";
 
 // The profile's verified name, as the header shows it: none unless a test gives one.
@@ -35,11 +38,6 @@ vi.mock("@dusk-network/app-core/sozu", async (importOriginal) => ({
   nativeRewards: vi.fn(async () => null),
 }));
 
-const ACCOUNT =
-  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
-const OTHER =
-  "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const dusk = (n) => (BigInt(n) * 1_000_000_000n).toString();
 const POOL = `${"72".repeat(32)}`;
 const ST_DUSK = `${"5d".repeat(32)}`;
 
@@ -139,61 +137,24 @@ let gasAnswer = MEDIAN_ONE;
 // render. Sozu's status, read again before a stake is sent, is the one Staking
 // holds, unless `sozuStatus` gives what the node says by then.
 function popup(state, overview = ov(), { sozuStatus, rewardRate = null, stakingFigures = null } = {}) {
-  const actions = {
-    send: vi.fn(async (message) => {
-      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return gasAnswer;
-      if (message.type === "DUSK_UI_GET_REWARD_RATE") return { ok: true, result: rewardRate };
-      if (message.type === "DUSK_UI_GET_STAKING_FIGURES") return { ok: true, result: stakingFigures };
-      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ab".repeat(32) } };
-      if (message.type === "DUSK_UI_GET_SOZU_STATUS") {
-        const st = state.sozu;
-        return { ok: true, result: sozuStatus ? await sozuStatus() : { ...st?.status, pool: st?.pool, position: st?.position } };
-      }
-      return {};
-    }),
-    render: vi.fn(async () => draw()),
-    showToast: vi.fn(),
-    announce: vi.fn(),
-  };
-  const draw = () => {
-    const view =
-      state.route === "stake_confirm"
-        ? stakeConfirmView
-        : state.route === "sozu_confirm"
-          ? sozuConfirmView
-          : state.route === "sent"
-            ? sentView
-            : state.route === "stake"
-              ? stakeFormView
-              : () => [];
-    // What the screen is drawn for, as render() gives it (reviewOf).
-    body.replaceChildren(...view(overview, { state, actions: { ...actions, review: reviewOf(overview, state) } }));
-  };
-  draw();
-  return { actions, draw };
-}
-
-// What the wallet keeps on this device between popups.
-function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-  };
+  const screens = { stake: stakeFormView, stake_confirm: stakeConfirmView, sozu_confirm: sozuConfirmView, sent: sentView };
+  return mountView(state, overview, screens, async (message) => {
+    if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return gasAnswer;
+    if (message.type === "DUSK_UI_GET_REWARD_RATE") return { ok: true, result: rewardRate };
+    if (message.type === "DUSK_UI_GET_STAKING_FIGURES") return { ok: true, result: stakingFigures };
+    if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ab".repeat(32) } };
+    if (message.type === "DUSK_UI_GET_SOZU_STATUS") {
+      const st = state.sozu;
+      return { ok: true, result: sozuStatus ? await sozuStatus() : { ...st?.status, pool: st?.pool, position: st?.position } };
+    }
+    return {};
+  });
 }
 
 const button = (text) => body.querySelectorAll("button").find((b) => isShown(b) && visibleText(b) === text);
 // A Review's own button (Confirm), whatever it says; none off a Review.
 const confirm = () => body.querySelectorAll(".review-actions .btnrow > button").find(isShown);
 
-// A figure exactly as written: not inside a longer number, not signed or bounded unless written so, and not followed by
-// more digits, letters or a decimal part (1.0025 ≠ 11.0025, 0.005 ≠ −0.005, 2,000,000 ≠ 2,000,000.5, BNB ≠ BNBX).
-const exactly = (text) => new RegExp(`(?<![\\d.,+\\-−<>≤≥~])(?<![+\\-−<>≤≥~]\\s)${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\dA-Za-z]|[.,]\\d)`);
 // Figures said in one line, each exactly so, in their order or in any; and a name on its own: Profile 2, never
 // Profile 20.
 const inOrder = (...texts) => new RegExp(texts.map((text) => exactly(text).source).join("[\\s\\S]*"));
@@ -716,8 +677,7 @@ describe("native staking", () => {
 
     // Review doesn't go on.
     const review = button("Review stake");
-    review.click();
-    await settle();
+    await click(review);
     expect(state.route).toBe("stake");
     expect(review.disabled).toBe(true);
 
@@ -769,8 +729,7 @@ describe("native staking", () => {
     button("Max").click();
     expect(field("Stake amount").value).toBe("1482.6383");
     expect(visibleText(body.querySelector(".amount-note"))).toMatch(inOrder("0.3 DUSK", "0.15", "0.15"));
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.15 DUSK")), expect.stringMatching(exactly("1,482.7883 DUSK"))]);
   });
 
@@ -780,8 +739,7 @@ describe("native staking", () => {
     popup(state, ov({ customGas: { limit: "2500000", price: "3" } }));
     button("Max").click();
     expect(field("Stake amount").value).toBe("1482.9008");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.0075 DUSK")), expect.stringMatching(exactly("1,482.9083 DUSK"))]);
     expect(confirm().disabled).toBe(false);
   });
@@ -843,8 +801,7 @@ describe("staking reviews", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
     popup(state, named());
     typeInto(field("Stake amount"), "1000");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     // From the profile's public balance, by the profile's name.
     names("From", "alice.dusk", /public/i);
     expect(rowValue("From")).not.toMatch(/shielded/i);
@@ -855,8 +812,7 @@ describe("staking reviews", () => {
   it("show what's staked to the last lux, as it will go", async () => {
     popup({ route: "stake", staking: staking(owner(), { screen: "native" }) }, named());
     typeInto(field("Stake amount"), "1000.123456789");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,000.123456789 DUSK");
   });
 
@@ -866,28 +822,24 @@ describe("staking reviews", () => {
 
     popup({ route: "stake", staking: staking(owner(), { screen: "native" }) }, two());
     typeInto(field("Stake amount"), "1000");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     names("From", "Savings", "alice.dusk");
 
     popup({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) }, two());
-    button("Unstake").click();
-    await settle();
+    await click(button("Unstake"));
     names("To", "Savings", "Profile 2");
     names("Owner", "alice.dusk");
 
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
     const app = popup(state, two());
     typeInto(field("Stake amount"), "50");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     names("From", "Savings", "alice.dusk");
     state.route = "stake";
     state.sozu.action = "withdraw";
     app.draw();
     typeInto(field("Unstake amount"), "5");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     names("To", "Savings", "alice.dusk");
   });
 
@@ -901,8 +853,7 @@ describe("staking reviews", () => {
         ["Claim rewards", "42 DUSK", "Claim"],
       ]) {
         popup({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) }, overview);
-        button(label).click();
-        await settle();
+        await click(button(label));
         expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.05 DUSK")), expect.stringMatching(exactly(back))]);
         expect([visibleText(body.querySelector(".balance-amount")), visibleText(confirm())]).toEqual([back, `${verb} ${back}`]);
       }
@@ -912,15 +863,13 @@ describe("staking reviews", () => {
     const liquid = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
     const app = popup(liquid, ov({ hideBalances: true }));
     typeInto(field("Unstake amount"), "5");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
     liquid.route = "stake";
     app.draw();
     button("Max").click();
     expect(field("Unstake amount").value).toBe("12");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("12 DUSK"))]);
     expect(visibleText(confirm())).toBe("Unstake 12 DUSK");
   });
@@ -928,8 +877,7 @@ describe("staking reviews", () => {
   it("name another owner", async () => {
     const state = { route: "stake", staking: staking(owner({ relatedStakes: [related()] })) };
     popup(state, named());
-    button("Unstake").click();
-    await settle();
+    await click(button("Unstake"));
     names("To", "Profile 2", /public/i);
     names("Owner", "Profile 1");
     // No node warning to unstake.
@@ -941,8 +889,7 @@ describe("staking reviews", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
     const app = popup(state, named());
     typeInto(field("Stake amount"), "50");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     // What it gets, and what that's worth now, in its own row.
     expect(reviewValue(/stDUSK/)).toMatch(inOrder("16.2357 stDUSK", "49.875 DUSK"));
     // The contract it calls, to check before Confirm: its ID as written, whole in its title, and whole with Copy.
@@ -950,16 +897,14 @@ describe("staking reviews", () => {
     const contract = body.querySelector(".sozu-contract");
     const id = contract.querySelector(".mono");
     expect([visibleText(id), id.title]).toEqual([`${pool.slice(0, 6)}…${pool.slice(-6)}`, pool]);
-    contract.querySelector("button").click();
-    await settle();
+    await click(contract.querySelector("button"));
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(pool);
 
     state.route = "stake";
     state.sozu.action = "withdraw";
     app.draw();
     typeInto(field("Unstake amount"), "5");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     names("To", "alice.dusk", /public/i);
     // The DUSK comes back at once, with no Sozu fee: said in its own words, which are the app's.
     const unstakeLine = body.querySelectorAll(".row > .stake-cap").map(visibleText).find((cap) => /no sozu fee/i.test(cap));
@@ -1187,8 +1132,7 @@ describe("liquid staking", () => {
     // An amount typed instead keeps nothing back.
     typeInto(field("Stake amount"), "100");
     expect(maxNote()).toBe("");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect(rowValue("Deposit fee")).toMatch(exactly("0.25 DUSK"));
   });
 
@@ -1253,8 +1197,7 @@ describe("liquid staking", () => {
     status.features = { maintenance: false, synchronization: true };
     app.draw();
     expect(warns(".sozu-sync", /synchroniz/i)).toBe(true);
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     expect(warns(".sozu-sync", /synchroniz/i)).toBe(true);
     expect(confirm().disabled).toBe(false);
 
@@ -1263,8 +1206,7 @@ describe("liquid staking", () => {
     state.sozu.action = "deposit";
     app.draw();
     typeInto(field("Stake amount"), "5");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     status.features = { maintenance: true, synchronization: false };
     app.draw();
     expect(warns(".review-actions > .field-error", /paused/i)).toBe(true);
@@ -1281,27 +1223,23 @@ describe("liquid staking", () => {
 
     let app = popup(liquid("deposit"));
     typeInto(field("Stake amount"), "5");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     let editor = body.querySelector("dusk-gas-editor");
     expect(String(editor.minLimit)).toBe("2500000");
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.005 DUSK")), expect.stringMatching(exactly("5.005 DUSK"))]);
     // Fields left empty send the stake's own gas.
     editor.setGas(null);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sentGas(app)).toEqual({ limit: "5000000", price: "1" });
 
     app = popup(liquid("withdraw"));
     typeInto(field("Unstake amount"), "5");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     editor = body.querySelector("dusk-gas-editor");
     expect(String(editor.minLimit)).toBe("4000000");
     // Lena's: "Total up to 0.01 DUSK" for the 5 coming back. What comes back, the fee apart.
     expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sentGas(app)).toEqual({ limit: "10000000", price: "1" });
   });
 
@@ -1310,10 +1248,9 @@ describe("liquid staking", () => {
     // What the node says when Confirm is pressed.
     let now = { ...sozu().status, pool: sozu().pool, position: sozu().position };
     const app = popup(state, ov(), { sozuStatus: () => now });
-    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     // What it gets and its worth now, in their row; the deposit fee, as a rate and in DUSK, in its own.
     const terms = () => [reviewValue(/stDUSK/), rowValue("Deposit fee")];
     const said = (gets, worth, rate, fee) => [expect.stringMatching(inOrder(gets, worth)), expect.stringMatching(allOf(rate, fee))];
@@ -1321,21 +1258,18 @@ describe("liquid staking", () => {
 
     // Sozu's manager raises the deposit fee to 5% meanwhile: nothing is sent, and the new figures show.
     now = { ...now, fees: { ...now.fees, deposit: { numerator: "5", denominator: "100" } } };
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
     expect(visibleText(body.querySelector(".sozu-changed"))).toMatch(/terms changed/i);
     expect(terms()).toEqual(said("30.9251 stDUSK", "95 DUSK", "5%", "5 DUSK"));
 
     // A Confirm pressed at once isn't for the new figures: it does nothing.
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
 
     // Confirmed again on those terms, a moment on: sent, and only the call goes.
     pastClickGuard();
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toHaveLength(1);
     expect(sent()[0].params).toMatchObject({ fnName: "sozu_stake", deposit: dusk(100), contractId: POOL });
     expect(sent()[0].params).not.toHaveProperty("termsChanged");
@@ -1345,10 +1279,9 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
     let now = { ...sozu().status, pool: sozu().pool, position: sozu().position };
     const app = popup(state, ov(), { sozuStatus: () => now });
-    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
 
     // Hold the replacement redraw (e.g. slow loadArrivals) while terms change to 5%.
@@ -1358,8 +1291,7 @@ describe("liquid staking", () => {
       finishRedraw = () => resolve(draw());
     }));
     now = { ...now, fees: { ...now.fees, deposit: { numerator: "5", denominator: "100" } } };
-    confirm().click();
-    await settle();
+    await click(confirm());
 
     // Even past the 500 ms click guard and across a gas refresh, the stale 0.25% Confirm stays locked.
     pastClickGuard();
@@ -1381,11 +1313,10 @@ describe("liquid staking", () => {
     expect(rowValue("Deposit fee")).toMatch(/5%/);
     expect(confirm().disabled).toBe(false);
     pastClickGuard();
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toHaveLength(1);
     // The pre-send terms check must always request a fresh node read (never SHARE_MS cache).
-    const statusCalls = app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_GET_SOZU_STATUS");
+    const statusCalls = messages(app.actions.send, "DUSK_UI_GET_SOZU_STATUS");
     expect(statusCalls.length).toBeGreaterThanOrEqual(2);
     expect(statusCalls.every((m) => m.fresh === true)).toBe(true);
   });
@@ -1394,14 +1325,12 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
     let resolveTerms;
     const app = popup(state, ov(), { sozuStatus: () => new Promise((resolve) => (resolveTerms = resolve)) });
-    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
 
     // Click Confirm -> readStakeTerms is pending.
-    confirm().click();
-    await settle();
+    await click(confirm());
 
     // Background redraw remounts Review while readStakeTerms is still pending (still showing 0.25%).
     app.draw();
@@ -1424,8 +1353,7 @@ describe("liquid staking", () => {
     expect(confirm().disabled).toBe(true);
     body.querySelector("dusk-gas-editor")?.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
     expect(confirm().disabled).toBe(true);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
 
     finishRedraw();
@@ -1438,31 +1366,27 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
     let now = null;
     const app = popup(state, ov(), { sozuStatus: () => now });
-    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
     const errors = () => body.querySelectorAll(".review-actions > .field-error").filter(isShown).map((e) => e.textContent);
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
 
     // Not read: said, that nothing was sent, and Confirm stays on to try again.
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
     expect(errors()).toEqual([expect.stringMatching(/nothing was sent/i)]);
     expect(confirm().disabled).toBe(false);
 
     // Partial/degraded hub response carrying a reason alongside fallback terms: also rejected.
     now = { ...sozu().status, pool: sozu().pool, position: sozu().position, reason: "Hub returned malformed pool ID" };
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
     expect(errors()).toEqual([expect.stringMatching(/nothing was sent/i)]);
     expect(confirm().disabled).toBe(false);
 
     // Paused: said, and Confirm goes off.
     now = { ...sozu().status, pool: sozu().pool, features: { maintenance: true, synchronization: false } };
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sent()).toEqual([]);
     expect(errors()).toEqual([expect.stringMatching(/paused/i)]);
     expect(confirm().disabled).toBe(true);
@@ -1478,11 +1402,9 @@ describe("liquid staking", () => {
       const held = new Promise((resolve) => (release = resolve));
       const app = popup(state, overview, { sozuStatus: () => held });
       typeInto(field("Stake amount"), "100");
-      button("Review stake").click();
-      await settle();
+      await click(button("Review stake"));
       const draft = state.sozuDraft;
-      confirm().click();
-      await settle();
+      await click(confirm());
       const messages = (type) => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === type);
       return {
         state,
@@ -1517,8 +1439,7 @@ describe("liquid staking", () => {
       const t = await lateCheck();
       body.querySelector(".subnav-back").click();
       typeInto(field("Stake amount"), "50");
-      button("Review stake").click();
-      await settle();
+      await click(button("Review stake"));
       expect(t.state.sozuDraft).not.toBe(t.draft);
       await t.answer();
       expect(t.sent()).toEqual([]);
@@ -1601,8 +1522,7 @@ describe("liquid staking", () => {
       confirm().click();
       t.app.draw();
       expect(confirm().disabled).toBe(true);
-      confirm().click();
-      await settle();
+      await click(confirm());
       expect(t.reads()).toBe(1);
       await t.answer();
       expect(t.reads()).toBe(1);
@@ -1616,14 +1536,12 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
     const app = popup(state, overview);
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     const draft = state.sozuDraft;
     body.querySelector("dusk-gas-editor").setGas({ limit: "6000000", price: "2" });
     // The switch has begun, with this Review still up.
     switchContext(state);
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(draft.gas).toBeUndefined();
     expect([state.route, state.sozuDraft]).toEqual(["stake", null]);
     noticeSays(SWITCHED);
@@ -1634,11 +1552,9 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
     const app = popup(state);
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     body.querySelector("dusk-gas-editor").setGas({ limit: "", price: "" });
-    confirm().click();
-    await settle();
+    await click(confirm());
     const sentTx = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
     expect(sentTx.params.gas).toEqual({ limit: "5000000", price: "1" });
     expect(state.sent.feeCapLux).toBe("5000000");
@@ -1658,8 +1574,7 @@ describe("liquid staking", () => {
       const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
       const app = popup(state, overview);
       typeInto(field("Stake amount"), "100");
-      button("Review stake").click();
-      await settle();
+      await click(button("Review stake"));
       expect(confirm().disabled).toBe(false);
 
       // The Review, left idle, is drawn again once the popup moved on: it
@@ -1681,8 +1596,7 @@ describe("liquid staking", () => {
       // The switch starts while the form shows, and Review stake is pressed
       // before the form is drawn again: its figures are for the old network.
       switchContext(state);
-      button("Review stake").click();
-      await settle();
+      await click(button("Review stake"));
       expect(confirm()).toBeUndefined();
       expect([state.route, state.sozuDraft]).toEqual(["stake", null]);
       noticeSays(SWITCHED);
@@ -1722,8 +1636,7 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: { ...base, status, action: "withdraw" } };
     popup(state);
     typeInto(field("Unstake amount"), "0.1");
-    button("Review unstake").click();
-    await settle();
+    await click(button("Review unstake"));
     expect(state.route).toBe("sozu_confirm");
     const editor = body.querySelector("dusk-gas-editor");
     editor.setGas({ limit: "10000000", price: "5" });
@@ -1782,10 +1695,8 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
     const app = popup(state);
     typeInto(field("Stake amount"), "100");
-    button("Review stake").click();
-    await settle();
-    confirm().click();
-    await settle();
+    await click(button("Review stake"));
+    await click(confirm());
     const sentTx = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
     expect(sentTx).toMatchObject({
       params: { kind: "contract_call", fnName: "sozu_stake", profileIndex: 0, deposit: dusk(100) },
@@ -1808,10 +1719,8 @@ describe("liquid staking", () => {
       };
       const app = popup(state, overview);
       typeInto(field(amount), "5");
-      button(review).click();
-      await settle();
-      confirm().click();
-      await settle();
+      await click(button(review));
+      await click(confirm());
       const sentTx = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
       expect(sentTx.params).toMatchObject({
         profileIndex: 1,
@@ -1832,8 +1741,7 @@ describe("what Max fills in, with Hide balances", () => {
       popup(state, overview);
       button("Max").click();
       const form = [field("Stake amount").value, ...[".amount-avail", ".sozu-terms", ".stake-estimate"].map((part) => visibleText(body.querySelector(part))), maxNotes()];
-      button("Review stake").click();
-      await settle();
+      await click(button("Review stake"));
       const review = [visibleText(body.querySelector(".balance-amount")), reviewValue(/stDUSK/), rowValue("Deposit fee"), gasTotal(), visibleText(confirm())];
       return { form, review, sends: state.sozuDraft.fnArgsAmountLux, page: body.textContent };
     };
@@ -1856,19 +1764,16 @@ describe("what Max fills in, with Hide balances", () => {
     button("Max").click();
     expect(field("Stake amount").value).toBe("1999.9");
     expect(maxNotes()).toEqual([expect.stringMatching(exactly("0.1 DUSK"))]);
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.9 DUSK");
     expect(gasTotal()).toMatch(exactly("1,999.95 DUSK"));
     expect(visibleText(confirm())).toBe("Stake 1,999.9 DUSK");
     expect(state.stakeDraft.amountLux).toBe("1999900000000");
 
     // And through Back to the form and Review again.
-    body.querySelector(".subnav-back").click();
-    await settle();
+    await click(body.querySelector(".subnav-back"));
     expect(field("Stake amount").value).toBe("1999.9");
-    button("Review stake").click();
-    await settle();
+    await click(button("Review stake"));
     expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.9 DUSK");
     expect(body.textContent).not.toContain("••••");
   });
@@ -1899,13 +1804,11 @@ describe("a staking Review's Confirm, the moment the Review is up", () => {
     expect(["stake_confirm", "sozu_confirm"]).toContain(review);
     const sends = () => app.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX");
 
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect([sends(), state.route, confirm().disabled]).toEqual([[], review, false]);
 
     pastClickGuard();
-    confirm().click();
-    await settle();
+    await click(confirm());
     expect(sends()).toHaveLength(1);
     expect(state.route).toBe("sent");
   });
@@ -1941,8 +1844,7 @@ describe("a staking Review's default gas price", () => {
       await settle();
       const busy = visibleText(body.querySelector("dusk-gas-editor .gas-busy") ?? { textContent: "" });
       pastClickGuard();
-      confirm().click();
-      await settle();
+      await click(confirm());
       const sent = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
       return [sent?.params.gas?.price, busy];
     };
