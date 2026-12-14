@@ -7,6 +7,7 @@ import { safeBigInt } from "../../shared/amount.js";
 // if submission aborts back to Review (e.g. send-password prompt cancelled).
 const submittingDrafts = new WeakSet();
 const activeDraw = new WeakMap();
+const activeFocus = new WeakMap();
 const reviewState = new WeakMap();
 
 /**
@@ -24,12 +25,14 @@ export function invalidateReview(state, { clearDraft = false } = {}) {
 // Object identity is the review epoch. A redraw of the same draft keeps it.
 // A different draft or an explicit invalidation always gets a new one, even
 // if Back later returns to the very same draft and route.
-export function reviewSession({ state, actions, draft, ready, onPress, beforeSend, send, readGas, capFor, covered, draw, submit }) {
+export function reviewSession({ state, actions, draft, ready, onPress, beforeSend, send, readGas, capFor, covered, draw, focus, submit }) {
   const ownRoute = state.route;
   if (reviewState.get(state)?.draft !== draft) reviewState.set(state, { draft });
   let superseded = false;
-  const canSend = () => !superseded && state.route === ownRoute && !submittingDrafts.has(draft) && ready();
+  const submitting = () => submittingDrafts.has(draft);
+  const canSend = () => !superseded && state.route === ownRoute && !submitting() && ready();
   activeDraw.set(draft, draw);
+  if (focus) activeFocus.set(draft, focus);
 
   async function confirm() {
     if (!canSend() || !covered()) return;
@@ -83,8 +86,14 @@ export function reviewSession({ state, actions, draft, ready, onPress, beforeSen
       if (sent) superseded = true;
     } finally {
       releaseDraft();
+      if (!superseded && state.route === ownRoute) {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        if (!active || active === document.body || active.isConnected === false) {
+          activeFocus.get(draft)?.();
+        }
+      }
     }
   }
 
-  return { canSend, confirm };
+  return { canSend, confirm, submitting };
 }

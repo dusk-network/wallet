@@ -61,6 +61,6 @@ export function openDialog(dialog, controls, escape) {
   return () => {
     document.removeEventListener("keydown", onKey, true);
     overlay.remove();
-    opener?.focus?.();
+    if (opener && !opener.disabled && opener.isConnected !== false) opener.focus?.();
   };
 }

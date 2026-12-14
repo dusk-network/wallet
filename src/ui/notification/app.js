@@ -457,7 +457,7 @@ function answerFailedText(e) {
  * doesn't reach the wallet (Firefox's runtime rejects when the background is
  * gone) says so there too, and the window stays open to try again.
  */
-function decisionBar({ approveText = "Approve", approveDisabled = false, approveTitle = "", getApprovedParams, sends = false } = {}) {
+function decisionBar({ approveText = "Approve", approveDisabled = false, approveTitle = "", getApprovedParams, sends = false, onBusy } = {}) {
   const error = h("div", { class: "field-error ap-actions__error", role: "alert", hidden: true });
   const answer = async (decision, approvedParams, withAnswer) => {
     try {
@@ -503,7 +503,12 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       }
       error.hidden = true;
       if (!sendPassword.asked()) {
-        await answer("approve", approvedParams);
+        onBusy?.(true);
+        try {
+          await answer("approve", approvedParams);
+        } finally {
+          onBusy?.(false);
+        }
         return;
       }
       if (!sendPassword.input.value) {
@@ -515,9 +520,14 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       const wasOff = approveBtn.disabled;
       approveBtn.disabled = true;
       approveBtn.textContent = "Checking…";
-      await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
-      approveBtn.disabled = wasOff;
-      approveBtn.textContent = approveText;
+      onBusy?.(true);
+      try {
+        await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
+      } finally {
+        onBusy?.(false);
+        approveBtn.disabled = wasOff;
+        approveBtn.textContent = approveText;
+      }
     }),
   });
   // A transaction waits for the connection: offline, nothing would go out.
@@ -1420,7 +1430,14 @@ export async function renderNotification() {
     // buttons, so what keeps Approve off is in view with it.
     const available = /^\d+$/.test(String(pending.payBalance ?? "")) ? BigInt(pending.payBalance) : null;
     const approvalFor = (gasEditor, sendsLux, options, ready = () => true) => {
-      const bar = decisionBar({ ...options, getApprovedParams: () => gasEditor.readOverrideGas(gas), sends: true });
+      const bar = decisionBar({
+        ...options,
+        getApprovedParams: () => gasEditor.readOverrideGas(gas),
+        sends: true,
+        onBusy: (busy) => {
+          gasEditor.disabled = busy;
+        },
+      });
       const pay = payGuard({ editor: gasEditor, availableLux: available, sendsLux, shielded, button: bar.approveBtn, ready, gas });
       pay.el.classList.add("ap-actions__error");
       bar.nodes.splice(1, 0, pay.el);

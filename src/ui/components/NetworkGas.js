@@ -84,7 +84,7 @@ export function useNetworkGas({ actions, gasEditor, defaultLimit, fallbackPrice,
     // Gas the user set, here, in Settings or before going back, stays theirs.
     const untouched = !gas && !custom && sameGas(gasEditor.getGasInputs(), gasEditor.networkGas);
     gasEditor.networkGas = network;
-    if (untouched) gasEditor.setGas(network);
+    if (untouched && !gasEditor.disabled) gasEditor.setGas(network);
     // Over the ceiling: said while the price in use is under the median.
     gasEditor.busyMedian = rule.busy ? rule.median : null;
   })().catch(() => {});

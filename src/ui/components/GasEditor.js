@@ -64,6 +64,7 @@ export class DuskGasEditor extends HTMLElement {
   #busyMedian = null;
   #busyNote = null;
   #customHidden = false;
+  #disabled = false;
 
   connectedCallback() {
     if (this.#initialized) return;
@@ -127,6 +128,21 @@ export class DuskGasEditor extends HTMLElement {
   set customHidden(v) {
     this.#customHidden = Boolean(v);
     if (this.#details) this.#details.hidden = this.#customHidden;
+  }
+
+  /** Locks Custom fee controls while an approval or confirmation is in flight. */
+  set disabled(v) {
+    this.#disabled = Boolean(v);
+    this.#applyDisabled();
+  }
+  get disabled() {
+    return this.#disabled;
+  }
+
+  #applyDisabled() {
+    if (this.#limitInput) this.#limitInput.disabled = this.#disabled;
+    if (this.#priceInput) this.#priceInput.disabled = this.#disabled;
+    if (this.#resetBtn) this.#resetBtn.disabled = this.#disabled;
   }
 
   /** The mempool's median where the network is busy (digits), else null: said while the price is under it. */
@@ -196,6 +212,7 @@ export class DuskGasEditor extends HTMLElement {
     this.#priceInput = integerInput({
       placeholder: "Gas price",
       onEnter: () => {
+        if (this.#disabled) return;
         this.dispatchEvent(new CustomEvent("dusk-gas-enter", { bubbles: true }));
       },
     });
@@ -219,7 +236,7 @@ export class DuskGasEditor extends HTMLElement {
       text: "Use network price",
       hidden: true,
       onclick: () => {
-        if (this.#networkGas) this.setGas(this.#networkGas);
+        if (!this.#disabled && this.#networkGas) this.setGas(this.#networkGas);
       },
     });
 
@@ -253,8 +270,13 @@ export class DuskGasEditor extends HTMLElement {
     this.appendChild(this.#details);
 
     // Live preview
-    this.#limitInput.addEventListener("input", () => this.updatePreview());
-    this.#priceInput.addEventListener("input", () => this.updatePreview());
+    this.#limitInput.addEventListener("input", () => {
+      if (!this.#disabled) this.updatePreview();
+    });
+    this.#priceInput.addEventListener("input", () => {
+      if (!this.#disabled) this.updatePreview();
+    });
+    this.#applyDisabled();
 
     // Apply initial values (in priority order)
     if (this.#pendingGas) {

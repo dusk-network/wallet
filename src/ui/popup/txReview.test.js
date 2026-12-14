@@ -247,10 +247,40 @@ describe("a Review's Confirm", () => {
     // A background redraw replaces the Review underneath the still-open password dialog.
     const { confirm: redrawnConfirm } = await t.draw(t.draft, dialog);
     expect(redrawnConfirm.disabled).toBe(true);
+    expect(body.querySelector("dusk-gas-editor").disabled).toBe(true);
 
-    // Cancelling the dialog unlocks the currently mounted redrawn Confirm.
+    // Cancelling the dialog unlocks the currently mounted redrawn Confirm and gas editor, and restores focus.
     await click(dialog.querySelector("[data-back]"));
-    expect([t.sent(), redrawnConfirm.disabled]).toEqual([[], false]);
+    expect([t.sent(), redrawnConfirm.disabled, body.querySelector("dusk-gas-editor").disabled]).toEqual([[], false, false]);
+    expect(document.activeElement).toBe(redrawnConfirm);
+  });
+
+  it("locks the gas editor during async password confirmation and restores Confirm focus on cancel", async () => {
+    const t = await review();
+    passwordCheck(t);
+    const editor = body.querySelector("dusk-gas-editor");
+    const inputs = editor.querySelectorAll("input");
+    inputs[1].value = "5";
+    inputs[1].dispatchEvent(new Event("input"));
+    const feeBefore = editor.querySelector(".gas-fee-value").textContent;
+
+    t.confirm.focus();
+    await t.click();
+    const dialog = body.querySelector(".send-password");
+    expect(dialog).not.toBeNull();
+    expect(editor.disabled).toBe(true);
+    expect(inputs.every((input) => input.disabled)).toBe(true);
+
+    // Editing the disabled gas input during confirmation cannot change the displayed fee preview.
+    inputs[1].value = "2";
+    inputs[1].dispatchEvent(new Event("input"));
+    expect(editor.querySelector(".gas-fee-value").textContent).toBe(feeBefore);
+
+    // Even if disabling Confirm blurred focus to document.body (as browsers do), Cancel returns focus to Confirm.
+    document.body.focus();
+    await click(dialog.querySelector("[data-back]"));
+    expect([t.confirm.disabled, editor.disabled]).toEqual([false, false]);
+    expect(document.activeElement).toBe(t.confirm);
   });
 
   it("aborts a pending password check when the user presses Back, even if Review is reopened with a new draft", async () => {

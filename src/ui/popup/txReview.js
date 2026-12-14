@@ -52,15 +52,27 @@ export function reviewProfile(label, name, review, rail) {
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
   const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
-  const { canSend, confirm } = reviewSession({
+  let pay;
+  let submitting = () => false;
+  const sync = () => {
+    pay?.draw();
+    editor.disabled = submitting();
+  };
+  const session = reviewSession({
     state, actions, draft, ready, onPress, beforeSend, send, readGas,
     capFor: (set) => set ?? (emptyGas ? emptyGas(editor) : defaultGas),
     covered: () => pay.covered(),
-    draw: () => pay.draw(),
+    draw: sync,
+    focus: () => {
+      if (!confirmBtn.disabled && confirmBtn.isConnected !== false) confirmBtn.focus();
+    },
     submit: sendFromReview,
   });
+  submitting = session.submitting;
+  const { canSend, confirm } = session;
   // What pays covers it, with the fee as Custom fee changes it.
-  const pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
+  pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
+  editor.disabled = submitting();
   confirmBtn.addEventListener("click", guarded(confirm));
   submitOnGasEnter(editor, confirmBtn, { ready: () => canSend() && pay.covered() });
 
