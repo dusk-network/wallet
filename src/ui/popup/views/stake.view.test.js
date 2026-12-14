@@ -1,6 +1,7 @@
+import { poolSnapshot, u64 } from "../../test-helpers/sozu.js";
 import { mountView } from "../../test-helpers/view.js";
 import { ACCOUNT, SECOND as OTHER, dusk } from "../../test-helpers/wallet.js";
-import { click, exactly, memoryStorage, messages } from "../../test-helpers/dom.js";
+import { click, exactly, flush, memoryStorage, messages } from "../../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
@@ -85,27 +86,21 @@ const staking = (ownerStatus = owner(), over = {}) => ({
 });
 // Sozu's pool: 3,071.932 DUSK staked for 1,000 stDUSK, so each stDUSK is worth
 // about 3.07 DUSK. Testnet's fees: 0.25% of a deposit and 10% of rewards.
-const sozu = (over = {}) => ({
-  action: "deposit",
-  depositAmountDusk: "",
-  withdrawAmountDusk: "",
-  loaded: true,
-  loading: false,
-  error: null,
-  profileIndex: 0,
-  readAccount: ACCOUNT,
-  status: {
-    configured: true,
-    networkKey: "testnet",
-    contracts: { pool: POOL, "staked-dusk": ST_DUSK },
-    publicBalance: { value: "1482938300000" },
-    fees: { deposit: { numerator: "25", denominator: "10000" }, reward: { numerator: "10", denominator: "100" } },
-    features: { maintenance: false, synchronization: false },
-  },
-  pool: { totalStakeLux: "3071932000000", tokenTotalSupply: dusk(1000) },
-  position: { poolBalanceLux: "0", stDuskBalanceLux: "0" },
-  ...over,
-});
+const sozu = (over = {}) => {
+  const { pool, position, ...status } = poolSnapshot();
+  return {
+    action: "deposit",
+    depositAmountDusk: "",
+    withdrawAmountDusk: "",
+    loaded: true,
+    loading: false,
+    error: null,
+    profileIndex: 0,
+    readAccount: ACCOUNT,
+    status, pool, position,
+    ...over,
+    };
+};
 
 const ov = (over = {}) => ({ isUnlocked: true, accounts: [ACCOUNT], selectedAccountIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network", networkName: "Testnet", ...over });
 // What Liquid staking says after leaving a stake's Review the popup moved away from: nothing was sent, as the
@@ -203,23 +198,46 @@ const field = (name) => body.querySelectorAll("input").find((i) => accessibleNam
 
 // Round 40's review: Staking's figures were the profile index's, read for whichever wallet asked, and a stake whose
 // read failed came as none at all.
+// Each Review, reached as a person does: from Staking, with what's pressed on the way.
+const withStake = () => ({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) });
+const liquidStake = (over) => ({ route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(over) });
+const enterAmount = (name, value, review) => () => {
+  typeInto(field(name), value);
+  button(review).click();
+};
+const nativeStake = () => ({ route: "stake", staking: staking(owner(), { screen: "native" }) });
+const stakeReviews = [
+  ["Stake", nativeStake, enterAmount("Stake amount", "1000", "Review stake")],
+  ["Unstake", withStake, () => button("Unstake").click()],
+  ["Claim rewards", withStake, () => button("Claim rewards").click()],
+  ["Liquid staking", () => liquidStake(), enterAmount("Stake amount", "100", "Review stake")],
+  ["Unstake from Sozu", () => liquidStake({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }), enterAmount("Unstake amount", "5", "Review unstake")],
+];
+
 describe("staking's figures, read for a profile", () => {
   const STAKED = { amount: { value: dusk(2000), locked: "0", eligibility: "4687000", total: dusk(2000) }, reward: dusk(3), faults: 0, hardFaults: 0 };
+  function stakingScreen(current, readOwner, readSozu, overview = ov) {
+    const actions = {
+      send: vi.fn(async ({ type }) => {
+        if (type === "DUSK_UI_GET_MINIMUM_STAKE") return { ok: true, result: dusk(1000) };
+        if (type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return readOwner();
+        if (type === "DUSK_UI_GET_SOZU_STATUS") return readSozu();
+        return {};
+      }),
+      render: vi.fn(async () => draw()),
+      showToast: vi.fn(),
+    };
+    const draw = () => body.replaceChildren(...stakeFormView(overview(), { state: current(), actions }));
+    return draw;
+  }
+  const noReply = () => new Promise(() => {});
+  const noStake = () => ({ ok: true, result: owner() });
+
   // Staking drawn for `shownOv`, each owner status asked kept for the test to answer.
   const asking = (state) => {
     const answers = [];
     const view = { ov: ov(), answers };
-    const actions = {
-      send: vi.fn((message) => {
-        if (message.type === "DUSK_UI_GET_MINIMUM_STAKE") return Promise.resolve({ ok: true, result: dusk(1000) });
-        if (message.type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return new Promise((resolve) => answers.push(resolve));
-        if (message.type === "DUSK_UI_GET_SOZU_STATUS") return new Promise(() => {});
-        return Promise.resolve({});
-      }),
-      render: vi.fn(async () => view.draw()),
-      showToast: vi.fn(),
-    };
-    view.draw = () => body.replaceChildren(...stakeFormView(view.ov, { state, actions }));
+    view.draw = stakingScreen(() => state, () => new Promise((resolve) => answers.push(resolve)), noReply, () => view.ov);
     return view;
   };
   const staked = () => visibleText(body.querySelector(".stake-sum") ?? body).includes("2,000");
@@ -251,17 +269,9 @@ describe("staking's figures, read for a profile", () => {
     let position = held.position;
     let answering = true;
     const state = { route: "stake" };
-    const actions = {
-      send: vi.fn(async (message) => {
-        if (message.type === "DUSK_UI_GET_MINIMUM_STAKE") return { ok: true, result: dusk(1000) };
-        if (message.type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return { ok: true, result: owner() };
-        if (message.type === "DUSK_UI_GET_SOZU_STATUS") return answering ? { ok: true, result: { ...held.status, pool: held.pool, position } } : { error: { message: "The node's silent" } };
-        return {};
-      }),
-      render: vi.fn(async () => draw()),
-      showToast: vi.fn(),
-    };
-    const draw = () => body.replaceChildren(...stakeFormView(ov(), { state, actions }));
+    const draw = stakingScreen(() => state, noStake, () =>
+      answering ? { ok: true, result: { ...held.status, pool: held.pool, position } } : { error: { message: "The node's silent" } }
+    );
     // What's with Sozu, by its figure; and the one note on it: that it may be out of date, read last at 09:30, never
     // that it's current.
     const withSozu = () => figureOf(/sozu/i) === "3 DUSK";
@@ -343,17 +353,7 @@ describe("staking's figures, read for a profile", () => {
     let says = () => ({ ok: true, result: owner({ hasStake: true, ownerKind: "self", info: STAKED }) });
     let sozuSays = () => ({ ok: true, result: { ...held.status, pool: held.pool, position: held.position } });
     let state = { route: "stake" };
-    const draw = () => body.replaceChildren(...stakeFormView(ov(), { state, actions }));
-    const actions = {
-      send: vi.fn(async (message) => {
-        if (message.type === "DUSK_UI_GET_MINIMUM_STAKE") return { ok: true, result: dusk(1000) };
-        if (message.type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return says();
-        if (message.type === "DUSK_UI_GET_SOZU_STATUS") return sozuSays();
-        return {};
-      }),
-      render: vi.fn(async () => draw()),
-      showToast: vi.fn(),
-    };
+    const draw = stakingScreen(() => state, () => says(), () => sozuSays());
     const openAnew = async () => {
       state = { route: "stake" };
       draw();
@@ -387,21 +387,9 @@ describe("staking's figures, read for a profile", () => {
     let asked = 0;
     let answer = owner({ infoRead: false });
     const state = { route: "stake" };
-    const actions = {
-      send: vi.fn((message) => {
-        if (message.type === "DUSK_UI_GET_MINIMUM_STAKE") return Promise.resolve({ ok: true, result: dusk(1000) });
-        if (message.type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return ++asked > 5 ? new Promise(() => {}) : Promise.resolve({ ok: true, result: answer });
-        if (message.type === "DUSK_UI_GET_SOZU_STATUS") return new Promise(() => {});
-        return Promise.resolve({});
-      }),
-      render: vi.fn(async () => draw()),
-      showToast: vi.fn(),
-    };
-    const draw = () => body.replaceChildren(...stakeFormView(ov(), { state, actions }));
+    const draw = stakingScreen(() => state, () => ++asked > 5 ? noReply() : { ok: true, result: answer }, noReply);
     const said = () => body.querySelectorAll(".err").filter(isShown).map(visibleText);
-    const settled = async () => {
-      for (let i = 0; i < 10; i++) await settle();
-    };
+    const settled = () => flush(10);
     draw();
     await settled();
     expect([asked, said().length]).toEqual([1, 1]);
@@ -424,18 +412,8 @@ describe("staking's figures, read for a profile", () => {
     const held = sozu({ position: { poolBalanceLux: dusk(3), stDuskBalanceLux: dusk(1) } });
     let answer = { ...held.status, pool: held.pool, position: held.position };
     const state = { route: "stake" };
-    const actions = {
-      send: vi.fn(async (message) => {
-        if (message.type === "DUSK_UI_GET_MINIMUM_STAKE") return { ok: true, result: dusk(1000) };
-        if (message.type === "DUSK_UI_GET_STAKE_OWNER_STATUS") return { ok: true, result: owner() };
-        if (message.type === "DUSK_UI_GET_SOZU_STATUS") return { ok: true, result: answer };
-        return {};
-      }),
-      render: vi.fn(async () => draw()),
-      showToast: vi.fn(),
-    };
     let shownOv = ov();
-    const draw = () => body.replaceChildren(...stakeFormView(shownOv, { state, actions }));
+    const draw = stakingScreen(() => state, noStake, () => ({ ok: true, result: answer }), () => shownOv);
     // What's with Sozu, by its figure.
     const withSozu = () => figureOf(/sozu/i) === "3 DUSK";
     draw();
@@ -624,7 +602,7 @@ describe("staking overview", () => {
       ["Unstake", "unstake", dusk(2000)],
       ["Claim rewards", "withdraw_reward", dusk(42)],
     ]) {
-      const state = { route: "stake", staking: staking(owner({ relatedStakes: [related()] })) };
+      const state = withStake();
       popup(state);
       // The stake with a stake shows, named, its account as written, with what it holds.
       const account = body.querySelector(".stake-account .mono");
@@ -665,7 +643,7 @@ describe("staking overview", () => {
 
 describe("native staking", () => {
   it("says the minimum under the amount as it is typed, and Review stays off", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
+    const state = nativeStake();
     popup(state);
     const amount = field("Stake amount");
     expect(amount).toBeTruthy();
@@ -687,7 +665,7 @@ describe("native staking", () => {
   });
 
   it("fixes the amount with Use 1,000 or Max, and drafts the stake from the public balance", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
+    const state = nativeStake();
     popup(state);
     typeInto(field("Stake amount"), "100");
 
@@ -721,7 +699,7 @@ describe("native staking", () => {
 
   it("sets aside the fee Review starts from, with custom gas from Settings", async () => {
     // Price 3 and staking's own 50M limit, as the custom 2.5M is under its minimum.
-    const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
+    const state = nativeStake();
     popup(state, ov({ customGas: { limit: "2500000", price: "3" } }));
     expect(factPart(/fee/i, ".row-title")).toMatch(exactly("0.15 DUSK"));
     typeInto(field("Stake amount"), "1482.8");
@@ -735,7 +713,7 @@ describe("native staking", () => {
 
   it("sets aside Sozu's fees with custom gas from Settings: its price, and its limit where it clears the call's minimum", async () => {
     // The stake takes the custom 2.5M, its minimum; the unstake Max keeps a fee for, its own 10M.
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     popup(state, ov({ customGas: { limit: "2500000", price: "3" } }));
     button("Max").click();
     expect(field("Stake amount").value).toBe("1482.9008");
@@ -759,7 +737,7 @@ describe("native staking", () => {
   });
 
   it("drafts the stake for the owner chosen under Advanced", () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
+    const state = nativeStake();
     popup(state);
     const select = body.querySelector("#stake-owner-profile");
     select.value = "1";
@@ -798,7 +776,7 @@ describe("staking reviews", () => {
 
   it("name the profile as the header does, and repeat that it needs your own node", async () => {
     lookupPrimaryName.mockImplementation(async (account) => (account === ACCOUNT ? "alice.dusk" : null));
-    const state = { route: "stake", staking: staking(owner(), { screen: "native" }) };
+    const state = nativeStake();
     popup(state, named());
     typeInto(field("Stake amount"), "1000");
     await click(button("Review stake"));
@@ -825,12 +803,12 @@ describe("staking reviews", () => {
     await click(button("Review stake"));
     names("From", "Savings", "alice.dusk");
 
-    popup({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) }, two());
+    popup(withStake(), two());
     await click(button("Unstake"));
     names("To", "Savings", "Profile 2");
     names("Owner", "alice.dusk");
 
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
+    const state = liquidStake({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(state, two());
     typeInto(field("Stake amount"), "50");
     await click(button("Review stake"));
@@ -852,7 +830,7 @@ describe("staking reviews", () => {
         ["Unstake", "2,000 DUSK", "Unstake"],
         ["Claim rewards", "42 DUSK", "Claim"],
       ]) {
-        popup({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) }, overview);
+        popup(withStake(), overview);
         await click(button(label));
         expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.05 DUSK")), expect.stringMatching(exactly(back))]);
         expect([visibleText(body.querySelector(".balance-amount")), visibleText(confirm())]).toEqual([back, `${verb} ${back}`]);
@@ -860,7 +838,7 @@ describe("staking reviews", () => {
     }
 
     // From Sozu, balances hidden: what's typed comes back, and what Max filled in, shown alike.
-    const liquid = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
+    const liquid = liquidStake({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(liquid, ov({ hideBalances: true }));
     typeInto(field("Unstake amount"), "5");
     await click(button("Review unstake"));
@@ -875,7 +853,7 @@ describe("staking reviews", () => {
   });
 
   it("name another owner", async () => {
-    const state = { route: "stake", staking: staking(owner({ relatedStakes: [related()] })) };
+    const state = withStake();
     popup(state, named());
     await click(button("Unstake"));
     names("To", "Profile 2", /public/i);
@@ -886,7 +864,7 @@ describe("staking reviews", () => {
 
   it("say on Sozu's what it's worth now and how the DUSK comes back, its contract under Custom fee", async () => {
     lookupPrimaryName.mockResolvedValue("alice.dusk");
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }) };
+    const state = liquidStake({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(state, named());
     typeInto(field("Stake amount"), "50");
     await click(button("Review stake"));
@@ -964,7 +942,6 @@ describe("a stake with Sozu in figures", () => {
   describe("Sozu's part of each year, as app-core works it out", () => {
     // What the pool's events and the token's burn hold, as the archive lists a
     // block's transactions: u64s little-endian, the account a key's tag and 193 bytes.
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
     const key = `01${"ab".repeat(193)}`;
     const poolEvent = (topic, figures, pool = PILOT) => ({ target: pool, topic, data: `${figures.map(u64).join("")}${key}${"00".repeat(6)}` });
     const burn = (lux) => ({ target: ST_DUSK, topic: "transfer", data: `${u64(lux)}${key}${"00".repeat(33)}${"00".repeat(161)}${"00".repeat(4)}` });
@@ -1098,7 +1075,7 @@ describe("a stake with Sozu in figures", () => {
 
 describe("liquid staking", () => {
   it("says Sozu's deposit fee before and as an amount is typed, and takes it off what the stake gets and is worth", () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     popup(state);
     expect(visibleText(body.querySelector(".stake-estimate"))).toBe("");
     expect(visibleText(body.querySelector(".sozu-terms"))).toMatch(exactly("0.25%"));
@@ -1121,7 +1098,7 @@ describe("liquid staking", () => {
   });
 
   it("says what Max keeps of a stake, as native staking does, and on Review the deposit fee it pays", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     popup(state);
     const maxNote = () => {
       const note = body.querySelector(".sozu-max");
@@ -1137,7 +1114,7 @@ describe("liquid staking", () => {
   });
 
   it("refuses a stake under the least that gets stDUSK at the rate now, after the fee", () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     popup(state);
     // 1 lux: the fee takes all of it, and Sozu's pool would refuse it.
     for (const tooLittle of ["0.000000001", "0.000000004"]) {
@@ -1153,7 +1130,7 @@ describe("liquid staking", () => {
 
   it("keeps a stake off until Sozu's fees are read, and says so", () => {
     const status = { ...sozu().status, fees: null };
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ status }) };
+    const state = liquidStake({ status });
     popup(state);
     // No deposit fee it hasn't read.
     expect(visibleText(body.querySelector(".sozu-terms"))).not.toMatch(/\d/);
@@ -1170,11 +1147,7 @@ describe("liquid staking", () => {
 
   it("turns staking off while Sozu has paused deposits, keeps unstaking, and warns while its pool is synchronizing", async () => {
     const status = { ...sozu().status, features: { maintenance: true, synchronization: false } };
-    const state = {
-      route: "stake",
-      staking: staking(owner(), { screen: "liquid" }),
-      sozu: sozu({ status, position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }),
-    };
+    const state = liquidStake({ status, position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(state);
     // Said, by its key word: paused, or synchronizing.
     const warns = (selector, said) => {
@@ -1244,7 +1217,7 @@ describe("liquid staking", () => {
   });
 
   it("reads Sozu's terms again before sending a stake, and shows them for another Confirm when they changed", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     // What the node says when Confirm is pressed.
     let now = { ...sozu().status, pool: sozu().pool, position: sozu().position };
     const app = popup(state, ov(), { sozuStatus: () => now });
@@ -1275,95 +1248,58 @@ describe("liquid staking", () => {
     expect(sent()[0].params).not.toHaveProperty("termsChanged");
   });
 
-  it("keeps the old Sozu Review locked when terms change while its replacement redraw is still pending", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
-    let now = { ...sozu().status, pool: sozu().pool, position: sozu().position };
-    const app = popup(state, ov(), { sozuStatus: () => now });
+  it.each([false, true])("locks stale terms through a delayed replacement (background redraw %s)", async (redraw) => {
+    const terms = Promise.withResolvers();
+    const { status, pool, position } = sozu();
+    const changed = { ...status, pool, position, fees: { ...status.fees, deposit: { numerator: "5", denominator: "100" } } };
+    const app = popup(liquidStake(), ov(), { sozuStatus: () => redraw ? terms.promise : changed });
     const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
     typeInto(field("Stake amount"), "100");
     await click(button("Review stake"));
     expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
 
-    // Hold the replacement redraw (e.g. slow loadArrivals) while terms change to 5%.
-    let finishRedraw;
-    const draw = app.actions.render.getMockImplementation();
-    app.actions.render.mockImplementationOnce(() => new Promise((resolve) => {
-      finishRedraw = () => resolve(draw());
-    }));
-    now = { ...now, fees: { ...now.fees, deposit: { numerator: "5", denominator: "100" } } };
-    await click(confirm());
+    // In one case remount the same draft while the first terms read is still pending.
+    if (redraw) {
+      await click(confirm());
+      app.draw();
+      await settle();
+      expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
+      expect(confirm().disabled).toBe(true);
+    }
+    const replacement = Promise.withResolvers();
+    app.actions.render.mockImplementationOnce(() => replacement.promise.then(app.draw));
+    if (redraw) terms.resolve(changed);
+    else confirm().click();
+    await settle();
 
-    // Even past the 500 ms click guard and across a gas refresh, the stale 0.25% Confirm stays locked.
+    // Neither a gas refresh nor click/Enter past the guard may revive the old quote.
     pastClickGuard();
     expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
     expect(confirm().disabled).toBe(true);
-    const gasEditor = body.querySelector("dusk-gas-editor");
-    gasEditor?.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    const editor = body.querySelector("dusk-gas-editor");
+    editor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
     expect(confirm().disabled).toBe(true);
     confirm().click();
-    const gasPrice = gasEditor?.querySelector('input[placeholder="Gas price"]');
-    expect(gasPrice).not.toBeNull();
-    press(gasPrice, "Enter");
+    const price = editor.querySelector('input[placeholder="Gas price"]');
+    expect(price).not.toBeNull();
+    press(price, "Enter");
     await settle();
     expect(sent()).toEqual([]);
 
-    // Once the replacement redraw paints the 5% terms, the new Confirm works after its click guard.
-    finishRedraw();
+    replacement.resolve();
     await settle();
     expect(rowValue("Deposit fee")).toMatch(/5%/);
     expect(confirm().disabled).toBe(false);
     pastClickGuard();
     await click(confirm());
     expect(sent()).toHaveLength(1);
-    // The pre-send terms check must always request a fresh node read (never SHARE_MS cache).
-    const statusCalls = messages(app.actions.send, "DUSK_UI_GET_SOZU_STATUS");
-    expect(statusCalls.length).toBeGreaterThanOrEqual(2);
-    expect(statusCalls.every((m) => m.fresh === true)).toBe(true);
-  });
-
-  it("keeps a background-redrawn stale 0.25% Sozu Review locked when terms change during a pending check", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
-    let resolveTerms;
-    const app = popup(state, ov(), { sozuStatus: () => new Promise((resolve) => (resolveTerms = resolve)) });
-    const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
-    typeInto(field("Stake amount"), "100");
-    await click(button("Review stake"));
-
-    // Click Confirm -> readStakeTerms is pending.
-    await click(confirm());
-
-    // Background redraw remounts Review while readStakeTerms is still pending (still showing 0.25%).
-    app.draw();
-    await settle();
-    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
-    expect(confirm().disabled).toBe(true);
-
-    // Terms change to 5% while the replacement redraw is delayed.
-    let finishRedraw;
-    const draw = app.actions.render.getMockImplementation();
-    app.actions.render.mockImplementationOnce(() => new Promise((resolve) => {
-      finishRedraw = () => resolve(draw());
-    }));
-    resolveTerms({ ...sozu().status, pool: sozu().pool, position: sozu().position, fees: { ...sozu().status.fees, deposit: { numerator: "5", denominator: "100" } } });
-    await settle();
-
-    // Even past the click guard and across a gas refresh, the background-redrawn 0.25% Review stays locked.
-    pastClickGuard();
-    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
-    expect(confirm().disabled).toBe(true);
-    body.querySelector("dusk-gas-editor")?.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
-    expect(confirm().disabled).toBe(true);
-    await click(confirm());
-    expect(sent()).toEqual([]);
-
-    finishRedraw();
-    await settle();
-    expect(rowValue("Deposit fee")).toMatch(/5%/);
-    expect(confirm().disabled).toBe(false);
+    const reads = messages(app.actions.send, "DUSK_UI_GET_SOZU_STATUS");
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    expect(reads.every((m) => m.fresh === true)).toBe(true);
   });
 
   it("doesn't send a stake when Sozu's terms can't be read again, or deposits were paused since its Review", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     let now = null;
     const app = popup(state, ov(), { sozuStatus: () => now });
     const sent = () => messages(app.actions.send, "DUSK_UI_SEND_TX");
@@ -1397,7 +1333,7 @@ describe("liquid staking", () => {
     // until `answer` gives it: unchanged unless told otherwise.
     async function lateCheck() {
       const overview = ov();
-      const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
+      const state = { ...liquidStake(), overview };
       let release;
       const held = new Promise((resolve) => (release = resolve));
       const app = popup(state, overview, { sozuStatus: () => held });
@@ -1405,13 +1341,12 @@ describe("liquid staking", () => {
       await click(button("Review stake"));
       const draft = state.sozuDraft;
       await click(confirm());
-      const messages = (type) => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === type);
       return {
         state,
         app,
         draft,
-        reads: () => messages("DUSK_UI_GET_SOZU_STATUS").length,
-        sent: () => messages("DUSK_UI_SEND_TX"),
+        reads: () => messages(app.actions.send, "DUSK_UI_GET_SOZU_STATUS").length,
+        sent: () => messages(app.actions.send, "DUSK_UI_SEND_TX"),
         // Back on the stake's form, with the amount typed for the Review, and why.
         backOnForm: (notice) => {
           expect([state.route, state.staking.screen, state.sozuDraft]).toEqual(["stake", "liquid", null]);
@@ -1533,7 +1468,7 @@ describe("liquid staking", () => {
 
   it("keeps no gas of a Review pressed once the popup moved on, and sends nothing: back to the stake, saying why", async () => {
     const overview = ov();
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
+    const state = { ...liquidStake(), overview };
     const app = popup(state, overview);
     typeInto(field("Stake amount"), "100");
     await click(button("Review stake"));
@@ -1549,7 +1484,7 @@ describe("liquid staking", () => {
   });
 
   it("sends a stake whose Custom fee is cleared with the call's own gas at the network's price, and counts its fee by it", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     const app = popup(state);
     typeInto(field("Stake amount"), "100");
     await click(button("Review stake"));
@@ -1571,7 +1506,7 @@ describe("liquid staking", () => {
       ["another wallet unlocked in another window", () => ({ accounts: [THIRD] }), SWITCHED],
     ])("offers no Confirm after %s, and goes back to the stake to say so", async (_, move, notice) => {
       const overview = ov({ accounts: [ACCOUNT, OTHER] });
-      const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(), overview };
+      const state = { ...liquidStake(), overview };
       const app = popup(state, overview);
       typeInto(field("Stake amount"), "100");
       await click(button("Review stake"));
@@ -1590,7 +1525,7 @@ describe("liquid staking", () => {
     });
 
     it("leaves a stake drafted on a form drawn before a switch began, at once", async () => {
-      const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+      const state = liquidStake();
       popup(state);
       typeInto(field("Stake amount"), "100");
       // The switch starts while the form shows, and Review stake is pressed
@@ -1605,11 +1540,7 @@ describe("liquid staking", () => {
 
   it("keeps staking off while it can't tell whether Sozu takes deposits, and says so", () => {
     const status = { ...sozu().status, features: { maintenance: null, synchronization: false } };
-    const state = {
-      route: "stake",
-      staking: staking(owner(), { screen: "liquid" }),
-      sozu: sozu({ status, position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }),
-    };
+    const state = liquidStake({ status, position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(state);
     expect(visibleText(body.querySelector(".sozu-paused"))).toMatch(/couldn't be checked/i);
     expect(field("Stake amount").disabled).toBe(true);
@@ -1647,7 +1578,7 @@ describe("liquid staking", () => {
 
   it("says no stake gets stDUSK when Sozu's deposit fee is 100%", () => {
     const status = { ...sozu().status, fees: { ...sozu().status.fees, deposit: { numerator: "1", denominator: "1" } } };
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu({ status }) };
+    const state = liquidStake({ status });
     popup(state);
     typeInto(field("Stake amount"), "100");
     expect(body.querySelector(".amount-field__error").textContent).toMatch(/no stake gets stDUSK/i);
@@ -1656,11 +1587,7 @@ describe("liquid staking", () => {
   });
 
   it("checks the amount as it is typed, and drafts the stake and the unstake", () => {
-    const state = {
-      route: "stake",
-      staking: staking(owner(), { screen: "liquid" }),
-      sozu: sozu({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }),
-    };
+    const state = liquidStake({ position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } });
     const app = popup(state);
     // What's held with Sozu, each in its own row, by the words both wallets give them: its worth now, and its stDUSK.
     expect([rowValue("Worth now"), rowValue("stDUSK")]).toEqual(["12 DUSK", "4 stDUSK"]);
@@ -1692,7 +1619,7 @@ describe("liquid staking", () => {
   });
 
   it("sends the stake as Sozu's call with the deposit typed and its own gas, and nothing of its quote", async () => {
-    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    const state = liquidStake();
     const app = popup(state);
     typeInto(field("Stake amount"), "100");
     await click(button("Review stake"));
@@ -1737,7 +1664,7 @@ describe("what Max fills in, with Hide balances", () => {
   it("shows a Sozu stake's amount, what it gets and what Max kept, on the form and on Review, as with balances shown", async () => {
     // What the form says once Max is pressed, and then its Review, with balances shown or hidden.
     const said = async (overview) => {
-      const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+      const state = liquidStake();
       popup(state, overview);
       button("Max").click();
       const form = [field("Stake amount").value, ...[".amount-avail", ".sozu-terms", ".stake-estimate"].map((part) => visibleText(body.querySelector(part))), maxNotes()];
@@ -1780,20 +1707,7 @@ describe("what Max fills in, with Hide balances", () => {
 });
 
 describe("a staking Review's Confirm, the moment the Review is up", () => {
-  // Each Review, reached as a person does: from Staking, with what's pressed on the way.
-  const withStake = () => ({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) });
-  const liquid = (over) => ({ route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(over) });
-  const amount = (name, value, review) => () => {
-    typeInto(field(name), value);
-    button(review).click();
-  };
-  it.each([
-    ["Stake", () => ({ route: "stake", staking: staking(owner(), { screen: "native" }) }), amount("Stake amount", "1000", "Review stake")],
-    ["Unstake", withStake, () => button("Unstake").click()],
-    ["Claim rewards", withStake, () => button("Claim rewards").click()],
-    ["Liquid staking", () => liquid(), amount("Stake amount", "100", "Review stake")],
-    ["Unstake from Sozu", () => liquid({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }), amount("Unstake amount", "5", "Review unstake")],
-  ])("ignores a click, as a double-click on the way lands there, and sends one a moment later (%s)", async (_, start, toReview) => {
+  it.each(stakeReviews)("ignores a click, as a double-click on the way lands there, and sends one a moment later (%s)", async (_, start, toReview) => {
     const state = start();
     const app = popup(state);
     toReview();
@@ -1817,25 +1731,13 @@ describe("a staking Review's Confirm, the moment the Review is up", () => {
 describe("a staking Review's default gas price", () => {
   // Lena's, three rounds: the extension's unstake paid gas price 2 where the web wallet's paid 1. Sozu's operator
   // sends its own activation at 2 just after a stake, and while that waited alone in the mempool its median was 2.
-  const withStake = () => ({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) });
-  const liquid = (over) => ({ route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(over) });
-  const amount = (name, value, review) => () => {
-    typeInto(field(name), value);
-    button(review).click();
-  };
   const sozuActivation = { mempool: [{ gasPrice: "2", gasLimit: "6000000" }] };
   const busyMempool = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
   afterEach(() => {
     gasAnswer = MEDIAN_ONE;
   });
 
-  it.each([
-    ["Stake", () => ({ route: "stake", staking: staking(owner(), { screen: "native" }) }), amount("Stake amount", "1000", "Review stake")],
-    ["Unstake", withStake, () => button("Unstake").click()],
-    ["Claim rewards", withStake, () => button("Claim rewards").click()],
-    ["Liquid staking", () => liquid(), amount("Stake amount", "100", "Review stake")],
-    ["Unstake from Sozu", () => liquid({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }), amount("Unstake amount", "5", "Review unstake")],
-  ])("is the minimum with Sozu's activation waiting alone, and the capped median, said busy, with a full mempool (%s)", async (_, start, toReview) => {
+  it.each(stakeReviews)("is the minimum with Sozu's activation waiting alone, and the capped median, said busy, with a full mempool (%s)", async (_, start, toReview) => {
     const priceSent = async (answer) => {
       gasAnswer = answer;
       const state = start();

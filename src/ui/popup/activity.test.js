@@ -1,3 +1,4 @@
+import { depositEvent } from "../test-helpers/sozu.js";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { parseHistoryEntry } from "@dusk-network/app-core/history";
@@ -573,21 +574,28 @@ describe("shielded history retries", () => {
   });
 });
 
+// Hold just the retry at the interval under test. Other timers run normally.
+function holdTimers(interval) {
+  const held = [];
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms, ...args) =>
+    ms === interval ? held.push(fn) : real(fn, ms, ...args)
+  );
+  return held;
+}
+
 describe("what a stake with Sozu did", () => {
   it("asks the archive again a minute on by itself where it didn't list the stake yet, as nothing may draw the screen again", async () => {
     const { networks } = await import("@dusk-network/networks");
     const { rowsOf, ACCOUNT, TESTNET } = await import("../../shared/fixtures/rows.js");
     const { pool } = networks.testnet.sozu.fallbacks;
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
     const hash = "d1".repeat(32);
-    const deposit = `${[100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}`;
+    const deposit = depositEvent();
     let listed = false;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { h0: { json: listed ? [{ origin: hash, events: [{ target: pool, topic: "deposit", data: deposit }] }] : [] } } }), { headers: { "content-type": "application/json" } })));
     const [row] = rowsOf({ entries: [{ hash, kind: "contract_call", contractId: pool, counterparty: pool, fnName: "sozu_stake", value: "100000000000", blockHeight: 4_700_000 }] });
     const ov = { accounts: [ACCOUNT], isUnlocked: true, nodeUrl: TESTNET, selectedAccountIndex: 0 };
-    const held = [];
-    const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms, ...rest) => (ms === activity.SOZU_FACT_AGAIN_MS ? held.push(fn) : realSetTimeout(fn, ms, ...rest)));
+    const held = holdTimers(activity.SOZU_FACT_AGAIN_MS);
     let fact;
     const render = vi.fn(async () => {
       fact = activity.sozuFactOf(ov, row, { render });
@@ -609,9 +617,8 @@ describe("what a stake with Sozu got, on its Completed screen", () => {
     const { networks } = await import("@dusk-network/networks");
     const { ACCOUNT, TESTNET } = await import("../../shared/fixtures/rows.js");
     const { pool } = networks.testnet.sozu.fallbacks;
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
     const hash = "d2".repeat(32);
-    const deposit = `${[100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}`;
+    const deposit = depositEvent();
     // The block's events, as the node has them once it's accepted: another transaction's too.
     let accepted = false;
     const asked = [];
@@ -623,9 +630,7 @@ describe("what a stake with Sozu got, on its Completed screen", () => {
     const ov = { accounts: [ACCOUNT], isUnlocked: true, nodeUrl: TESTNET, selectedAccountIndex: 0 };
     // Completed's: its watcher heard it go through in block 4,700,001; the history doesn't list it yet.
     const sent = { hash, sozu: "stake", pool, amountLux: "100000000000", phase: "sent", status: "executed", blockHeight: "4700001" };
-    const held = [];
-    const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms, ...rest) => (ms === activity.SOZU_FACT_SOON_MS ? held.push(fn) : realSetTimeout(fn, ms, ...rest)));
+    const held = holdTimers(activity.SOZU_FACT_SOON_MS);
     let fact;
     const render = vi.fn(async () => {
       fact = activity.sozuFactOfSent(ov, {}, sent, { render });
@@ -648,15 +653,12 @@ describe("what a stake with Sozu got, while the final history doesn't list it", 
     const { networks } = await import("@dusk-network/networks");
     const { ACCOUNT, TESTNET } = await import("../../shared/fixtures/rows.js");
     const { pool } = networks.testnet.sozu.fallbacks;
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
-    const deposit = `${[100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}`;
+    const deposit = depositEvent();
     const hash = "d4".repeat(32);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { h0: { json: [{ origin: hash, source: pool, topic: "deposit", data: deposit, reverted: false }] } } }), { headers: { "content-type": "application/json" } })));
     const ov = { accounts: [ACCOUNT], isUnlocked: true, nodeUrl: TESTNET, selectedAccountIndex: 0 };
     const sent = { hash, sozu: "stake", pool, amountLux: "100000000000", phase: "sent", status: "executed", blockHeight: "4700003" };
-    const held = [];
-    const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, "setTimeout").mockImplementation((fn, ms, ...rest) => (ms === activity.SOZU_FINAL_AGAIN_MS ? held.push(fn) : realSetTimeout(fn, ms, ...rest)));
+    const held = holdTimers(activity.SOZU_FINAL_AGAIN_MS);
     // The history read again: here, nothing new in it.
     const refresh = vi.fn();
     // Waiting in the mempool first, its screen drawn again and again: nothing of the few minutes goes.
@@ -683,15 +685,13 @@ describe("what a stake with Sozu got, read before its block is final", () => {
     const { networks } = await import("@dusk-network/networks");
     const { entryOf, rowsOf, ACCOUNT, TESTNET } = await import("../../shared/fixtures/rows.js");
     const { pool } = networks.testnet.sozu.fallbacks;
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
-    const deposit = (stake) => `${[100_000_000_000n, 250_000_000n, stake, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}`;
     const hash = "d3".repeat(32);
     // Its block as first accepted, then the chain's final one: another pool state.
     vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
       const body = String(init?.body ?? "");
       const json = body.includes("contractEvents")
-        ? [{ origin: hash, source: pool, topic: "deposit", data: deposit(2_000_000_000_000n), reverted: false }]
-        : [{ origin: hash, events: [{ target: pool, topic: "deposit", data: deposit(3_000_000_000_000n) }] }];
+        ? [{ origin: hash, source: pool, topic: "deposit", data: depositEvent(), reverted: false }]
+        : [{ origin: hash, events: [{ target: pool, topic: "deposit", data: depositEvent(3_000_000_000_000n) }] }];
       return new Response(JSON.stringify({ data: { h0: { json } } }), { headers: { "content-type": "application/json" } });
     }));
     const fields = { hash, kind: "contract_call", contractId: pool, counterparty: pool, fnName: "sozu_stake", value: "100000000000", blockHeight: 4_700_002 };

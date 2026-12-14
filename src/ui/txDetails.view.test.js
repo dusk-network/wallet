@@ -1,3 +1,4 @@
+import { depositEvent } from "./test-helpers/sozu.js";
 import { click, exactly, restoreDom } from "./test-helpers/dom.js";
 import "fake-indexeddb/auto";
 import { networks, routes } from "@dusk-network/networks";
@@ -324,9 +325,8 @@ describe("transaction details", () => {
   it("says what a stake with Sozu got in stDUSK, to the lux, and what one stDUSK was worth, once the pool's event is read", async () => {
     // Lena's: the web wallet says it, and the extension said none.
     const { pool } = networks.testnet.sozu.fallbacks;
-    const u64 = (n) => Array.from({ length: 8 }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
     // The pool's deposit event: amount, fee, stake and supply, then the account it names.
-    const deposit = `${[100_000_000_000n, 250_000_000n, 2_000_000_000_000n, 1_000_000_000_000n].map(u64).join("")}01${"ab".repeat(193)}${"00".repeat(6)}`;
+    const deposit = depositEvent();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify({ data: { h0: { json: [{ origin: HASH, events: [{ target: pool, topic: "deposit", data: deposit }] }] } } }), { headers: { "content-type": "application/json" } }))

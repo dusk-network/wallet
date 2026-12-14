@@ -1,6 +1,7 @@
+import { poolSnapshot } from "../test-helpers/sozu.js";
 import { flush, restoreDom } from "../test-helpers/dom.js";
 import { warmPopup } from "../test-helpers/popup.js";
-import { ACCOUNT, SECOND as OTHER } from "../test-helpers/wallet.js";
+import { ACCOUNT, SECOND as OTHER, makeOverview } from "../test-helpers/wallet.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, installPopupDom, typeInto, visibleText } from "../testing/fakeDom.js";
@@ -14,27 +15,8 @@ vi.mock("../../shared/duskNames.js", async (importOriginal) => ({
   lookupPrimaryName: vi.fn(async () => null),
 }));
 
-const TESTNET = {
-  hasVault: true,
-  isUnlocked: true,
-  networkName: "Testnet",
-  nodeUrl: "https://testnet.nodes.dusk.network",
-  accounts: [ACCOUNT, OTHER],
-  accountCount: 2,
-  selectedAccountIndex: 0,
-  balance: { value: "0" },
-};
-// Testnet's Sozu, as Staking read it, and as it still is.
-const SOZU = {
-  configured: true,
-  networkKey: "testnet",
-  contracts: { pool: "72".repeat(32), "staked-dusk": "5d".repeat(32) },
-  publicBalance: { value: "1482938300000" },
-  fees: { deposit: { numerator: "25", denominator: "10000" }, reward: { numerator: "10", denominator: "100" } },
-  features: { maintenance: false, synchronization: false },
-  pool: { totalStakeLux: "3071932000000", tokenTotalSupply: "1000000000000" },
-  position: { poolBalanceLux: "0", stDuskBalanceLux: "0" },
-};
+const TESTNET = makeOverview({ accounts: [ACCOUNT, OTHER], accountCount: 2, balance: { value: "0" } });
+const SOZU = poolSnapshot();
 
 afterEach(restoreDom);
 
