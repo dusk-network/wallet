@@ -1,4 +1,4 @@
-import { isAccount } from "@dusk-network/app-core/account";
+import { isAccount, isAddress } from "@dusk-network/app-core/account";
 import { duskNameLookAlike } from "@dusk-network/app-core/names";
 import { MAX_MEMO_BYTES, chainLabel, networkMismatch } from "@dusk-network/app-core/payment-links";
 import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";
@@ -10,7 +10,7 @@ import { whenAtText } from "./time.js";
 
 // A pasted EVM address, which a Dusk transfer can't pay.
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-// Base58 of an account's length that isn't a key: a mistyped account.
+// Base58 of an account's or an address's length that isn't a key: a mistyped one.
 export const NOT_AN_ADDRESS_TEXT = "Not a valid address. Check it and try again.";
 // The longest a .dusk name can be, with .dusk.
 const LONGEST_NAME = 68;
@@ -124,7 +124,7 @@ export function recipientKind(value, { names, isRequest, suggestions }) {
   if (alike) return { error: alike.words };
   if (isDuskName(value)) return { name: value };
   const type = classifyDuskIdentifier(value);
-  if (type === "account" && !isAccount(value)) return { error: NOT_AN_ADDRESS_TEXT };
+  if ((type === "account" && !isAccount(value)) || (type === "address" && !isAddress(value))) return { error: NOT_AN_ADDRESS_TEXT };
   if (type === "account" || type === "address") return { type };
   if (EVM_ADDRESS.test(value)) return { error: EVM_ADDRESS_TEXT };
 

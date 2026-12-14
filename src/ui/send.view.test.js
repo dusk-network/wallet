@@ -570,6 +570,18 @@ describe("what the To field says about what's typed", () => {
     expect(form.review.disabled).toBe(false);
   });
 
+  it("says a mistyped shielded address isn't an address, and Review stays off", () => {
+    // One character off ALICE's: its points are on the curve, as the WASM checks, but it's no key.
+    const { form } = sendTo("5p6MhzYJE5ddfcgqJhJ3cRba6sYQP5ocfQYFJm2USs4na2LwsaDBbEUoB8JKfh7fbpKWdjafyUPuXJeCzzec6yPi");
+    expect(visibleText(form.nameBox())).toBe("Not a valid address. Check it and try again.");
+    expect(form.pill()).toBe("");
+    expect(form.review.disabled).toBe(true);
+
+    typeInto(form.to, ALICE.address);
+    expect(visibleText(form.nameBox())).toBe("");
+    expect(form.pill()).toBe("Shielded");
+  });
+
   // R12, Sofía's, Lena's, Nandini's: a .dusk name with a dot-like point in To got "? Unknown" in the extension, which
   // in its font read like her own name; never which name it looked like.
   it("says a .dusk name written with another point or a look-alike letter looks like the real one, at once, and Review stays off", () => {

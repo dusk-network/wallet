@@ -32,7 +32,7 @@ import {
   validateTypedDataParams,
 } from "@dusk/typed-data";
 import { checkPolicyLimits } from "@dusk/typed-data/policy";
-import { isAccount } from "@dusk-network/app-core/account";
+import { isAccount, isAddress } from "@dusk-network/app-core/account";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import {
   DAPP_LIMITS,
@@ -405,7 +405,7 @@ function validateTransferPrivacy(params) {
   if (privacyRaw === "public" && (toType !== "account" || !isAccount(to))) {
     throw rpcError(ERROR_CODES.INVALID_PARAMS, "Public transfer requires a public recipient account");
   }
-  if (privacyRaw === "shielded" && toType !== "address") {
+  if (privacyRaw === "shielded" && (toType !== "address" || !isAddress(to))) {
     throw rpcError(ERROR_CODES.INVALID_PARAMS, "Shielded transfer requires a shielded recipient address");
   }
   return privacyRaw;
@@ -936,7 +936,7 @@ function validateSend({ params }) {
       if (privacy === "public" && (toType !== "account" || !isAccount(trimmedTo))) {
         throw rpcError(ERROR_CODES.INVALID_PARAMS, "Public contract_call requires a public recipient account");
       }
-      if (privacy === "shielded" && toType !== "address") {
+      if (privacy === "shielded" && (toType !== "address" || !isAddress(trimmedTo))) {
         throw rpcError(ERROR_CODES.INVALID_PARAMS, "Shielded contract_call requires a shielded recipient address");
       }
       normalizedTo = trimmedTo;

@@ -13,7 +13,7 @@ import {
   useAsProtocolDriver,
 } from "@dusk/w3sper";
 import { networks } from "@dusk-network/networks";
-import { isAccount } from "@dusk-network/app-core/account";
+import { isAccount, isAddress } from "@dusk-network/app-core/account";
 import { readSozuStatus } from "@dusk-network/app-core/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
@@ -3375,7 +3375,7 @@ function paymentBuilder(kind, params, profile) {
     const untrimmed = typeof rawTo !== "string" || rawTo !== rawTo.trim();
     const type = untrimmed ? "" : classifyDuskIdentifier(to);
     if (!call && type !== "address" && type !== "account") throw new Error("Invalid recipient: expected a Dusk account or shielded address");
-    if (shielded && type !== "address") throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
+    if (shielded && (type !== "address" || !isAddress(to))) throw new Error(`Shielded ${kind} requires a shielded recipient (base58 address)`);
     if (!shielded && (type !== "account" || !isAccount(to))) throw new Error(`Public ${kind} requires a public recipient (base58 account)`);
   }
 

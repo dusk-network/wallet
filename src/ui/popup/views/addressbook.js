@@ -1,6 +1,6 @@
 import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskName } from "@dusk-network/app-core/names";
 import { searchKey } from "@dusk-network/app-core/text";
-import { isAccount } from "@dusk-network/app-core/account";
+import { isAccount, isAddress } from "@dusk-network/app-core/account";
 import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
 import { isDuskName } from "@duskdomains/sdk/names";
 import { explorerAccountUrl } from "../../../shared/explorer.js";
@@ -530,7 +530,7 @@ export function addressBookView(ov, { state, actions } = {}) {
         return;
       }
       const t = classifyDuskIdentifier(text);
-      if (t === "account" && !isAccount(text)) {
+      if ((t === "account" && !isAccount(text)) || (t === "address" && !isAddress(text))) {
         addrBox.replaceChildren();
         addrError.show("Not a valid address. Check it and try again.");
         return;
@@ -560,7 +560,7 @@ export function addressBookView(ov, { state, actions } = {}) {
         return { address, duskName: result.name, checkedAt: nameCheckNote(String(ov?.nodeUrl ?? "")) ? 0 : Date.now() };
       }
       const t = classifyDuskIdentifier(text);
-      if (t === "account" && !isAccount(text)) return { error: "Not a valid address. Check it and try again." };
+      if ((t === "account" && !isAccount(text)) || (t === "address" && !isAddress(text))) return { error: "Not a valid address. Check it and try again." };
       if (t !== "account" && t !== "address") return { error: "That isn't an account, a shielded address or a .dusk name." };
       return { address: text };
     };

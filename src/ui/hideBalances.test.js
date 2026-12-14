@@ -14,7 +14,7 @@ import { stakeConfirmView, stakeFormView } from "./popup/views/stake.js";
 
 vi.mock("../shared/addressBook.js", () => ({ listAddressBook: vi.fn(async () => []) }));
 
-const ADDRESS = "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+const ADDRESS = "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 const TOKEN = `0x${"cd".repeat(32)}`;
 const NODE = "https://testnet.nodes.dusk.network";
 
