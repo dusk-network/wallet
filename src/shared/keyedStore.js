@@ -1,6 +1,8 @@
 import { storage } from "./storage.js";
 import { withStorageLock } from "./storageLock.js";
 
+export const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
 export function normalizeWalletId(walletId) {
   const id = String(walletId ?? "").trim();
   if (!id) throw new Error("walletId is required");
@@ -18,7 +20,7 @@ export function normalizeProfileIndex(profileIndex) {
 export function keyedStore(key) {
   async function read() {
     const value = (await storage.get(key))?.[key];
-    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    return isObject(value) ? value : {};
   }
   const save = next => next === null ? storage.remove(key) : storage.set({ [key]: next });
   const locked = fn => withStorageLock(key, () => fn(save));
@@ -27,10 +29,13 @@ export function keyedStore(key) {
 
   function forgetWhere(matches) {
     return edit((all, save) => {
-      const removed = Object.keys(all).filter(place => matches(place, all[place]));
-      if (!removed.length) return;
-      for (const place of removed) delete all[place];
-      return save(all);
+      let changed = false;
+      for (const place of Object.keys(all)) {
+        if (!matches(place)) continue;
+        delete all[place];
+        changed = true;
+      }
+      if (changed) return save(all);
     });
   }
 

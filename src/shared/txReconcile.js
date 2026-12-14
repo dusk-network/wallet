@@ -48,8 +48,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, execu
   // will, and its record goes.
   const afterAll = (stored) => (stored?.wentAfterAll && !meta.wentAfterAll ? { wentAfterAll: true } : {});
 
-  if (!nodeUrl && executionOnly) return { status: meta.status, origin, nodeUrl };
-  if (!nodeUrl && terminalStatus) {
+  async function keepTerminal() {
     await patchTxMeta(hash, { lastCheckedAt: now });
     return {
       status: terminalStatus,
@@ -61,6 +60,8 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, execu
   }
 
   if (!nodeUrl) {
+    if (executionOnly) return { status: meta.status, origin, nodeUrl };
+    if (terminalStatus) return keepTerminal();
     const status = preserveRemoved ? meta?.status ?? "unknown" : "unknown";
     await patchTxMeta(hash, {
       status,
@@ -92,16 +93,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, execu
   // The watcher may still be live. Only an observed outcome can supersede it.
   if (executionOnly) return { status: meta.status, origin, nodeUrl };
 
-  if (terminalStatus) {
-    await patchTxMeta(hash, { lastCheckedAt: now });
-    return {
-      status: terminalStatus,
-      ok: terminalStatus === "executed",
-      origin,
-      nodeUrl,
-      error: meta?.error || "",
-    };
-  }
+  if (terminalStatus) return keepTerminal();
 
   if (presence.state === "mempool") {
     await patchTxMeta(hash, {

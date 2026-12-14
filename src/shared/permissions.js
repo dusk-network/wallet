@@ -13,11 +13,10 @@
 // since, they're what's connected.
 
 import { storage, STORAGE_KEYS } from "./storage.js";
-import { keyedStore } from "./keyedStore.js";
+import { isObject, keyedStore, normalizeWalletId } from "./keyedStore.js";
 
 const V1 = STORAGE_KEYS.PERMISSIONS;
 const V2 = STORAGE_KEYS.PERMISSIONS_V2;
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 // One lock for both, so a move from v1 and a change of v2 don't cross.
 const { locked: mutate } = keyedStore(V2);
 
@@ -29,10 +28,14 @@ async function readAll() {
 // Whether a connection's time is up.
 const ended = (perm, now) => Number(perm?.expiresAt) > 0 && now >= Number(perm.expiresAt);
 
-function walletOf(walletId) {
-  const id = String(walletId ?? "").trim();
-  if (!id) throw new Error("walletId is required");
-  return id;
+function saveLegacy(permissions) {
+  return Object.keys(permissions).length ? storage.set({ [V1]: permissions }) : storage.remove(V1);
+}
+
+function revokeLegacy(legacy, origin) {
+  if (!legacy || !Object.hasOwn(legacy, origin)) return;
+  const { [origin]: _old, ...left } = legacy;
+  return saveLegacy(left);
 }
 
 /**
@@ -59,7 +62,7 @@ export async function getPermissions(walletId) {
  * @returns {Promise<boolean>} whether it was connected
  */
 export function setConnectionLasts(origin, walletId, lastsMs) {
-  const id = walletOf(walletId);
+  const id = normalizeWalletId(walletId);
   return mutate(async () => {
     const { byWallet } = await readAll();
     const permissions = isObject(byWallet[id]) ? { ...byWallet[id] } : {};
@@ -191,7 +194,7 @@ async function writeWallet(byWallet, id, permissions) {
  * @param {string} walletId
  */
 export function approveOrigin(origin, grant = {}, walletId) {
-  const id = walletOf(walletId);
+  const id = normalizeWalletId(walletId);
   return mutate(async () => {
     const { byWallet } = await readAll();
     const permissions = isObject(byWallet[id]) ? { ...byWallet[id] } : {};
@@ -232,13 +235,7 @@ export function revokeOrigin(origin, walletId) {
   const id = String(walletId ?? "").trim();
   return mutate(async () => {
     const { legacy, byWallet } = await readAll();
-    if (!id) {
-      if (!legacy || !Object.hasOwn(legacy, origin)) return;
-      const { [origin]: _old, ...left } = legacy;
-      if (Object.keys(left).length) await storage.set({ [V1]: left });
-      else await storage.remove(V1);
-      return;
-    }
+    if (!id) return revokeLegacy(legacy, origin);
     const { [origin]: _gone, ...rest } = isObject(byWallet[id]) ? byWallet[id] : {};
     await writeWallet(byWallet, id, rest);
   });
@@ -258,11 +255,7 @@ export function revokeOriginEverywhere(origin) {
       if (Object.keys(rest).length) next[id] = rest;
     }
     await storage.set({ [V2]: next });
-    if (legacy && Object.hasOwn(legacy, origin)) {
-      const { [origin]: _old, ...left } = legacy;
-      if (Object.keys(left).length) await storage.set({ [V1]: left });
-      else await storage.remove(V1);
-    }
+    await revokeLegacy(legacy, origin);
   });
 }
 
@@ -310,9 +303,9 @@ export function adoptLegacyPermissions(walletId, accounts) {
     const permissions = { ...(isObject(byWallet[id]) ? byWallet[id] : {}) };
     for (const [origin, perm] of own) if (!Object.hasOwn(permissions, origin)) permissions[origin] = perm;
     await writeWallet(byWallet, id, permissions);
-    const left = Object.fromEntries(Object.entries(legacy).filter(([origin]) => !own.some(([o]) => o === origin)));
-    if (Object.keys(left).length) await storage.set({ [V1]: left });
-    else await storage.remove(V1);
+    const left = { ...legacy };
+    for (const [origin] of own) delete left[origin];
+    await saveLegacy(left);
     return own.length;
   });
 }

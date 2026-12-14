@@ -20,7 +20,7 @@
 
 import { connectedAnywhere, getPermissionForOrigin } from "./permissions.js";
 import { STORAGE_KEYS } from "./storage.js";
-import { keyedStore } from "./keyedStore.js";
+import { isObject, keyedStore } from "./keyedStore.js";
 import { TX_KIND } from "./constants.js";
 
 /** Requests kept of a site. */
@@ -32,8 +32,6 @@ const store = keyedStore(STORAGE_KEYS.SITE_RECORDS);
 const METHOD_CHARS = 64;
 // A site's connection counts as used at most this often, to spare the storage.
 const USE_EVERY_MS = 60_000;
-
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 // How long an answer stays as more come: the person's own longest, an approval longest of all.
 const KEEP_RANK = Object.freeze({ approved: 2, failed: 2, unconfirmed: 2, rejected: 1, closed: 1 });
