@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
-import { accessibleName, installFakeDom, isShown, pastClickGuard, screenReaderText, settle, typeInto, visibleText } from "../../testing/fakeDom.js";
+import { accessibleName, fakeEvent, installFakeDom, isShown, pastClickGuard, press, screenReaderText, settle, typeInto, visibleText } from "../../testing/fakeDom.js";
 import { networks } from "@dusk-network/networks";
 import { REWARDS_COUNTED } from "@dusk-network/app-core/export";
 import { entryOf } from "../../../shared/fixtures/rows.js";
@@ -1339,6 +1339,51 @@ describe("liquid staking", () => {
     expect(sent()).toHaveLength(1);
     expect(sent()[0].params).toMatchObject({ fnName: "sozu_stake", deposit: dusk(100), contractId: POOL });
     expect(sent()[0].params).not.toHaveProperty("termsChanged");
+  });
+
+  it("keeps the old Sozu Review locked when terms change while its replacement redraw is still pending", async () => {
+    const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu() };
+    let now = { ...sozu().status, pool: sozu().pool, position: sozu().position };
+    const app = popup(state, ov(), { sozuStatus: () => now });
+    const sent = () => app.actions.send.mock.calls.map(([m]) => m).filter((m) => m.type === "DUSK_UI_SEND_TX");
+    typeInto(field("Stake amount"), "100");
+    button("Review stake").click();
+    await settle();
+    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
+
+    // Hold the replacement redraw (e.g. slow loadArrivals) while terms change to 5%.
+    let finishRedraw;
+    const draw = app.actions.render.getMockImplementation();
+    app.actions.render.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRedraw = () => resolve(draw());
+    }));
+    now = { ...now, fees: { ...now.fees, deposit: { numerator: "5", denominator: "100" } } };
+    confirm().click();
+    await settle();
+
+    // Even past the 500 ms click guard and across a gas refresh, the stale 0.25% Confirm stays locked.
+    pastClickGuard();
+    expect(rowValue("Deposit fee")).toMatch(/0\.25%/);
+    expect(confirm().disabled).toBe(true);
+    const gasEditor = body.querySelector("dusk-gas-editor");
+    gasEditor?.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(confirm().disabled).toBe(true);
+    confirm().click();
+    const gasPrice = gasEditor?.querySelector('input[placeholder="Gas price"]');
+    expect(gasPrice).not.toBeNull();
+    press(gasPrice, "Enter");
+    await settle();
+    expect(sent()).toEqual([]);
+
+    // Once the replacement redraw paints the 5% terms, the new Confirm works after its click guard.
+    finishRedraw();
+    await settle();
+    expect(rowValue("Deposit fee")).toMatch(/5%/);
+    expect(confirm().disabled).toBe(false);
+    pastClickGuard();
+    confirm().click();
+    await settle();
+    expect(sent()).toHaveLength(1);
   });
 
   it("doesn't send a stake when Sozu's terms can't be read again, or deposits were paused since its Review", async () => {
