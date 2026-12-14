@@ -6,7 +6,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function withTimeout(promise, timeoutMs, label = "Engine call timed out") {
+export function withTimeout(promise, timeoutMs, label = "Engine call timed out") {
   if (!timeoutMs) return promise;
   return Promise.race([
     promise,

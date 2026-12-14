@@ -1,6 +1,18 @@
 import { storage } from "./storage.js";
 import { withStorageLock } from "./storageLock.js";
 
+export function normalizeWalletId(walletId) {
+  const id = String(walletId ?? "").trim();
+  if (!id) throw new Error("walletId is required");
+  return id;
+}
+
+export function normalizeProfileIndex(profileIndex) {
+  const index = Number(profileIndex);
+  if (!Number.isFinite(index) || index < 0) throw new Error("profileIndex must be a non-negative number");
+  return Math.floor(index);
+}
+
 // One storage key is the unit of replacement, even when two edits concern
 // different wallets. Keep the write capability inside the locked callback.
 export function keyedStore(key) {
@@ -12,6 +24,15 @@ export function keyedStore(key) {
   const locked = fn => withStorageLock(key, () => fn(save));
   const edit = fn => locked(async save => fn(await read(), save));
   const clear = () => locked(save => save(null));
+
+  function forgetWhere(matches) {
+    return edit((all, save) => {
+      const removed = Object.keys(all).filter(place => matches(place, all[place]));
+      if (!removed.length) return;
+      for (const place of removed) delete all[place];
+      return save(all);
+    });
+  }
 
   function forget(walletId) {
     const id = String(walletId ?? "").trim();
@@ -28,5 +49,5 @@ export function keyedStore(key) {
     return edit((all, save) => save(Object.hasOwn(all, id) && valid(all[id]) ? { [id]: all[id] } : null));
   }
 
-  return { read, locked, edit, clear, forget, keepOnly };
+  return { read, locked, edit, clear, forget, forgetWhere, keepOnly };
 }

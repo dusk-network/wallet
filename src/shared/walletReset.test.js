@@ -37,6 +37,18 @@ const pending = async () => {
 };
 
 describe("walletReset", () => {
+  it("assigns each storage key exactly one reset policy, including legacy and independently fenced keys", async () => {
+    const { STORAGE_KEYS } = await import("./storage.js");
+    const policies = reset.storagePolicies();
+    const keys = policies.flatMap(policy => policy.keys ?? []);
+    expect(keys.sort()).toEqual(Object.values(STORAGE_KEYS).sort());
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const policy of policies) {
+      if (policy.handledBy) expect(policy.reset).toBeUndefined();
+      else expect(policy.reset).toBeTypeOf("function");
+    }
+  });
+
   it("clears the old wallet's data and ends the reset", async () => {
     await txs.putTxMeta("aa".repeat(32), { status: "executed", submittedAt: 1 });
     await reset.beginReset();

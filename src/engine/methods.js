@@ -15,11 +15,9 @@ export function engineStatus(ownsSession = true) {
   const isUnlocked = ownsSession && engine.isUnlocked();
   return {
     isUnlocked,
-    accounts: isUnlocked ? engine.getAccounts() : [],
+    ...(isUnlocked ? unlockedNow() : { accounts: [], walletKey: "", wallets: [] }),
     addresses: isUnlocked ? engine.getAddresses() : [],
     selectedAccountIndex: isUnlocked ? engine.getSelectedAccountIndex() : 0,
-    walletKey: isUnlocked ? engine.getWalletKey() : "",
-    wallets: isUnlocked ? engine.getWallets() : [],
   };
 }
 

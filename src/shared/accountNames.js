@@ -1,18 +1,6 @@
-import { keyedStore } from "./keyedStore.js";
+import { keyedStore, normalizeProfileIndex, normalizeWalletId } from "./keyedStore.js";
 import { MAX_ACCOUNT_COUNT } from "./constants.js";
 import { STORAGE_KEYS } from "./storage.js";
-
-function normalizeWalletId(walletId) {
-  const id = String(walletId ?? "").trim();
-  if (!id) throw new Error("walletId is required");
-  return id;
-}
-
-function normalizeProfileIndex(profileIndex) {
-  const n = Number(profileIndex);
-  if (!Number.isFinite(n) || n < 0) throw new Error("profileIndex must be a non-negative number");
-  return Math.floor(n);
-}
 
 function normalizeName(name) {
   const s = String(name ?? "").trim().replace(/\s+/g, " ");

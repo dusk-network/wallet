@@ -73,6 +73,18 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
 // Endpoint Probes
 // ============================================================================
 
+const reachable = response => response.ok || response.status === 400 || response.status === 424;
+
+async function probe(baseUrl, path, timeoutMs, headers, body, inspect) {
+  try {
+    const url = new URL(path, new URL(baseUrl).origin).toString();
+    const response = await fetchWithTimeout(url, { method: "POST", headers, body }, timeoutMs);
+    return await inspect(response) ?? { ok: false, error: `HTTP ${response.status}` };
+  } catch (error) {
+    return { ok: false, error: error?.message ?? String(error) };
+  }
+}
+
 /**
  * Probe a node endpoint for reachability, and read the chain ID that names
  * its network (nodeNetwork.js), from its /on/node/info.
@@ -80,17 +92,8 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
  * @param {number} [timeoutMs=6000] - Request timeout in milliseconds
  * @returns {Promise<ProbeResult>}
  */
-export async function probeNode(baseUrl, timeoutMs = 6000) {
-  try {
-    const u = new URL(baseUrl);
-    const infoUrl = new URL("/on/node/info", u.origin).toString();
-
-    const resp = await fetchWithTimeout(
-      infoUrl,
-      { method: "POST", headers: RUSK_HEADERS, body: new Uint8Array(0) },
-      timeoutMs
-    );
-
+export function probeNode(baseUrl, timeoutMs = 6000) {
+  return probe(baseUrl, "/on/node/info", timeoutMs, RUSK_HEADERS, new Uint8Array(0), async resp => {
     if (resp.ok) {
       const info = await resp.json().catch(() => null);
       return { ok: true, chainId: chainIdOfInfo(info) };
@@ -98,14 +101,8 @@ export async function probeNode(baseUrl, timeoutMs = 6000) {
 
     // Rusk can return 400/424 when its Rusk-Version/Rusk-Session-Id
     // checks fail. Still means the node is alive, though it gave no info.
-    if (resp.status === 400 || resp.status === 424) {
-      return { ok: true, chainId: null };
-    }
-
-    return { ok: false, error: `HTTP ${resp.status}` };
-  } catch (e) {
-    return { ok: false, error: e?.message ?? String(e) };
-  }
+    if (reachable(resp)) return { ok: true, chainId: null };
+  });
 }
 
 /**
@@ -156,50 +153,22 @@ export async function chainIdForChoice(nodeUrl, { accept = null } = {}) {
  * @param {number} [timeoutMs=10000] - Request timeout in milliseconds
  * @returns {Promise<ProbeResult>}
  */
-export async function probeProver(baseUrl, timeoutMs = 10000) {
-  try {
-    const u = new URL(baseUrl);
-    const proveUrl = new URL("/on/prover/prove", u.origin).toString();
-
-    const resp = await fetchWithTimeout(
-      proveUrl,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          Accept: "application/octet-stream",
-        },
-        body: new Uint8Array(8), // dummy 8-byte payload
-      },
-      timeoutMs
-    );
-
+export function probeProver(baseUrl, timeoutMs = 10000) {
+  const headers = { "Content-Type": "application/octet-stream", Accept: "application/octet-stream" };
+  return probe(baseUrl, "/on/prover/prove", timeoutMs, headers, new Uint8Array(8), async resp => {
     // 404 means endpoint doesn't exist
     if (resp.status === 404) {
       return { ok: false, error: "Prover endpoint not found" };
     }
 
     // Success or Rusk header mismatch codes mean it's alive
-    if (resp.ok || resp.status === 400 || resp.status === 424) {
-      return { ok: true };
-    }
+    if (reachable(resp)) return { ok: true };
 
     // Check for known prover error signatures (HTTP 500 with recognizable errors).
     // These indicate the prover is alive but rejected our dummy payload.
     const text = await resp.text().catch(() => "");
-    if (
-      text.includes("Dusk-Core Error") ||
-      text.includes("Execution-Core Error") ||
-      text.includes("BadLength") ||
-      text.includes("Bad length")
-    ) {
-      return { ok: true };
-    }
-
-    return { ok: false, error: `HTTP ${resp.status}` };
-  } catch (e) {
-    return { ok: false, error: e?.message ?? String(e) };
-  }
+    if (["Dusk-Core Error", "Execution-Core Error", "BadLength", "Bad length"].some(word => text.includes(word))) return { ok: true };
+  });
 }
 
 /**
@@ -209,25 +178,10 @@ export async function probeProver(baseUrl, timeoutMs = 10000) {
  * @param {number} [timeoutMs=7000] - Request timeout in milliseconds
  * @returns {Promise<ProbeResult>}
  */
-export async function probeArchiver(baseUrl, timeoutMs = 7000) {
-  try {
-    const u = new URL(baseUrl);
-    const gqlUrl = new URL("/on/graphql/query", u.origin).toString();
-
-    const resp = await fetchWithTimeout(
-      gqlUrl,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "text/plain",
-          Accept: "application/json",
-        },
-        // Intentionally omit selection set to probe for field existence
-        body: "query { contractEvents(height: 0) }",
-      },
-      timeoutMs
-    );
-
+export function probeArchiver(baseUrl, timeoutMs = 7000) {
+  const headers = { "Content-Type": "text/plain", Accept: "application/json" };
+  // Intentionally omit selection set to probe for field existence
+  return probe(baseUrl, "/on/graphql/query", timeoutMs, headers, "query { contractEvents(height: 0) }", async resp => {
     if (resp.status === 404) {
       return { ok: false, error: "GraphQL endpoint not found" };
     }
@@ -252,25 +206,9 @@ export async function probeArchiver(baseUrl, timeoutMs = 7000) {
       return { ok: true };
     }
 
-    // Any valid response (2xx) means archiver is reachable
-    if (resp.ok) {
-      return { ok: true };
-    }
-
     // HTTP 500 with a GraphQL error mentioning contractEvents is still "alive"
-    if (resp.status === 500 && text.includes("contractEvents")) {
-      return { ok: true };
-    }
-
-    // Rusk header mismatch codes are still "alive"
-    if (resp.status === 400 || resp.status === 424) {
-      return { ok: true };
-    }
-
-    return { ok: false, error: `HTTP ${resp.status}` };
-  } catch (e) {
-    return { ok: false, error: e?.message ?? String(e) };
-  }
+    if (reachable(resp) || (resp.status === 500 && text.includes("contractEvents"))) return { ok: true };
+  });
 }
 
 // ============================================================================

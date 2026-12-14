@@ -14,7 +14,7 @@ import {
   tabsHide,
   tabsQuery,
 } from "../platform/extensionApi.js";
-import { createEngineBridge } from "./engineBridge.js";
+import { createEngineBridge, withTimeout } from "./engineBridge.js";
 
 const ENGINE_PAGE_PATH = "engine.html";
 
@@ -200,16 +200,6 @@ export function handleEngineReady(message) {
     engineReadyResolve();
     engineReadyResolve = null;
   }
-}
-
-function withTimeout(promise, timeoutMs, label = "Engine call timed out") {
-  if (!timeoutMs) return promise;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(label)), timeoutMs);
-    }),
-  ]);
 }
 
 const bridge = createEngineBridge({
