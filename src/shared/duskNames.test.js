@@ -23,7 +23,10 @@ const TESTNET = nodeUrl("testnet");
 const ACCOUNT =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const ADDRESS =
-  "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ7sp9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
+// One character off ADDRESS: 64 bytes whose points are on the curve, but not a valid Phoenix key.
+const MISTYPED_ADDRESS =
+  "62b5giMnKSpczFSdeLAouS76DZRB6Ny755WTUbJ78p9dXMJptfe3gknP3XRubWkT1apSZ4YPanSVFjBJBP2SV6wU";
 // Testnet's faucet, and another shielded address.
 const OTHER_ACCOUNT =
   "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi";
@@ -132,6 +135,7 @@ describe("resolveDuskName", () => {
     ["an address after a byte order mark", `\uFEFF${ADDRESS}`],
     ["an address and a byte that is no UTF-8", [...utf8(ADDRESS), 0xff]],
     ["the address's 64 bytes rather than its text", decodeBase58(ADDRESS)],
+    ["64 Base58 bytes that are not valid Phoenix keys", MISTYPED_ADDRESS],
   ])("counts a phoenix_payment_endpoint record holding %s as absent", async (_label, value) => {
     const reader = useReader({ resolve: async () => active(moonlight(ACCOUNT), phoenix(value)) });
     await expect(names.resolveDuskName("alice.dusk", { nodeUrl: TESTNET })).resolves.toEqual({
