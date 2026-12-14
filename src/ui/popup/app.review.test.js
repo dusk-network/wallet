@@ -656,6 +656,13 @@ describe("a payment's news as it comes", () => {
     await flush();
     expect(toasts(elsewhere)).toEqual([expect.stringMatching(/completed/i)]);
     expect(announced(elsewhere)).toBe("");
+
+    const otherOnSent = await popupOn("sent", { addressBook: { loaded: true, items: [] }, sent: { ...sent } });
+    otherOnSent.deliver({ ...executed, hash: "7b".repeat(32) });
+    await flush();
+    expect(finalStep(otherOnSent).done).toBe(false);
+    expect(toasts(otherOnSent)).toEqual([expect.stringMatching(/completed/i)]);
+    expect(announced(otherOnSent)).toBe("");
   });
 });
 

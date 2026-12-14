@@ -795,7 +795,9 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   it("changes a site's connection only for the wallet its page showed", async () => {
+    const { getEngineStatusStrict } = await import("../background/engineHost.js");
     const { approveOrigin, getPermissions } = await import("../shared/permissions.js");
+    const { setSettings } = await import("../shared/settings.js");
     const origin = "https://dapp.example";
     await approveOrigin(origin, { profileId: "account:0:acct0", accountIndex: 0, grants: { publicAccount: true } }, "acct0");
     const before = await getPermissions("acct0");
@@ -810,6 +812,25 @@ describe("background Phoenix tx lifecycle flow", () => {
       });
     }
     await expect(getPermissions("acct0")).resolves.toEqual(before);
+
+    await setSettings({ accountCount: 2 });
+    getEngineStatusStrict.mockResolvedValue({
+      isUnlocked: true,
+      accounts: ["acct0", "acct1"],
+      addresses: ["addr0", "addr1"],
+      selectedAccountIndex: 0,
+    });
+    try {
+      await expect(sendBackgroundMessage({ type: "DUSK_UI_SET_ORIGIN_ACCOUNT", origin, accountIndex: 1, walletId: "acct0" })).resolves.toMatchObject({ ok: true });
+      await expect(getPermissions("acct0")).resolves.toMatchObject({
+        [origin]: { accountIndex: 1, profileId: "account:1:acct1" },
+      });
+    } finally {
+      await setSettings({ accountCount: 1 });
+      getEngineStatusStrict.mockReset();
+      getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+    }
+
     await expect(sendBackgroundMessage({ type: "DUSK_UI_DISCONNECT_ORIGIN", origin, walletId: "acct0" })).resolves.toMatchObject({ ok: true });
     await expect(getPermissions("acct0")).resolves.toEqual({});
   });

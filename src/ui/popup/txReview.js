@@ -36,30 +36,40 @@ import { sendFromReview } from "./views/sent.js";
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
   const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
+  let submitting = false;
+  const canSend = () => !submitting && ready();
   // What pays covers it, with the fee as Custom fee changes it.
-  const pay = payGuard({ ...pays, editor, button: confirmBtn, ready });
+  const pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
 
   confirmBtn.addEventListener("click", guarded(async () => {
-    if (!ready() || !pay.covered()) return;
+    if (!canSend() || !pay.covered()) return;
     if (onPress && !onPress()) return;
     const set = readGas();
     if (set === false) return;
+    submitting = true;
     confirmBtn.disabled = true;
-    // On this Review's own draft, so Back and forward keeps it.
-    draft.gas = set;
-    const capGas = set ?? (emptyGas ? emptyGas(editor) : defaultGas);
-    if (beforeSend && !(await beforeSend())) return;
-    const { message, summary, ...rest } = send(set || undefined, capGas);
-    await sendFromReview({
-      state,
-      actions,
-      message: { type: "DUSK_UI_SEND_TX", ...message },
-      summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
-      ...rest,
-    });
-    pay.draw();
+    let sent = null;
+    try {
+      // On this Review's own draft, so Back and forward keeps it.
+      draft.gas = set;
+      const capGas = set ?? (emptyGas ? emptyGas(editor) : defaultGas);
+      if (beforeSend && !(await beforeSend())) return;
+      const { message, summary, ...rest } = send(set || undefined, capGas);
+      sent = await sendFromReview({
+        state,
+        actions,
+        message: { type: "DUSK_UI_SEND_TX", ...message },
+        summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
+        ...rest,
+      });
+    } finally {
+      if (!sent) {
+        submitting = false;
+        pay.draw();
+      }
+    }
   }));
-  submitOnGasEnter(editor, confirmBtn, { ready: () => ready() && pay.covered() });
+  submitOnGasEnter(editor, confirmBtn, { ready: () => canSend() && pay.covered() });
 
   return {
     nav: subnav({
