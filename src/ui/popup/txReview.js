@@ -48,22 +48,28 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     if (set === false) return;
     submitting = true;
     confirmBtn.disabled = true;
-    let sent = null;
+    let keepLocked = false;
     try {
       // On this Review's own draft, so Back and forward keeps it.
       draft.gas = set;
       const capGas = set ?? (emptyGas ? emptyGas(editor) : defaultGas);
-      if (beforeSend && !(await beforeSend())) return;
+      if (beforeSend && !(await beforeSend())) {
+        // Callers returning false are replacing or leaving this Review: keep the
+        // old Confirm locked until its replacement is drawn.
+        keepLocked = true;
+        return;
+      }
       const { message, summary, ...rest } = send(set || undefined, capGas);
-      sent = await sendFromReview({
+      const sent = await sendFromReview({
         state,
         actions,
         message: { type: "DUSK_UI_SEND_TX", ...message },
         summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
         ...rest,
       });
+      keepLocked = Boolean(sent);
     } finally {
-      if (!sent) {
+      if (!keepLocked) {
         submitting = false;
         pay.draw();
       }

@@ -50,12 +50,18 @@ async function review({ sendTx = async () => ({ ok: true, result: { hash: "ab".r
   await settle();
   pastClickGuard();
   const confirm = body.querySelector(".review-actions .btn-primary");
+  const gasPriceInput = () => {
+    const el = gasEditor.querySelector('input[placeholder="Gas price"]');
+    expect(el).not.toBeNull();
+    return el;
+  };
   return {
     state,
     draft,
     actions,
     gasEditor,
     confirm,
+    gasPriceInput,
     // The click an Enter or a double-click queued before Confirm went off still arrives.
     click: async () => {
       confirm.dispatchEvent(fakeEvent("click"));
@@ -98,7 +104,7 @@ describe("a Review's Confirm", () => {
     const t = await review({ ready: () => false });
     expect(t.confirm.disabled).toBe(true);
     await t.click();
-    press(t.gasEditor.querySelector("input"), "Enter");
+    press(t.gasPriceInput(), "Enter");
     await settle();
     expect(t.sent()).toEqual([]);
   });
@@ -133,12 +139,19 @@ describe("a Review's Confirm", () => {
     t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 6_000_000n } }));
     expect(t.confirm.disabled).toBe(true);
     await t.click();
-    press(t.gasEditor.querySelector("input"), "Enter");
+    press(t.gasPriceInput(), "Enter");
     await settle();
     expect(t.sent()).toEqual([]);
+    // When beforeSend returns false (e.g., terms changed and redraw is pending), this Review stays locked.
     answer(false);
     await settle();
-    expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", false]);
+    expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", true]);
+    t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 6_000_000n } }));
+    expect(t.confirm.disabled).toBe(true);
+    await t.click();
+    press(t.gasPriceInput(), "Enter");
+    await settle();
+    expect(t.sent()).toEqual([]);
   });
 
   it("keeps Confirm locked across delayed gas refreshes during submission so only one send fires", async () => {
@@ -149,12 +162,38 @@ describe("a Review's Confirm", () => {
     t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
     expect(t.confirm.disabled).toBe(true);
     await t.click();
-    press(t.gasEditor.querySelector("input"), "Enter");
+    press(t.gasPriceInput(), "Enter");
     await settle();
     expect(t.sent()).toHaveLength(1);
     finishSend({ ok: true, result: { hash: "cd".repeat(32) } });
     await settle();
     expect(t.confirm.disabled).toBe(true);
+  });
+
+  it("keeps Confirm locked while the send-password prompt is open and unlocks it if cancelled", async () => {
+    const t = await review();
+    t.state.overview = { sendPasswordLimit: "0" };
+    t.actions.send.mockImplementation(async (message) => {
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_SEND_PASSWORD_ASKS") return { ok: true, result: { limit: "0", always: true } };
+      if (message.type === "DUSK_UI_SEND_TX") return { ok: true, result: { hash: "ef".repeat(32) } };
+      return {};
+    });
+    await t.click();
+    expect(body.querySelector(".send-password")).not.toBeNull();
+    expect(t.confirm.disabled).toBe(true);
+    t.gasEditor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 2_500_000n } }));
+    expect(t.confirm.disabled).toBe(true);
+    await t.click();
+    press(t.gasPriceInput(), "Enter");
+    await settle();
+    expect(body.querySelectorAll(".send-password")).toHaveLength(1);
+    expect(t.sent()).toEqual([]);
+
+    // Cancelling the password prompt leaves the user on Review with Confirm usable again.
+    body.querySelector(".send-password [data-back]").click();
+    await settle();
+    expect([t.sent(), t.state.route, t.confirm.disabled]).toEqual([[], "review", false]);
   });
 
   it("counts the fee of gas left empty by the call's own gas where it has one, and sends none", async () => {
