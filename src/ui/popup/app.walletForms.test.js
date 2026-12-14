@@ -7,7 +7,7 @@ import { accessibleName, installPopupDom, isShown, typeInto } from "../testing/f
 
 warmPopup();
 
-vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));
+vi.mock("../../wallet/bus.js", () => ({ send: vi.fn(), teardownWebPageSync: vi.fn() }));
 
 // Two wallets, the first one open; a test may add one, as another window would.
 let overview;
@@ -77,6 +77,17 @@ const MORE_FORMS = [
 ];
 
 describe("a wallet form being filled in", () => {
+  it("wipes the locked web wallet's password synchronously on pagehide", async () => {
+    vi.stubGlobal("__DUSK_TARGET__", "web");
+    const { app, dom } = await popupAt("home", {}, undefined, { isUnlocked: false });
+    const field = app.querySelector("#unlock-password");
+    typeInto(field, "typed before leaving");
+    dom.window.dispatchEvent(new Event("pagehide"));
+    // A detached node can still contain the secret. No await before either assertion.
+    expect(field.value).toBe("");
+    expect(app.children).toHaveLength(0);
+  });
+
   it.each([...FORMS, ...MORE_FORMS])("%s keeps what's typed as the screen's drawn again", async (_, route, extra, selectors, over) => {
     const t = await popupAt(route, extra, undefined, over);
     const fields = fieldsOf(t.app, selectors);

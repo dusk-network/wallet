@@ -1,7 +1,8 @@
+import { memoryStorage } from "../../../shared/fixtures/memoryStorage.js";
 import { poolSnapshot, u64 } from "../../test-helpers/sozu.js";
 import { mountView } from "../../test-helpers/view.js";
 import { ACCOUNT, SECOND as OTHER, dusk } from "../../test-helpers/wallet.js";
-import { click, exactly, flush, memoryStorage, messages } from "../../test-helpers/dom.js";
+import { click, exactly, flush, messages } from "../../test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
@@ -196,8 +197,6 @@ const noticeSays = (notice) => {
 const buttonStarting = (text) => body.querySelectorAll("button").find((b) => isShown(b) && visibleText(b).startsWith(text));
 const field = (name) => body.querySelectorAll("input").find((i) => accessibleName(i) === name);
 
-// Round 40's review: Staking's figures were the profile index's, read for whichever wallet asked, and a stake whose
-// read failed came as none at all.
 // Each Review, reached as a person does: from Staking, with what's pressed on the way.
 const withStake = () => ({ route: "stake", staking: staking(owner({ relatedStakes: [related()] })) });
 const liquidStake = (over) => ({ route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: sozu(over) });
@@ -214,6 +213,8 @@ const stakeReviews = [
   ["Unstake from Sozu", () => liquidStake({ action: "withdraw", position: { poolBalanceLux: dusk(12), stDuskBalanceLux: dusk(4) } }), enterAmount("Unstake amount", "5", "Review unstake")],
 ];
 
+// Round 40's review: Staking's figures were the profile index's, read for whichever wallet asked, and a stake whose
+// read failed came as none at all.
 describe("staking's figures, read for a profile", () => {
   const STAKED = { amount: { value: dusk(2000), locked: "0", eligibility: "4687000", total: dusk(2000) }, reward: dusk(3), faults: 0, hardFaults: 0 };
   function stakingScreen(current, readOwner, readSozu, overview = ov) {

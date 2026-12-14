@@ -21,22 +21,15 @@ export function visibility(doc, state) {
   doc.dispatchEvent(fakeEvent("visibilitychange"));
 }
 
+// All three events must mask recovery words synchronously.
+export const pageDepartures = (dom) => [
+  () => visibility(dom.document, "hidden"),
+  () => dom.window.dispatchEvent(fakeEvent("pagehide")),
+  () => dom.window.dispatchEvent(fakeEvent("blur")),
+];
+
 export const mainButton = (root) => root.querySelectorAll("button.btn-primary, button.btn-destructive").find(isShown);
 export const messages = (send, type) => send.mock.calls.map(([message]) => message).filter((m) => m.type === type);
-
-export function memoryStorage() {
-  const store = new Map();
-  return {
-    get length() {
-      return store.size;
-    },
-    key: (i) => [...store.keys()][i] ?? null,
-    getItem: (k) => store.get(String(k)) ?? null,
-    setItem: (k, v) => store.set(String(k), String(v)),
-    removeItem: (k) => store.delete(String(k)),
-    clear: () => store.clear(),
-  };
-}
 
 export function restoreDom() {
   vi.useRealTimers();

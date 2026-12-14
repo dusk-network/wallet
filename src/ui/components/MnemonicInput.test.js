@@ -1,4 +1,4 @@
-import { exactly, restoreDom, visibility } from "../test-helpers/dom.js";
+import { exactly, pageDepartures, restoreDom, visibility } from "../test-helpers/dom.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -207,13 +207,7 @@ describe("on a phone", () => {
     const show = showButton(input);
     const seen = () => [!grid.classList.contains("is-hidden"), show.getAttribute("aria-pressed")];
     paste(box(1), TWELVE);
-    for (const away of [
-      () => {
-        visibility(dom.document, "hidden");
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       show.click();
       expect(seen()).toEqual([true, "true"]);
@@ -471,13 +465,7 @@ describe("words suggested as a box is typed in", () => {
   // Firefox's app switcher kept a card of them.
   it("puts the chips away the moment the page is hidden or loses the focus, back only as the box is typed in again", () => {
     const { input, box } = mount();
-    for (const away of [
-      () => {
-        visibility(dom.document, "hidden");
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       box(4).focus();
       typeInto(box(4), "ca");

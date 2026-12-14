@@ -1,6 +1,6 @@
 import { poolSnapshot } from "../test-helpers/sozu.js";
 import { flush, restoreDom } from "../test-helpers/dom.js";
-import { warmPopup } from "../test-helpers/popup.js";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
 import { ACCOUNT, SECOND as OTHER, makeOverview } from "../test-helpers/wallet.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -226,53 +226,26 @@ describe("a stake with Sozu whose terms are read again as the header switches", 
     await flush();
   });
 
-  it("draws again from a fresh overview when the wallet reads the chain ID a custom node didn't give when chosen", async () => {
-    installPopupDom();
-    let onMessage = null;
-    vi.stubGlobal("browser", {
-      runtime: { id: "dusk-wallet", sendMessage: () => {}, onMessage: { addListener: (fn) => (onMessage = fn) } },
+  it.each(["extension", "desktop"])("refreshes a custom node's chain ID on a %s network change", async (platform) => {
+    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
+    const t = await mountPopupApp(installPopupDom(), {
+      browser: platform === "extension" ? {} : undefined,
+      answer: async ({ type }) => type === "DUSK_UI_OVERVIEW" ? custom : {},
     });
-    vi.resetModules();
-    const { send } = await import("../../wallet/bus.js");
-    send.mockReset();
-    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
-    send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? custom : {}));
-    const { state } = await import("./state.js");
-    const { render } = await import("./app.js");
-    await render();
-    await flush();
-    const overviews = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_OVERVIEW").length;
+    const overviews = () => t.asked("DUSK_UI_OVERVIEW").length;
     const before = overviews();
-
     custom.chainId = 2;
-    onMessage({ type: "DUSK_UI_NETWORK_CHANGED" });
+    const message = { type: "DUSK_UI_NETWORK_CHANGED" };
+    if (platform === "extension") t.deliver(message);
+    else {
+      const told = t.dom.window._listeners.filter((l) => l.type === WALLET_MESSAGE_EVENT);
+      expect(told).toHaveLength(1);
+      t.dom.window.dispatchEvent(new CustomEvent(WALLET_MESSAGE_EVENT, { detail: message }));
+    }
     await flush();
     expect(overviews()).toBe(before + 1);
-    expect(state.overview.chainId).toBe(2);
+    expect(t.state.overview.chainId).toBe(2);
     const { networkForNode } = await import("../../shared/nodeNetwork.js");
-    expect(networkForNode("https://my-node.example")?.name).toBe("testnet");
-  });
-
-  it("draws again, too, when the desktop app's wallet in this page says it read that chain ID", async () => {
-    const dom = installPopupDom();
-    vi.resetModules();
-    const { send } = await import("../../wallet/bus.js");
-    send.mockReset();
-    const custom = { ...TESTNET, nodeUrl: "https://my-node.example", networkName: "Custom", chainId: null };
-    send.mockImplementation(async (message) => (message.type === "DUSK_UI_OVERVIEW" ? custom : {}));
-    const { state } = await import("./state.js");
-    const { render } = await import("./app.js");
-    await render();
-    await flush();
-    const overviews = () => send.mock.calls.filter(([m]) => m.type === "DUSK_UI_OVERVIEW").length;
-    const before = overviews();
-
-    custom.chainId = 2;
-    const told = dom.window._listeners.filter((l) => l.type === "dusk-wallet-message");
-    expect(told).toHaveLength(1);
-    told[0].fn({ type: "dusk-wallet-message", detail: { type: "DUSK_UI_NETWORK_CHANGED" } });
-    await flush();
-    expect(overviews()).toBe(before + 1);
-    expect(state.overview.chainId).toBe(2);
+    expect(networkForNode(custom.nodeUrl)?.name).toBe("testnet");
   });
 });

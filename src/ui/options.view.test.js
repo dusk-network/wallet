@@ -99,11 +99,22 @@ const rowTo = (view, route) =>
     });
 
 describe("profile names", () => {
+  beforeEach(() => { setAccountName.mockClear(); });
   const label = (n) => dom.document.body.querySelectorAll("input").find((i) => accessibleName(i) === `Profile ${n} name`);
+
+  const shownError = (n) => {
+    const id = label(n).getAttribute("aria-describedby");
+    return id ? dom.document.getElementById(id).textContent : "";
+  };
+  const question = (n) => label(n).parentNode.querySelectorAll(".contact-note").filter(isShown).map((el) => el.querySelector(".contact-note__words").textContent);
+  const name = async (n, typed) => {
+    typeInto(label(n), typed);
+    label(n).dispatchEvent(fakeEvent("blur"));
+    await settle();
+  };
 
   // Round 3: a profile renamed in Settings kept its old name in Active profile till Settings was left.
   it("names a profile so in Active profile as soon as its name is saved, Settings not drawn again", async () => {
-    setAccountName.mockClear();
     setAccountName.mockImplementationOnce(async () => ({ 1: "Savings" }));
     const view = await settings();
     const option = () => dom.document.body.querySelector("select#account").querySelectorAll("option")[1];
@@ -124,7 +135,6 @@ describe("profile names", () => {
   });
 
   it("keep a label typed for one wallet to that wallet: another opened meanwhile saves nothing of it", async () => {
-    setAccountName.mockClear();
     const view = await settings();
     typeInto(label(1), "Typed for A");
     // Another window opens wallet B; Settings is drawn again for it.
@@ -138,22 +148,15 @@ describe("profile names", () => {
 
   it("refuse a name with hidden characters, saying so under its field, and save nothing", async () => {
     // Marek's override, which made a contact read as "Profile 2": a profile's own name can't hold one either.
-    setAccountName.mockClear();
     const view = await settings();
-    const shownError = () => {
-      const id = label(2).getAttribute("aria-describedby");
-      return id ? dom.document.getElementById(id).textContent : "";
-    };
-    typeInto(label(2), "\u202eecilA");
-    label(2).dispatchEvent(fakeEvent("blur"));
-    await settle();
+    await name(2, "\u202eecilA");
     expect(setAccountName).not.toHaveBeenCalled();
     // Refused for what it hides.
-    expect(shownError()).toMatch(/hidden/i);
+    expect(shownError(2)).toMatch(/hidden/i);
     expect(view.actions.showToast).not.toHaveBeenCalled();
 
     typeInto(label(2), "Savings");
-    expect(shownError()).toBe("");
+    expect(shownError(2)).toBe("");
     label(2).dispatchEvent(fakeEvent("blur"));
     await settle();
     expect(setAccountName).toHaveBeenCalledWith(ACCOUNTS[0], 1, "Savings");
@@ -167,12 +170,7 @@ describe("profile names", () => {
       // A contact saved with the second profile's own account.
       { id: "c2", name: "Spending", address: ACCOUNTS[1] },
     ]);
-    setAccountName.mockClear();
     await settings();
-    const shownError = (n) => {
-      const id = label(n).getAttribute("aria-describedby");
-      return id ? dom.document.getElementById(id).textContent : "";
-    };
     // Each refused under its field, by whose name it is or looks like.
     for (const [n, typed, whose] of [
       // The first profile goes by its verified .dusk name, the second by its default one.
@@ -185,17 +183,13 @@ describe("profile names", () => {
       // A Cyrillic М.
       [2, "\u041carta", "Marta"],
     ]) {
-      typeInto(label(n), typed);
-      label(n).dispatchEvent(fakeEvent("blur"));
-      await settle();
+      await name(n, typed);
       expect(shownError(n), typed).toMatch(exactly(whose));
     }
     expect(setAccountName).not.toHaveBeenCalled();
 
     // Its own name, and the name of a contact saved with its own account, are the profile's to take.
-    typeInto(label(2), "Spending");
-    label(2).dispatchEvent(fakeEvent("blur"));
-    await settle();
+    await name(2, "Spending");
     expect([shownError(2), setAccountName.mock.calls.at(-1)]).toEqual(["", [ACCOUNTS[0], 1, "Spending"]]);
     listAddressBook.mockResolvedValue([]);
   });
@@ -210,19 +204,8 @@ describe("profile names", () => {
       { id: "w", name: "Wendy", address: WENDY, duskName: "wendy.dusk" },
       { id: "d", name: "David", address: `${WENDY.slice(0, -1)}U` },
     ]);
-    setAccountName.mockClear();
     const view = await settings();
-    const shownError = (n) => {
-      const id = label(n).getAttribute("aria-describedby");
-      return id ? dom.document.getElementById(id).textContent : "";
-    };
-    const question = (n) => label(n).parentNode.querySelectorAll(".contact-note").filter(isShown).map((el) => el.querySelector(".contact-note__words").textContent);
     const yes = (n) => label(n).parentNode.querySelectorAll(".contact-note__yes").find(isShown);
-    const name = async (n, typed) => {
-      typeInto(label(n), typed);
-      label(n).dispatchEvent(fakeEvent("blur"));
-      await settle();
-    };
 
     // Asked, naming the contact and its .dusk name, and not saved until it's answered.
     await name(2, "wendy.dusk");
@@ -275,18 +258,7 @@ describe("profile names", () => {
       { id: "d", name: "David", address: `${SOFIA.slice(0, -1)}8` },
       { id: "w", name: "Wendy", address: `${SOFIA.slice(0, -1)}9` },
     ]);
-    setAccountName.mockClear();
     await settings();
-    const shownError = (n) => {
-      const id = label(n).getAttribute("aria-describedby");
-      return id ? dom.document.getElementById(id).textContent : "";
-    };
-    const question = (n) => label(n).parentNode.querySelectorAll(".contact-note").filter(isShown).map((el) => el.querySelector(".contact-note__words").textContent);
-    const name = async (n, typed) => {
-      typeInto(label(n), typed);
-      label(n).dispatchEvent(fakeEvent("blur"));
-      await settle();
-    };
     // Refused, not asked, naming the .dusk name it is or looks like.
     const sofias = [expect.stringContaining("sofiadesign.dusk"), []];
     try {
@@ -331,7 +303,6 @@ describe("profile names", () => {
   // Amélie's: Enter, Enter saved a stranger's account as Lucas in the web wallet, its second Enter on Yes, save it.
   it("never answer the question with Enter: the field keeps the focus, Enter asks again, and only Yes, save it saves", async () => {
     listAddressBook.mockResolvedValue([{ id: "l", name: "Lucas (petit-fils)", address: ACCOUNTS[1].replace(/.$/, "x") }]);
-    setAccountName.mockClear();
     await settings();
     const question = () => label(2).parentNode.querySelectorAll(".contact-note").filter(isShown).map((el) => el.querySelector(".contact-note__words").textContent);
     const enter = async () => {
@@ -358,12 +329,9 @@ describe("profile names", () => {
   // Amélie's: her profile named Lucas beside her grandson's contact "Lucas (petit-fils)".
   it("ask about a name a contact's starts, or that starts it, word for word, and save it once it's answered", async () => {
     listAddressBook.mockResolvedValue([{ id: "c1", name: "Lucas (petit-fils)", address: "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T" }]);
-    setAccountName.mockClear();
     await settings();
     const question = () => label(1).parentNode.querySelectorAll(".contact-note").filter(isShown).map((el) => el.querySelector(".contact-note__words").textContent);
-    typeInto(label(1), "Lucas");
-    label(1).dispatchEvent(fakeEvent("blur"));
-    await settle();
+    await name(1, "Lucas");
     expect([question(), setAccountName.mock.calls]).toEqual([[expect.stringContaining("Lucas (petit-fils)")], []]);
     // Typed again, the question goes with what it asked of, and the name typed now is saved as any.
     typeInto(label(1), "Luc");
@@ -372,9 +340,7 @@ describe("profile names", () => {
     await settle();
     expect([question(), setAccountName.mock.calls]).toEqual([[], [[ACCOUNTS[0], 0, "Luc"]]]);
     // Back to Lucas: asked again, and Yes saves it.
-    typeInto(label(1), "Lucas");
-    label(1).dispatchEvent(fakeEvent("blur"));
-    await settle();
+    await name(1, "Lucas");
     await click(label(1).parentNode.querySelector(".contact-note__yes"));
     expect([question(), setAccountName.mock.calls.at(-1)]).toEqual([[], [ACCOUNTS[0], 0, "Lucas"]]);
     listAddressBook.mockResolvedValue([]);

@@ -1,6 +1,7 @@
+import { memoryStorage } from "../../shared/fixtures/memoryStorage.js";
 import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
 import { ACCOUNT, makeOverview } from "../test-helpers/wallet.js";
-import { flush as drain, memoryStorage } from "../test-helpers/dom.js";
+import { flush as drain } from "../test-helpers/dom.js";
 import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
 import { networks } from "@dusk-network/networks";
 import { evmAddressOf } from "@dusk-network/networks/duskevm";

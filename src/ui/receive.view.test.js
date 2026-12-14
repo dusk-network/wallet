@@ -1,5 +1,5 @@
 import { coingecko } from "./test-helpers/prices.js";
-import { ACCOUNT } from "./test-helpers/wallet.js";
+import { ACCOUNT, SECOND as SENDER } from "./test-helpers/wallet.js";
 import { click, exactly, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
 import { requestMessage } from "@dusk-network/app-core/payment-links";
@@ -490,7 +490,7 @@ describe("the requests made here", () => {
   const HOUR = 3_600_000;
   // What came in, as the archive's history gives it.
   const paidIn = (hash, value, memo, at, blockHeight = 4_687_000) =>
-    entryOf({ blockHeight, counterparty: "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz", direction: "in", hash, memo, timestamp: at, value });
+    entryOf({ blockHeight, counterparty: SENDER, direction: "in", hash, memo, timestamp: at, value });
   const kept = (fields) => ({ at: T0, id: fields.id, lux: null, memo: "", network: "testnet", to: ACCOUNT, ...fields });
   const link = (lux, memo) => `https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ACCOUNT}&amount=${lux}&memo=${memo.replaceAll(" ", "+")}&network=testnet`;
   const rows = () => dom.document.body.querySelectorAll(".request-row");
@@ -530,8 +530,14 @@ describe("the requests made here", () => {
   };
   // A payment's Send back: its button that isn't See payment.
   const sendBack = (payment) => payment.querySelectorAll("button").find((b) => !b.classList.contains("chain-link"));
+  function requestActions(state, ov) {
+    const render = vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions })));
+    const actions = { render, showToast: vi.fn() };
+    return actions;
+  }
+
   const draw = async (state) => {
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(unlocked, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, unlocked);
     await actions.render();
     await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
     await actions.render();
@@ -781,7 +787,7 @@ describe("the requests made here", () => {
 
     // With balances hidden, what came in is too.
     const hiddenState = { receive: { tab: "public" }, activity: state.activity };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView({ ...unlocked, hideBalances: true }, { state: hiddenState, actions }))), showToast: vi.fn() };
+    const actions = requestActions(hiddenState, { ...unlocked, hideBalances: true });
     await actions.render();
     await vi.waitFor(() => expect(hiddenState.requests?.loaded).toBe(true));
     await actions.render();
@@ -799,7 +805,6 @@ describe("the requests made here", () => {
   // Sofía's: after Send back, the request still offered it, and said nothing of it.
   it("says when a payment was sent back, and offers no Send back for it again; and copies the request", async () => {
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 117" })] };
-    const SENDER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
     const entries = [
       // The refund, after the second payment, in a later block.
       entryOf({ blockHeight: 4_687_200, counterparty: SENDER, direction: "out", hash: "b1".repeat(32), memo: "Refund: Factura 117", timestamp: T0 + 3 * HOUR, value: "16000000" }),
@@ -825,7 +830,6 @@ describe("the requests made here", () => {
   it("sends back a payment that paid a request again: to whoever sent it, what it brought, with the request's memo", async () => {
     // Sofia's: paid twice, and no way to refund but filling Send in by hand.
     items[KEY] = { [ACCOUNT]: [kept({ id: "a", lux: "16000000", memo: "Factura 2026-074 Ilustración" })] };
-    const SENDER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
     const entries = [paidIn("a1".repeat(32), "16000000", "Factura 2026-074 Ilustración", T0 + HOUR), paidIn("a2".repeat(32), "16000000", "Factura 2026-074 Ilustración", T0 + 2 * HOUR)];
     const state = { route: "receive", receive: { tab: "public" }, activity: { key: activityKey(unlocked), entries, names: new Map() } };
     await draw(state);
@@ -837,7 +841,7 @@ describe("the requests made here", () => {
 
     // With balances hidden, the same: Send and its Review show the amount, as every flow does.
     const hiddenState = { route: "receive", receive: { tab: "public" }, activity: state.activity };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView({ ...unlocked, hideBalances: true }, { state: hiddenState, actions }))), showToast: vi.fn() };
+    const actions = requestActions(hiddenState, { ...unlocked, hideBalances: true });
     await actions.render();
     await vi.waitFor(() => expect(hiddenState.requests?.loaded).toBe(true));
     await actions.render();
@@ -888,7 +892,7 @@ describe("the requests made here", () => {
     const on = (nodeUrl, chainId) => ({ ...unlocked, nodeUrl, chainId });
     const drawOn = async (ov) => {
       const state = { receive: { tab: "public" }, activity: { key: activityKey(ov), entries: entries.map((entry) => ({ ...entry })), names: new Map() } };
-      const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+      const actions = requestActions(state, ov);
       await actions.render();
       await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
       await actions.render();
@@ -916,7 +920,7 @@ describe("the requests made here", () => {
     const on = (chainId) => ({ ...unlocked, nodeUrl: `https://node-${chainId}.example`, chainId });
     const state = { receive: { tab: "public", requestOpen: true, amountDusk: "0.5", memo: "r17" } };
     const drawOn = async (chainId) => {
-      const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(on(chainId), { state, actions }))), showToast: vi.fn() };
+      const actions = requestActions(state, on(chainId));
       await actions.render();
       await vi.waitFor(() => expect(state.requests?.loaded).toBe(true));
       await actions.render();
@@ -947,7 +951,7 @@ describe("the requests made here", () => {
       receive: { tab: "public" },
       activity: { key: activityKey(ov), walletId: ACCOUNT, nodeUrl: ov.nodeUrl, profileIndex: 0, account: ACCOUNT, entries: [first], loaded: true, limit: 50, history, names: new Map(), checked: new Set(), shielded: [], shieldedAsked: true, shieldedReadAt: Date.now(), send: vi.fn(async () => ({})), epoch: Promise.resolve(1), txEpoch: Promise.resolve(1) },
     };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, ov);
     await actions.render();
     await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Paid"]));
 
@@ -971,7 +975,7 @@ describe("the requests made here", () => {
       receive: { tab: "shielded" },
       activity: { key: activityKey(ov), walletId: ACCOUNT, nodeUrl: ov.nodeUrl, profileIndex: 0, account: ACCOUNT, entries: [], loaded: true, limit: 50, history, names: new Map(), checked: new Set(), shielded: [], shieldedAsked: true, shieldedReadAt: Date.now(), send, epoch: Promise.resolve(1), txEpoch: Promise.resolve(1) },
     };
-    const actions = { render: vi.fn(async () => dom.document.body.replaceChildren(...receiveView(ov, { state, actions }))), showToast: vi.fn() };
+    const actions = requestActions(state, ov);
     await actions.render();
     await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Waiting"]));
 

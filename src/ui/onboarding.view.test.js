@@ -1,4 +1,4 @@
-import { click, exactly, mainButton, restoreDom, visibility } from "./test-helpers/dom.js";
+import { click, exactly, mainButton, pageDepartures, restoreDom, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
@@ -222,13 +222,7 @@ describe("setting up and unlocking", () => {
     const grid = body.querySelector(".srp-grid");
     const show_ = body.querySelector(".srp-show");
     typeInto(wordBoxes(body)[0], "abandon");
-    for (const away of [
-      () => {
-        visibility(dom.document, "hidden");
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       show_.click();
       expect([grid.classList.contains("is-hidden"), show_.getAttribute("aria-pressed")]).toEqual([false, "true"]);
@@ -289,13 +283,7 @@ describe("a new recovery phrase", () => {
 
   // Marek's: the words in clear stayed in Android's app switcher and in Firefox's tab list.
   it("hides its revealed words the moment the page is hidden, left or loses the focus, till Reveal again", () => {
-    for (const away of [
-      () => {
-        visibility(dom.document, "hidden");
-      },
-      () => dom.window.dispatchEvent(fakeEvent("pagehide")),
-      () => dom.window.dispatchEvent(fakeEvent("blur")),
-    ]) {
+    for (const away of pageDepartures(dom)) {
       dom.document.visibilityState = "visible";
       const state = { route: "onboard_create_phrase", onboard: { ...emptyFlow(), mnemonic: MNEMONIC, reveal: true } };
       const acts = actions();

@@ -96,6 +96,7 @@ const button = (text) => body.querySelectorAll("button").find((b) => isShown(b) 
 const confirmButton = () => body.querySelector(".review-actions .btnrow > button");
 const cancelButton = () => body.querySelector(".sent-cancel");
 const explorerButton = () => body.querySelectorAll("button").find((b) => isShown(b) && /explorer/i.test(visibleText(b)));
+const expectNotSent = () => expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
 const note = () => body.querySelector(".sent-note")?.textContent ?? null;
 
 const reviewState = () => ({
@@ -126,10 +127,16 @@ describe("a stake or an unstake with Sozu, completed", () => {
 });
 
 describe("after Confirm", () => {
-  it("shows Sending at once, then Confirming with the transaction ID, Copy and the Dusk explorer", async () => {
+  async function readyReview() {
     const state = reviewState();
-    const app = popup(state);
+    const ov = overview();
+    const app = popup(state, ov);
     await settle();
+    return { state, ov, app };
+  }
+
+  it("shows Sending at once, then Confirming with the transaction ID, Copy and the Dusk explorer", async () => {
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
 
     // Straight to the Sent screen, with what goes and to whom, each as written.
@@ -162,9 +169,7 @@ describe("after Confirm", () => {
   });
 
   it("follows the watcher to Completed, with the fee paid, and Done goes home", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
 
@@ -185,9 +190,7 @@ describe("after Confirm", () => {
   });
 
   it("says why it failed and what fee was charged", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
 
@@ -210,12 +213,10 @@ describe("after Confirm", () => {
     ["Failed to deserialize the buffer", /couldn't read the address/i],
     ["Unknown error code: 251", /couldn't build/i],
   ])("says plainly that nothing went out when the wallet can't build it: %s", async (message, why) => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     (await app.confirm()).resolve({ error: { message } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     // In words, not the engine's.
     expect(stepSub(0)).toMatch(why);
     expect(stepSub(0)).toContain(reasonText(message));
@@ -223,9 +224,7 @@ describe("after Confirm", () => {
   });
 
   it("doesn't claim nothing went out when the reply was lost, and keeps the review to go back to", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "The message port closed before a response was received." } });
     await settle();
     // Not confirmed: it may have gone out, so Activity is to be checked before it's sent again.
@@ -240,13 +239,11 @@ describe("after Confirm", () => {
   });
 
   it("says a send that couldn't reach the network wasn't sent, in words, not the socket's, as Chen's offline Confirm showed it", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const socket = "WebSocket connection failed to wss://testnet.nodes.dusk.network/on (readyState=3)";
     (await app.confirm()).resolve({ error: { message: socket } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toMatch(/couldn't reach the network/i);
     expect(stepSub(0)).toContain(reasonText(socket));
     // No fee charged, and none of the socket's words.
@@ -257,14 +254,11 @@ describe("after Confirm", () => {
     await settle();
     (await second.confirm()).resolve({ error: { message: "Engine call timed out", data: { sent: false } } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
   });
 
   it("keeps a send handed over without a clear answer by its ID, and says Completed with its fee once the node has it", async () => {
-    const state = reviewState();
-    const ov = overview();
-    const app = popup(state, ov);
-    await settle();
+    const { state, ov, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "Failed to fetch", data: { sent: "unknown", hash: HASH } } });
     await settle();
     expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["unconfirmed", "unknown", "Not confirmed"]);
@@ -283,9 +277,7 @@ describe("after Confirm", () => {
   // Amélie's: offline while Sending, nothing said a word of the connection; and later, the Wi-Fi off at Confirm said
   // "until you're back online", then "Not sent" a second on, and never waited as the web wallet does.
   it("says a payment from Send waits for the network while it's offline, nothing gone out yet, with Don't send", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const sending = await app.confirm();
     expect([phase(), stepStates()[0], cancelButton()]).toEqual(["sending", "current", null]);
     vi.stubGlobal("navigator", { ...globalThis.navigator, onLine: false });
@@ -300,15 +292,13 @@ describe("after Confirm", () => {
     // Where the wallet couldn't wait for it, it says it wasn't sent.
     sending.resolve({ error: { message: "NetworkError when attempting to fetch resource." } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
   });
 
   // Chen's: the Wi-Fi went just as a payment was handed over; the screen said "Nothing has left your wallet yet" of a
   // payment that had reached the node, and offered Cancel.
   it("says a payment handed over may have gone out already, offline or waiting, never that nothing left, without Don't send", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     await app.confirm();
     // The wallet says it's being handed over (DUSK_UI_SEND_WAITING, handedOver).
     state.sent.handedOver = true;
@@ -330,9 +320,7 @@ describe("after Confirm", () => {
   });
 
   it("says a payment that waits for the network does, and Don't send calls it off: not sent, no fee", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const sending = await app.confirm();
     // Sent with its own ID, by which it's called off, and the most its fee costs.
     const [asked] = app.actions.send.mock.calls.find(([m]) => m.type === "DUSK_UI_SEND_TX");
@@ -360,9 +348,7 @@ describe("after Confirm", () => {
   });
 
   it("says a payment that went out already can't be cancelled, and follows it as it goes", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const sending = await app.confirm();
     state.sent.waits = true;
     app.draw();
@@ -463,9 +449,7 @@ describe("after Confirm", () => {
   });
 
   it("keeps a send the network didn't take on the Sent screen, with Back to the review as it was", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     (await app.confirm()).resolve({ error: { message: "Insufficient balance" } });
     await settle();
 
@@ -483,13 +467,11 @@ describe("after Confirm", () => {
   });
 
   it("never shows a node's reply as raw JSON, cut off or whole", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const reply = JSON.stringify({ error: "Invalid input: Tx 7abc0686 not accepted: this transaction is invalid Value spent larger than account holds" });
     (await app.confirm()).resolve({ error: { message: reply } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     // The node's refusal in words: the balance doesn't cover it.
     expect(stepSub(0)).toMatch(/doesn't cover/i);
     expect(stepSub(0)).toContain(reasonText(reply));
@@ -498,13 +480,11 @@ describe("after Confirm", () => {
   });
 
   it("says whole why a node it won't sign for got nothing", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { app } = await readyReview();
     const refusal = "hostile-node.example now says it's on Mainnet (chain 1), not Testnet (chain 2). Nothing was signed, because a signature here could count on the other network.";
     (await app.confirm()).resolve({ error: { message: refusal } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toContain(refusal);
   });
 
@@ -515,7 +495,7 @@ describe("after Confirm", () => {
       await settle();
       (await app.confirm()).resolve({ error: { message: error } });
       await settle();
-      expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+      expectNotSent();
       expect(stepSub(0)).toContain(error);
     }
   );
@@ -529,7 +509,7 @@ describe("after Confirm", () => {
     expect(app.actions.send).toHaveBeenCalledWith(expect.objectContaining({ type: "DUSK_UI_SEND_TX", walletId: ACCOUNT }));
     reply.resolve({ error: { message: "The wallet changed while you reviewed it." } });
     await settle();
-    expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+    expectNotSent();
     expect(stepSub(0)).toContain("The wallet changed while you reviewed it.");
   });
 
@@ -555,7 +535,7 @@ describe("after Confirm", () => {
 
     it("sends nothing once the switch has begun, and says so", async () => {
       await expect(confirmWhile(true)).resolves.toEqual([]);
-      expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["not_sent", "failed", "Not sent"]);
+      expectNotSent();
     });
 
     it("sends only from the wallet reviewed, which the wallet refuses once another is open", async () => {
@@ -570,9 +550,7 @@ describe("after Confirm", () => {
   });
 
   it("leaves a newer review's draft alone when an earlier send finishes", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
     // Done while Sending, then a new send drafted.
     await click(button("Done"));
@@ -586,9 +564,7 @@ describe("after Confirm", () => {
   });
 
   it("still says a refusal that comes after Done", async () => {
-    const state = reviewState();
-    const app = popup(state);
-    await settle();
+    const { state, app } = await readyReview();
     const reply = await app.confirm();
     await click(button("Done"));
     expect(state.route).toBe("home");
