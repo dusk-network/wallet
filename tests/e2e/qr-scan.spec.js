@@ -26,8 +26,8 @@ async function openWallet(page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Import wallet" }).click();
   await page.getByLabel("Word 1", { exact: true }).fill(seeds[0].phrase);
-  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await page.getByLabel("Confirm password", { exact: true }).fill(PASSWORD);
+  await page.getByTitle("Password", { exact: true }).fill(PASSWORD);
+  await page.getByTitle("Confirm password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Import wallet" }).click();
   await home(page);
   await page.locator("#app").getByRole("button", { name: "Receive" }).first().click();
