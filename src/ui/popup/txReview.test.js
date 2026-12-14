@@ -430,11 +430,12 @@ describe("a Review's Confirm", () => {
     body.querySelector(".review-actions .btn-primary").dispatchEvent(fakeEvent("click"));
     await settle();
 
-    // Release the stale initial Sent render from the first submission: only the second send may go out.
+    // Release the stale initial Sent render from the first submission: only the second send may go out, with no stale failure toast.
     finishInitialRender();
     await settle();
     expect(t.sent()).toHaveLength(1);
     expect(t.sent()[0].params.tag).toBe("second");
+    expect(t.actions.showToast).not.toHaveBeenCalled();
   });
 
   it("notifies with a failure toast and sends nothing if the user leaves via tab or Done during initial Sent render", async () => {
@@ -451,12 +452,10 @@ describe("a Review's Confirm", () => {
     finishInitialRender();
     await settle();
     expect(t.sent()).toEqual([]);
-    expect(t.actions.showToast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: expect.stringMatching(/failed.*No fee charged\./i),
-        tone: "bad",
-      })
-    );
+    expect(t.actions.showToast).toHaveBeenCalledWith({
+      text: "Sent failed. No fee charged.",
+      tone: "bad",
+    });
   });
 
   it("blocks ghost password dialogs and stale sends on Back->Review even when the same draft object is reused", async () => {

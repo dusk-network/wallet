@@ -506,8 +506,8 @@ export async function sendFromReview({ state, actions, message, summary, backRou
     // Left before the network answered: the refusal still has to be said; one
     // called off, plainly, and one sent again in its place, not at all.
     const reason = reasonText(sent.error);
-    if (res?.error?.data?.inPlace) {
-      // Sent from its Review in its place.
+    if ((left && sent.id !== sentSeq) || res?.error?.data?.inPlace) {
+      // Replaced by a newer send (Back -> Review -> Send, or Send in its place).
     } else if (res?.error?.data?.cancelled) {
       actions?.showToast?.(NOT_SENT_CHOSEN_TEXT);
     } else {

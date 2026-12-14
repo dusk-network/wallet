@@ -2384,7 +2384,7 @@ body.page--popup:not([data-phone="true"]) .toast-region {
 
 @media (min-width: 861px) {
   body.page--full .toast-region {
-    top: calc(var(--sticky-top, 56px) + 12px);
+    top: calc(var(--strip-height, 0px) + var(--topbar-height, 56px) + 12px);
     bottom: auto;
     left: auto;
     right: 20px;
