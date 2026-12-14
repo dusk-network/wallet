@@ -64,6 +64,7 @@ import { inCurrencyLine } from "../../lib/inCurrency.js";
 import { isDesktopShell } from "../../lib/layout.js";
 import { identiconEl } from "../../components/Identicon.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
+import { contactVisit } from "../contactVisit.js";
 import { txReview } from "../txReview.js";
 
 import {
@@ -1035,26 +1036,9 @@ export function sendFormView(ov, { state, actions } = {}) {
         syncDraft();
         const toVal = String(to.value || "").trim();
 
-        state.addressBook = {
-          ...(state.addressBook || {}),
-          mode: "pick",
-          fromRoute: "send",
-          pickReturnRoute: "send",
-          // A new contact gets the address a shown name sends to, in full in its form.
-          // A name still being looked up, or one that didn't resolve, gives no address.
-          prefillAddress: shownName ? nameRecipient(shownName) : isDuskName(toVal) ? "" : toVal,
-          prefillName: "",
-          view: "list",
-          query: "",
-          loaded: false,
-          loading: false,
-          error: null,
-          items: null,
-          editId: null,
-          editName: "",
-          editAddress: "",
-        };
-
+        // Prefill only a resolved address. A name still being looked up gives none.
+        const address = shownName ? nameRecipient(shownName) : isDuskName(toVal) ? "" : toVal;
+        state.addressBook = contactVisit(state.addressBook, "send", { prefillAddress: address, prefillName: "" });
         state.route = "contacts";
         await actions?.render?.();
       } catch (e) {
@@ -1541,24 +1525,15 @@ export function sendConfirmView(ov, { state, actions } = {}) {
     onclick: async () => {
       try {
         // Open Contacts in a flow that returns back to this review screen.
-        state.addressBook = {
-          ...(state.addressBook || {}),
-          mode: "pick",
-          fromRoute: "confirm",
-          pickReturnRoute: "confirm",
+        state.addressBook = contactVisit(state.addressBook, "confirm", {
           prefillAddress: toAddr,
           prefillName: duskName?.name || verifiedName || "",
           view: "edit",
-          query: "",
-          // keep any cached items so we can detect instantly on return
+          // Keep cached items so we can detect a match instantly on return.
           loaded: !!state.addressBook?.loaded,
-          loading: false,
-          error: null,
           items: state.addressBook?.items ?? null,
-          editId: null,
-          editName: "",
           editAddress: toAddr,
-        };
+        });
         state.route = "contacts";
         await actions?.render?.();
       } catch (e) {

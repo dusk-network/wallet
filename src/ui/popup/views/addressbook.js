@@ -16,12 +16,13 @@ import { subnav } from "../../components/Subnav.js";
 import { iconSvg } from "../../components/ActionIcon.js";
 import { copyButton } from "../../components/CopyButton.js";
 import { balancesHidden } from "../../components/Balance.js";
-import { fieldLabel, searchInput, textInput } from "../../components/FormControls.js";
+import { fieldError, fieldLabel, searchInput, textInput } from "../../components/FormControls.js";
 import { nameAddressChoice } from "../../components/NameAddressChoice.js";
 import { nameCheckNoteEl } from "../../components/NameCheckNote.js";
 import { ownProfileName } from "../../components/ProfileName.js";
 import { HIDDEN_NAME_NOTE, HIDDEN_NAME_ROW, contactAlikeText, contactNameText, profilesOf } from "../../lib/contactNames.js";
 import { parseDuskQrPayload } from "../../components/QrScanModal.js";
+import { emptyAddressBook } from "../contactVisit.js";
 import { activityRows } from "../activity.js";
 import { carriedDropped } from "../../lib/sendDraft.js";
 import { contactNames, describeTx, recentText, txRowEl, whenText } from "./txRow.js";
@@ -94,41 +95,12 @@ function ownText(ov, recipient) {
   return "";
 }
 
-const fieldError = (id) => h("div", { class: "field-error", id, role: "alert", hidden: true });
-const setFieldError = (input, error, text) => {
-  error.textContent = text || "";
-  error.hidden = !text;
-  if (text) {
-    input.setAttribute("aria-invalid", "true");
-    input.setAttribute("aria-describedby", error.id);
-  } else {
-    input.removeAttribute("aria-invalid");
-    input.removeAttribute("aria-describedby");
-  }
-};
-
 let formSeq = 0;
 
 export function addressBookView(ov, { state, actions } = {}) {
   // The wallet whose contacts these are, as drawn: a change is for it alone.
   const shown = { walletId: ov?.isUnlocked ? String(ov.accounts?.[0] ?? "") : "" };
-  const ab = (state.addressBook ??= {
-    mode: "manage",
-    fromRoute: null,
-    pickReturnRoute: null,
-    prefillAddress: "",
-    view: "list",
-    query: "",
-    loaded: false,
-    loading: false,
-    error: null,
-    items: null,
-    detailId: null,
-    editId: null,
-    editReturnView: "list",
-    editName: "",
-    editAddress: "",
-  });
+  const ab = (state.addressBook ??= emptyAddressBook());
 
   const backRoute = ab.fromRoute || (ab.mode === "pick" ? ab.pickReturnRoute : null) || "home";
   const rerender = () => actions?.render?.()?.catch?.(() => {});
@@ -464,11 +436,11 @@ export function addressBookView(ov, { state, actions } = {}) {
       onEnter: () => addrInput.focus(),
       oninput: (e) => {
         ab.editName = String(e?.target?.value ?? "");
-        setFieldError(nameInput, nameError, "");
+        nameError.show("");
         updateName();
       },
     });
-    const nameError = fieldError(`contact-name-error-${n}`);
+    const nameError = fieldError(nameInput, { errorId: `contact-name-error-${n}` });
     // The one check both wallets make of a contact's name at Save (app-core):
     // refused, under the field, for what can't be seen in it and for a
     // profile's name it is or looks like, as Review would read the contact as
@@ -492,7 +464,7 @@ export function addressBookView(ov, { state, actions } = {}) {
     const updateName = () => {
       const typed = String(nameInput.value ?? "").trim();
       const said = typed ? checkName(typed, normalizeRecipient(addrInput.value)) : null;
-      setFieldError(nameInput, nameError, said?.refused ? said.words : "");
+      nameError.show(said?.refused ? said.words : "");
       say(said && !said.refused ? said.words : "");
     };
 
@@ -502,13 +474,13 @@ export function addressBookView(ov, { state, actions } = {}) {
       onEnter: () => saveBtn.click(),
       oninput: (e) => {
         ab.editAddress = String(e?.target?.value ?? "");
-        setFieldError(addrInput, addrError, "");
+        addrError.show("");
         updateAddress();
         // A profile's name is its own address's to take.
         updateName();
       },
     });
-    const addrError = fieldError(`contact-address-error-${n}`);
+    const addrError = fieldError(addrInput, { errorId: `contact-address-error-${n}` });
     // What the field holds: the kind of address, or the addresses a .dusk name points to.
     const addrBox = h("div", { class: "contact-address-box" });
     // Another profile's own address, here or in another wallet: it can be saved, and it's said.
@@ -518,7 +490,7 @@ export function addressBookView(ov, { state, actions } = {}) {
       const own = shown.find((a) => ownText(ov, a));
       const profile = own ? "" : shown.map((a) => ownProfileName(ov, a)).find(Boolean);
       // This profile's own says so as an error: it can't be saved.
-      if (own) setFieldError(addrInput, addrError, ownText(ov, own));
+      if (own) addrError.show(ownText(ov, own));
       addrNote.textContent = profile ? `That's your own profile: ${profile}.` : "";
       addrNote.hidden = !profile;
     };
@@ -534,7 +506,7 @@ export function addressBookView(ov, { state, actions } = {}) {
       if (!result?.ok || (!result.account && !result.address)) {
         addrBox.replaceChildren();
         const failed = result?.ok ? { name: result.name, reason: "no_account" } : result;
-        setFieldError(addrInput, addrError, duskNameErrorText(failed ?? { name: text }));
+        addrError.show(duskNameErrorText(failed ?? { name: text }));
         return;
       }
       const choice = nameAddressChoice({
@@ -574,7 +546,7 @@ export function addressBookView(ov, { state, actions } = {}) {
       const t = ProfileGenerator.typeOf(text);
       if (t === "account" && !isAccount(text)) {
         addrBox.replaceChildren();
-        setFieldError(addrInput, addrError, "Not a valid address. Check it and try again.");
+        addrError.show("Not a valid address. Check it and try again.");
         return;
       }
       addrBox.replaceChildren(
@@ -614,12 +586,12 @@ export function addressBookView(ov, { state, actions } = {}) {
       onclick: async () => {
         const name = String(nameInput.value ?? "").trim();
         if (!name) {
-          setFieldError(nameInput, nameError, "Enter a name.");
+          nameError.show("Enter a name.");
           nameInput.focus();
           return;
         }
         if (nameHides(name)) {
-          setFieldError(nameInput, nameError, NAME_HIDES);
+          nameError.show(NAME_HIDES);
           nameInput.focus();
           return;
         }
@@ -627,30 +599,30 @@ export function addressBookView(ov, { state, actions } = {}) {
         try {
           const t = await target();
           if (t.error) {
-            setFieldError(addrInput, addrError, t.error);
+            addrError.show(t.error);
             addrInput.focus();
             return;
           }
           if (passesForDuskName(name, t.duskName)) {
-            setFieldError(nameInput, nameError, "That looks like a .dusk name. Enter it as the address below, or choose another name.");
+            nameError.show("That looks like a .dusk name. Enter it as the address below, or choose another name.");
             nameInput.focus();
             return;
           }
           const own = ownText(ov, t.address);
           if (own) {
-            setFieldError(addrInput, addrError, own);
+            addrError.show(own);
             addrInput.focus();
             return;
           }
           const other = (Array.isArray(ab.items) ? ab.items : []).find((e) => e?.address === t.address && e?.id !== ab.editId);
           if (other) {
-            setFieldError(addrInput, addrError, `This address is already saved as ${contactNameText(other.name)}.`);
+            addrError.show(`This address is already saved as ${contactNameText(other.name)}.`);
             addrInput.focus();
             return;
           }
           const said = checkName(name, t.address);
           if (said?.refused) {
-            setFieldError(nameInput, nameError, said.words);
+            nameError.show(said.words);
             nameInput.focus();
             return;
           }
@@ -661,7 +633,7 @@ export function addressBookView(ov, { state, actions } = {}) {
           }
           await keepContact(name, t);
         } catch (e) {
-          setFieldError(addrInput, addrError, e?.message ?? String(e));
+          addrError.show(e?.message ?? String(e));
         } finally {
           saveBtn.disabled = false;
         }
@@ -705,7 +677,7 @@ export function addressBookView(ov, { state, actions } = {}) {
       try {
         await keepContact(answer.name, answer.target);
       } catch (e) {
-        setFieldError(addrInput, addrError, e?.message ?? String(e));
+        addrError.show(e?.message ?? String(e));
       } finally {
         yesBtn.disabled = false;
       }
@@ -746,11 +718,11 @@ export function addressBookView(ov, { state, actions } = {}) {
       h("div", { class: "row contact-form" }, [
         fieldLabel(nameInput, "Name"),
         nameInput,
-        nameError,
+        nameError.el,
         nameNote,
         fieldLabel(addrInput, "Address"),
         addrInput,
-        addrError,
+        addrError.el,
         addrNote,
         addrBox,
         h("div", { class: "btnrow" }, [saveBtn]),

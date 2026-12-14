@@ -31,7 +31,7 @@ import { screenShown } from "../../lib/clickGuard.js";
 import { contractIdText } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
 import { kv } from "../../components/KvRow.js";
-import { iconSvg } from "../../components/ActionIcon.js";
+import { listRow } from "../../components/ListRow.js";
 import { amountField } from "../../components/AmountField.js";
 import { balance, balancesHidden } from "../../components/Balance.js";
 import { contractValueEl, copyContractButton } from "../../components/ContractValue.js";
@@ -1016,12 +1016,7 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
 
   const fees = sozuFeeFact(liveStatus?.fees);
   // A fact: its title, the line or lines under it, and what can be done with it.
-  const fact = (iconName, title, sub, extra = null) =>
-    h("div", { class: "list-row" }, [
-      h("span", { class: "row-icon", html: iconSvg(iconName) }),
-      h("span", { class: "row-main" }, [h("span", { class: "row-title", text: title }), ...[].concat(sub).filter(Boolean).map((line) => h("span", { class: "row-sub", text: line }))]),
-      extra,
-    ].filter(Boolean));
+  const fact = (icon, title, sub, extra) => listRow({ icon, title, subs: [].concat(sub), extra, hideIcons: false });
   // What it pays a year, once that's read, after Sozu's share of rewards; the one line of what that's made of under Details.
   const yearly = sozuRate(figures.native, rateStatus, figures.growth);
   const working = sozuRateLine({ growth: figures.growth, native: figures.measured ?? null, nativeRate: figures.native, provisioners: figures.provisioners, tipHeight: figures.tipHeight, status: rateStatus, locale: amountLocale() });

@@ -12,7 +12,7 @@ import { PHRASE_MATCHES_TEXT, createWordCheck, wordsMismatch } from "../../compo
 import { wordPlaces } from "../../../shared/recoveryWords.js";
 import { recoveryWordsMatch } from "@dusk-network/app-core/recovery-words";
 import { subnav } from "../../components/Subnav.js";
-import { iconSvg } from "../../components/ActionIcon.js";
+import { listRow } from "../../components/ListRow.js";
 import { copyButton } from "../../components/CopyButton.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { segmented } from "../../components/Segmented.js";
@@ -207,32 +207,23 @@ async function addedWallet(state, actions) {
  */
 export function onboardingWelcomeView({ state, actions, adding = false } = {}) {
   const choice = (icon, title, sub, route, mode) =>
-    h(
-      "button",
-      {
-        class: "list-row onboard-choice",
-        type: "button",
-        onclick: () => {
-          state.onboard.mode = mode;
-          state.onboard.adding = adding;
-          // A new phrase keeps its words through Back and forward, for this
-          // flow's whole length: someone may have written them down already.
-          state.onboard.mnemonic = mode === "create" ? state.onboard.mnemonic || (adding ? generateMnemonic12() : null) : null;
-          state.onboard.password = "";
-          state.onboard.reveal = false;
-          state.route = route;
-          actions?.render?.().catch(() => {});
-        },
+    listRow({
+      className: "onboard-choice",
+      icon,
+      title,
+      subs: [sub],
+      onClick: () => {
+        state.onboard.mode = mode;
+        state.onboard.adding = adding;
+        // A new phrase keeps its words through Back and forward, for this
+        // flow's whole length: someone may have written them down already.
+        state.onboard.mnemonic = mode === "create" ? state.onboard.mnemonic || (adding ? generateMnemonic12() : null) : null;
+        state.onboard.password = "";
+        state.onboard.reveal = false;
+        state.route = route;
+        actions?.render?.().catch(() => {});
       },
-      [
-        h("span", { class: "row-icon", "aria-hidden": "true", html: iconSvg(icon) }),
-        h("span", { class: "row-main" }, [
-          h("span", { class: "row-title", text: title }),
-          sub ? h("span", { class: "row-sub", text: sub }) : null,
-        ]),
-        h("span", { class: "row-chev", "aria-hidden": "true", html: iconSvg("chev-r") }),
-      ]
-    );
+    });
 
   if (adding) {
     return [

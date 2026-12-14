@@ -1,3 +1,4 @@
+import { listRow } from "../../components/ListRow.js";
 import { sozuRate } from "@dusk-network/app-core/sozu";
 import { feePercent } from "@dusk-network/networks/sozu";
 
@@ -439,30 +440,7 @@ function stakeWithSozu(state, st, actions) {
   setScreen(st, SCREEN_LIQUID, actions);
 }
 
-function listRow({ icon, title, subs = [], onClick, chevron = true, extra = null }) {
-  const children = [
-    h("span", { class: "row-icon", html: iconSvg(icon) }),
-    h("span", { class: "row-main" }, [
-      h("span", { class: "row-title" }, [].concat(title)),
-      ...subs.filter(Boolean).map((sub) => h("span", { class: "row-sub" }, [].concat(sub))),
-      extra,
-    ].filter(Boolean)),
-    chevron ? h("span", { class: "row-chev", html: iconSvg("chev-r") }) : null,
-  ].filter(Boolean);
-  return onClick
-    ? h("button", { class: "list-row", type: "button", onclick: onClick }, children)
-    : h("div", { class: "list-row" }, children);
-}
-
-function infoRow(icon, title, sub) {
-  return h("div", { class: "list-row" }, [
-    h("span", { class: "row-icon", html: iconSvg(icon) }),
-    h("span", { class: "row-main" }, [
-      h("span", { class: "row-title" }, [].concat(title)),
-      sub ? h("span", { class: "row-sub" }, [].concat(sub)) : null,
-    ].filter(Boolean)),
-  ]);
-}
+const infoRow = (icon, title, sub) => listRow({ icon, title, subs: [sub], hideIcons: false });
 
 // Native staking's node: the fact, and Run a node, which opens Dusk's docs on it.
 function nodeRow(actions) {
@@ -825,12 +803,14 @@ function stakingOverview(ov, ctx, { state, actions }) {
   const rates = rewardRates(ov, { state, actions });
   const choices = h("div", { class: "group stake-choices" }, [
     listRow({
+      hideIcons: false,
       icon: "server",
       title: "Native staking",
       subs: [pos.hasStake ? "Add to your stake · needs your own node" : `From ${fmtLux(minLux)} DUSK · needs your own node`, rates.native],
       onClick: () => setScreen(st, SCREEN_NATIVE, actions),
     }),
     listRow({
+      hideIcons: false,
       icon: "drop",
       title: ["Liquid staking", h("span", { class: "tag", text: "Sozu, third party" })],
       subs: ["Any amount · no node needed", rates.sozu],

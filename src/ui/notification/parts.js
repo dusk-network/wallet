@@ -7,17 +7,11 @@ import { safeText } from "../../shared/safeText.js";
 import { h } from "../lib/dom.js";
 import { hasPunycodeHost, siteHostNodes } from "../lib/originDisplay.js";
 import { shortAddress, siteName } from "../lib/strings.js";
-import { iconSvg } from "../components/ActionIcon.js";
+import { iconSvg as icon } from "../components/ActionIcon.js";
+import { kv as kvRow } from "../components/KvRow.js";
+import { listRow } from "../components/ListRow.js";
 
-// A globe: a site.
-const GLOBE =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/>' +
-  '<path d="M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5Z"/></svg>';
-
-/** Icon markup: the shared set (ActionIcon.js), and a globe for sites. */
-export function icon(name) {
-  return name === "globe" ? GLOBE : iconSvg(name);
-}
+export { icon };
 
 /** The site that asks, as a chip above what it asks for. */
 export function siteChip(origin) {
@@ -76,8 +70,7 @@ export function headTag(text, iconName = "check") {
 
 /** A key-value row. `stack` puts a long value under its label instead of beside it. */
 export function kv(label, value, { stack = false, className = "" } = {}) {
-  const cls = ["kv", stack ? "ap-kv--stack" : "", className].filter(Boolean).join(" ");
-  return h("div", { class: cls }, [h("span", { class: "kv-label", text: label }), h("span", { class: "kv-value" }, [].concat(value).filter((v) => v != null))]);
+  return kvRow(label, value, [stack && "ap-kv--stack", className].filter(Boolean).join(" "));
 }
 
 /** Rows on one surface. */
@@ -116,15 +109,7 @@ export function facts(items, { label } = {}) {
   return h(
     "ul",
     { class: "group info ap-facts", "aria-label": label },
-    items.filter(Boolean).map((f) =>
-      h("li", { class: "list-row" }, [
-        h("span", { class: "row-icon", "aria-hidden": "true", html: icon(f.icon) }),
-        h("span", { class: "row-main" }, [
-          h("span", { class: "row-title", text: f.title }),
-          f.sub ? h("span", { class: "row-sub" }, [f.sub]) : null,
-        ]),
-      ])
-    )
+    items.filter(Boolean).map(({ icon, title, sub }) => listRow({ icon, title, subs: [sub], item: true }))
   );
 }
 
