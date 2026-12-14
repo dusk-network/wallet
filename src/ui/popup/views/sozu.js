@@ -9,19 +9,7 @@ import {
 } from "../../../shared/amount.js";
 import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
 import { FACTS_WAIT_MS } from "@dusk-network/app-core/export";
-import {
-  POSITION_WORDS,
-  SOZU_FN,
-  feePercent,
-  leastSozuStake,
-  parsePool,
-  sozuPosition,
-  sozuRate,
-  sozuRateLine,
-  sozuStake,
-  sozuUnstakeAllowed,
-  sozuYear,
-} from "@dusk-network/app-core/sozu";
+import { POSITION_WORDS, SOZU_FN, feePercent, leastSozuStake, parsePool, sozuPosition, sozuRate, sozuRateLine, sozuStake, sozuUnstakeAllowed, sozuYear } from "@dusk-network/app-core/sozu";
 
 import {
   buildSozuDepositTx,
