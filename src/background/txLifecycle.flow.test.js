@@ -1758,6 +1758,8 @@ describe("background Phoenix tx lifecycle flow", () => {
           } else {
             await expect(first).resolves.toMatchObject({ error: { data: { sent: false } } });
             expect(engineCall).not.toHaveBeenCalledWith("dusk_resendSend", expect.anything());
+            const stored = JSON.parse(localStorage.getItem("dusk_waiting_sends_v1") || "{}");
+            expect(stored[sendId1]?.ended).toBe("closed");
           }
           await expect(second).resolves.toMatchObject({ ok: true, result: { hash: hash2 } });
         } finally {
@@ -1767,6 +1769,45 @@ describe("background Phoenix tx lifecycle flow", () => {
           getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
           vi.useRealTimers();
         }
+      }
+
+      // A transport error on a resend recovery status read must stay unmarked so two failures never settle an ambiguous handover as failed.
+      const sendId = "send-reload-err-1";
+      const hashErr = "0xreloaderr1";
+      const live = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 1 };
+      getEngineStatus.mockResolvedValue(live);
+      getEngineStatusStrict.mockResolvedValue(live);
+      engineCall.mockImplementation(async (method, sent) => {
+        if (method === "dusk_sendTransaction" && sent.sendId === sendId) {
+          await sendBackgroundMessage({ type: "DUSK_ENGINE_HANDING_OVER", sendId, hash: hashErr, nonce: "145" }, { url: "chrome-extension://wallet/offscreen.html" });
+          throw Object.assign(new TypeError("Failed to fetch"), { data: { sent: "unknown", hash: hashErr } });
+        }
+        if (method === "dusk_resendSend") return { hash: hashErr, nonce: "145" };
+        return true;
+      });
+      mocks.nodeAnswers = false;
+      mocks.handedOverState.mockResolvedValue({ state: "absent" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        let settled = false;
+        const first = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId, params: reviewed }, fromWallet, (r) => { settled = true; resolve(r); }));
+        await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId, waits: true, handedOver: true }));
+
+        getEngineStatusStrict.mockRejectedValue(new Error("Engine page did not start in time"));
+        mocks.nodeAnswers = true;
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(settled).toBe(false);
+
+        // Once the engine recovers, resend succeeds instead of having been falsely settled as failed.
+        getEngineStatusStrict.mockResolvedValue(live);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(first).resolves.toMatchObject({ ok: true, result: { hash: hashErr } });
+      } finally {
+        mocks.nodeAnswers = true;
+        mocks.handedOverState.mockResolvedValue({ state: "unknown" });
+        getEngineStatus.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+        getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+        vi.useRealTimers();
       }
     });
 
