@@ -150,8 +150,8 @@ describe("engine bridge", () => {
     expect(canAutoRetryEngineMethod("engine_removeWallet")).toBe(false);
   });
 
-  it("normalizes engine status and falls back to locked", async () => {
-    const bridge = createEngineBridge({ ensureHost: async () => {}, noResponseMessage: "No engine" });
+  it("normalizes engine status, preserves unlock/host generations, and falls back to locked", async () => {
+    const bridge = createEngineBridge({ ensureHost: async () => 3, noResponseMessage: "No engine" });
     mocks.runtimeSendMessage.mockResolvedValueOnce({
       result: {
         isUnlocked: 1,
@@ -160,6 +160,7 @@ describe("engine bridge", () => {
         selectedAccountIndex: "1",
         walletKey: "w2",
         wallets: [{ key: "w1", n: 1 }, { key: "w2", n: 2 }],
+        unlockGeneration: 7,
       },
     });
 
@@ -170,6 +171,8 @@ describe("engine bridge", () => {
       selectedAccountIndex: 1,
       walletKey: "w2",
       wallets: [{ key: "w1", n: 1 }, { key: "w2", n: 2 }],
+      unlockGeneration: 7,
+      hostGeneration: 3,
     });
 
     mocks.runtimeSendMessage.mockRejectedValueOnce(new Error("offline"));

@@ -57,13 +57,16 @@ vi.mock("../shared/walletEngine.js", () => ({
     ].map((n) => [n, vi.fn(async () => ({}))])
   ),
   isUnlocked: () => engine.unlocked,
+  getUnlockGeneration: () => engine.generation ?? 1,
   lock: () => {
+    engine.generation = (engine.generation ?? 1) + 1;
     engine.unlocked = false;
     engine.held = [];
     engine.key = "";
     engine.wallet = "";
   },
   unlockWallets: async ({ wallets, walletKey }) => {
+    engine.generation = (engine.generation ?? 1) + 1;
     const chosen = wallets.find((w) => w.id === walletKey) ?? wallets[0];
     engine.held = wallets.map(({ id, n, mnemonic }) => ({ id, n, mnemonic }));
     engine.key = chosen.id;
@@ -1755,5 +1758,44 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
     expect((await localSend({ type: "DUSK_UI_CLEAR_PERMISSIONS", walletId, siteWallets: [walletId] })).ok).toBe(true);
     expect(await getPermissions(walletId)).toEqual({});
     expect(posted).toContainEqual({ type: "sync" });
+  });
+
+  it("refuses DUSK_UI_RESEND_TX when a lock and reopen happen during the pre-command idle check", async () => {
+    const { localSend } = await import("../wallet/localBus.js");
+    const { rebroadcastTx } = await import("../shared/walletEngine.js");
+    const { putTxMeta } = await import("../shared/txStore.js");
+    const created = await localSend(createWallet());
+    expect(created.ok).toBe(true);
+    const walletId = created.accounts[0];
+    const hash = "e9".repeat(32);
+    await putTxMeta(hash, {
+      status: "unsent",
+      kind: "stake",
+      privacy: "public",
+      walletId,
+      account: walletId,
+      nonce: "5",
+      signedTx: "ab12",
+      profileIndex: 0,
+      nodeUrl: "https://testnet.nodes.dusk.network",
+    });
+    rebroadcastTx.mockClear();
+
+    // Pause DUSK_UI_RESEND_TX inside its pre-command lockIfIdle() -> getSettings()
+    // check, then lock AND reopen the wallet (new web session + new unlockGeneration)
+    // before lockIfIdle() returns. Without pre-idle session/generation capture, resend
+    // would adopt the reopened session and rebroadcast.
+    let reopened = false;
+    settingsHooks.beforeGetSettings = async () => {
+      settingsHooks.beforeGetSettings = null;
+      expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
+      expect((await localSend(unlockWallet())).ok).toBe(true);
+      reopened = true;
+    };
+
+    const res = await localSend({ type: "DUSK_UI_RESEND_TX", hash });
+    expect(reopened).toBe(true);
+    expect(res.error?.message).toMatch(/wallet locked/i);
+    expect(rebroadcastTx).not.toHaveBeenCalled();
   });
 });

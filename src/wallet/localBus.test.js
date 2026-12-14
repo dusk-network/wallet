@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import vaults from "../shared/fixtures/vault-v1.json";
 
-const engine = vi.hoisted(() => ({ sendTransaction: vi.fn(), resendSend: vi.fn(), handedOverTx: vi.fn(() => null), rebroadcastTx: vi.fn(), unlocked: true, wallet: "wallet A", key: "", held: [], addFails: false, switchFails: false, checkpoints: [], handedOver: new Set(), balance: null, balanceRead: null }));
+const engine = vi.hoisted(() => ({ sendTransaction: vi.fn(), resendSend: vi.fn(), handedOverTx: vi.fn(() => null), rebroadcastTx: vi.fn(), unlocked: true, generation: 1, wallet: "wallet A", key: "", held: [], addFails: false, switchFails: false, checkpoints: [], handedOver: new Set(), balance: null, balanceRead: null }));
 
 // The engine's contacts key for the unlocked wallet, made as walletEngine.js
 // makes it: from its seed (here, a hash of its phrase), at its own place.
@@ -43,15 +43,19 @@ vi.mock("../shared/walletEngine.js", () => ({
     return { bookmark: "1", block: "1" };
   }),
   isUnlocked: () => engine.unlocked,
+  getUnlockGeneration: () => engine.generation,
   lock: () => {
+    engine.generation += 1;
     engine.unlocked = false;
   },
   unlockWithMnemonic: async (mnemonic) => {
+    engine.generation += 1;
     engine.wallet = mnemonic;
     engine.unlocked = true;
   },
   // Every wallet the vault opened, one unlocked, as walletEngine.js keeps them.
   unlockWallets: async ({ wallets, walletKey }) => {
+    engine.generation += 1;
     const chosen = wallets.find((w) => w.id === walletKey) ?? wallets[0];
     engine.held = wallets.map(({ id, n, mnemonic }) => ({ id, n, mnemonic }));
     engine.key = chosen.id;
@@ -307,6 +311,34 @@ describe("local sends", () => {
       expect(engine.rebroadcastTx).not.toHaveBeenCalled();
     } finally {
       locked.resolve();
+      engine.unlocked = true;
+    }
+  });
+
+  it("refuses a queued Send it now if the wallet locks and reopens the same wallet behind the lifecycle lock", async () => {
+    const { putTxMeta } = await import("../shared/txStore.js");
+    const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
+    const hash = "c5".repeat(32);
+    await putTxMeta(hash, { status: "unsent", kind: "stake", privacy: "public", walletId: "account of wallet A", account: ACCOUNT, nonce: "5", signedTx: "ab12", profileIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network" });
+    engine.rebroadcastTx.mockClear();
+    const gate = Promise.withResolvers();
+    const holding = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+      await gate.promise;
+      engine.generation += 1;
+      engine.unlocked = false;
+      engine.generation += 1;
+      engine.unlocked = true;
+    });
+    try {
+      const answer = localSend({ type: "DUSK_UI_RESEND_TX", hash });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(engine.rebroadcastTx).not.toHaveBeenCalled();
+      gate.resolve();
+      await holding;
+      await expect(answer).resolves.toMatchObject({ error: { message: "Wallet locked" } });
+      expect(engine.rebroadcastTx).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
       engine.unlocked = true;
     }
   });

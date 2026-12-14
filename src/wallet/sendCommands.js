@@ -130,9 +130,19 @@ async function sendPayment(message, host) {
 // Replay the exact bytes only for a transaction the node never saw. Keep
 // following an ambiguous handover until either it or another uses its nonce.
 async function resendPayment(hash, host) {
+  const entry = host.entryStatus ?? await Promise.resolve().then(() => host.getEngineStatus()).catch(() => null);
+  if (!entry?.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+  const entryGen = entry.unlockGeneration;
   const { record, result, txEpoch } = await host.lifecycle(async () => {
     host.assertOwner();
-    const walletId = walletOf(await host.getEngineStatusStrict());
+    const status = await host.getEngineStatusStrict();
+    const walletId = walletOf(status);
+    if (
+      (Number.isInteger(entryGen) && status?.unlockGeneration !== entryGen) ||
+      (Number.isInteger(entry.hostGeneration) && status?.hostGeneration !== entry.hostGeneration)
+    ) {
+      throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+    }
     const meta = await getTxMeta(hash);
     if (!meta?.signedTx || meta.status !== "unsent" || meta.dontSendAt || String(meta.walletId ?? "") !== walletId) {
       throw rpcError(ERROR_CODES.INVALID_PARAMS, "This send can't be sent again from here.");
@@ -143,6 +153,7 @@ async function resendPayment(hash, host) {
     const result = await host.engineCall("dusk_rebroadcastTx", {
       hex: meta.signedTx, hash, nonce: meta.nonce, account: meta.account,
       profileIndex: Number(meta.profileIndex) || 0, nodeUrl: meta.nodeUrl, at: meta.submittedAt, txEpoch,
+      ...(Number.isInteger(status?.unlockGeneration) ? { unlockGeneration: status.unlockGeneration } : {}),
     }).catch(async error => {
       if (error?.data?.replaced) await patch({ status: "not_sent", recoveryReason: "replaced", signedTx: undefined }).catch(() => {});
       else if (error?.data?.sent === "unknown") await patch({ status: "unknown", recoveryReason: "handover_unclear", lastCheckedAt: Date.now() }).catch(() => {});

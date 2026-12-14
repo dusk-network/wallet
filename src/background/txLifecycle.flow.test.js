@@ -419,6 +419,43 @@ describe("background Phoenix tx lifecycle flow", () => {
     }
   });
 
+  it("refuses Send it now if the wallet locked and reopened (new unlockGeneration or hostGeneration) while queued", async () => {
+    const { getEngineStatus, getEngineStatusStrict } = await import("./engineHost.js");
+    const { WALLET_LIFECYCLE_LOCK, withStorageLock } = await import("../shared/storageLock.js");
+    const wallet = { sender: { url: "chrome-extension://wallet/popup.html" } };
+    const hash = "a4".repeat(32);
+    await seedTxMeta(hash, { privacy: "public", pendingNullifiers: [], reservationStatus: undefined, kind: "stake", status: "unsent", walletId: "acct0", account: "acct0", nonce: "43", signedTx: "ab12", profileIndex: 0 });
+    engineCall.mockImplementation(async (method, params) => (method === "dusk_rebroadcastTx" ? { hash: params.hash, nonce: params.nonce } : true));
+    for (const [entryState, afterState] of [
+      [{ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 1 },
+       { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 3, hostGeneration: 1 }],
+      [{ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 1 },
+       { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 2 }],
+    ]) {
+      getEngineStatus.mockResolvedValue(entryState);
+      getEngineStatusStrict.mockResolvedValue(entryState);
+      const gate = Promise.withResolvers();
+      const holding = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+        await gate.promise;
+        getEngineStatus.mockResolvedValue(afterState);
+        getEngineStatusStrict.mockResolvedValue(afterState);
+      });
+      try {
+        const answer = sendBackgroundMessage({ type: "DUSK_UI_RESEND_TX", hash }, wallet.sender);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        gate.resolve();
+        await holding;
+        await expect(answer).resolves.toMatchObject({ error: { code: ERROR_CODES.UNAUTHORIZED } });
+        expect(engineCall.mock.calls.filter(([method]) => method === "dusk_rebroadcastTx")).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+    }
+    getEngineStatus.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+    getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+    engineCall.mockReset();
+  });
+
   it("marks executed shielded tx reservations spent", async () => {
     const hash = "0xexecuted";
     await seedTxMeta(hash);

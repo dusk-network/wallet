@@ -32,6 +32,7 @@ import {
   validateTypedDataParams,
 } from "@dusk/typed-data";
 import { checkPolicyLimits } from "@dusk/typed-data/policy";
+import { isAccount } from "@dusk-network/networks/account";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import {
   DAPP_LIMITS,
@@ -401,7 +402,7 @@ function validateTransferPrivacy(params) {
   }
   const to = String(params?.to ?? "").trim();
   const toType = to ? classifyDuskIdentifier(to) : "";
-  if (privacyRaw === "public" && toType !== "account") {
+  if (privacyRaw === "public" && (toType !== "account" || !isAccount(to))) {
     throw rpcError(ERROR_CODES.INVALID_PARAMS, "Public transfer requires a public recipient account");
   }
   if (privacyRaw === "shielded" && toType !== "address") {

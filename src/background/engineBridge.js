@@ -101,7 +101,11 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
   }
 
   async function getEngineStatusStrict() {
-    const status = await engineCall("engine_status");
+    const hostGeneration = await ensureHost("engine_status");
+    if (lastConfig && lastConfig.hostGeneration !== hostGeneration) {
+      await configureReadyEngine(hostGeneration);
+    }
+    const status = await callReadyEngine("engine_status");
     return {
       isUnlocked: Boolean(status?.isUnlocked),
       accounts: Array.isArray(status?.accounts) ? status.accounts : [],
@@ -110,6 +114,8 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
       // The wallet unlocked, by its vault ID, and every wallet held: { key, n }.
       walletKey: String(status?.walletKey ?? ""),
       wallets: Array.isArray(status?.wallets) ? status.wallets : [],
+      ...(Number.isInteger(status?.unlockGeneration) ? { unlockGeneration: status.unlockGeneration } : {}),
+      ...(Number.isInteger(hostGeneration) ? { hostGeneration } : {}),
     };
   }
 

@@ -7,6 +7,8 @@ import { DAPP_RPC_METHODS } from "../shared/providerSurface.js";
 import { hashTypedDataHex } from "@dusk/typed-data";
 
 const PUBLIC_ACCOUNT =
+  "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
+const OFF_CURVE_PUBLIC_ACCOUNT =
   "M8vMuVUZZrHCW3LBFKEctWFJerYmT2HghQNuGHKrgV6BQqgkYK1A4FZLX3Nm9Rri63RZwL4gQCMhLyJRJQE5MQouqqu77Dr1rQnHqk1W7zAf4WKZqr6MgdxzkxFwFjo8ZM";
 const SHIELDED_ADDRESS =
   "2Ana1pUpv2ZbMVkwF5FXapYeBEjdxDatLn7nvJkhgTSXbs59SyZSx866bXirPgj8QQVB57uxHJBG1YFvkRbFj4T";
@@ -2261,5 +2263,22 @@ describe("background rpc handler", () => {
       });
     }
     expect(requestUserApproval).not.toHaveBeenCalled();
+  });
+
+  it("dusk_sendTransaction rejects an off-curve 96-byte public recipient before approval", async () => {
+    connectDefaultAccount();
+    await expect(
+      askDapp("dusk_sendTransaction", {
+        kind: "transfer",
+        privacy: "public",
+        to: OFF_CURVE_PUBLIC_ACCOUNT,
+        amount: "1",
+      })
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.INVALID_PARAMS,
+      message: "Public transfer requires a public recipient account",
+    });
+    expect(requestUserApproval).not.toHaveBeenCalled();
+    expect(engineCall).not.toHaveBeenCalledWith("dusk_sendTransaction", expect.anything());
   });
 });

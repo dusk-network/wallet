@@ -1,7 +1,7 @@
 import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskName } from "@dusk-network/app-core/names";
 import { searchKey } from "@dusk-network/app-core/text";
 import { isAccount } from "@dusk-network/networks/account";
-import { ProfileGenerator } from "@dusk/w3sper";
+import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
 import { isDuskName } from "@duskdomains/sdk/names";
 import { explorerAccountUrl } from "../../../shared/explorer.js";
 import { duskNameErrorText, duskNameRecipient, duskNamesNetwork, lookupDuskName } from "../../../shared/duskNames.js";
@@ -170,7 +170,7 @@ export function addressBookView(ov, { state, actions } = {}) {
 
   const rowLine = (entry) => {
     const addr = String(entry?.address ?? "");
-    const t = entry?.type || ProfileGenerator.typeOf(addr) || "unknown";
+    const t = entry?.type || classifyDuskIdentifier(addr) || "unknown";
     return [entry?.duskName || shortAddress(addr), typeLabel(t)].filter(Boolean).join(" · ");
   };
 
@@ -229,7 +229,7 @@ export function addressBookView(ov, { state, actions } = {}) {
               contactAvatar(d.isAddress ? "" : d.name),
               h("button", { class: "contact-row__main", type: "button", onclick: () => pick(d.address) }, [
                 h("span", { class: d.isAddress ? "row-title mono" : "row-title", text: d.name }),
-                h("span", { class: "row-sub", text: typeLabel(ProfileGenerator.typeOf(d.address)) }),
+                h("span", { class: "row-sub", text: typeLabel(classifyDuskIdentifier(d.address)) }),
               ]),
               h("button", {
                 class: "mini-btn",
@@ -241,7 +241,7 @@ export function addressBookView(ov, { state, actions } = {}) {
                   const fromName = !d.isAddress && isDuskName(d.name);
                   ab.prefillAddress = fromName ? d.name : d.address;
                   ab.prefillName = d.isAddress ? "" : d.name;
-                  startEdit(null, "list", fromName && ProfileGenerator.typeOf(d.address) === "address");
+                  startEdit(null, "list", fromName && classifyDuskIdentifier(d.address) === "address");
                 },
               }),
             ])
@@ -315,7 +315,7 @@ export function addressBookView(ov, { state, actions } = {}) {
     }
 
     const addr = String(entry?.address ?? "").trim();
-    const typ = entry?.type || ProfileGenerator.typeOf(addr) || "unknown";
+    const typ = entry?.type || classifyDuskIdentifier(addr) || "unknown";
     const nodeUrl = String(ov?.nodeUrl ?? "");
 
     // A name an hour old is looked up again: one that points elsewhere now, or
@@ -529,7 +529,7 @@ export function addressBookView(ov, { state, actions } = {}) {
         });
         return;
       }
-      const t = ProfileGenerator.typeOf(text);
+      const t = classifyDuskIdentifier(text);
       if (t === "account" && !isAccount(text)) {
         addrBox.replaceChildren();
         addrError.show("Not a valid address. Check it and try again.");
@@ -559,7 +559,7 @@ export function addressBookView(ov, { state, actions } = {}) {
         // A node the wallet doesn't know vouches for nothing: on a network's own node, it's looked up at once.
         return { address, duskName: result.name, checkedAt: nameCheckNote(String(ov?.nodeUrl ?? "")) ? 0 : Date.now() };
       }
-      const t = ProfileGenerator.typeOf(text);
+      const t = classifyDuskIdentifier(text);
       if (t === "account" && !isAccount(text)) return { error: "Not a valid address. Check it and try again." };
       if (t !== "account" && t !== "address") return { error: "That isn't an account, a shielded address or a .dusk name." };
       return { address: text };
@@ -635,7 +635,7 @@ export function addressBookView(ov, { state, actions } = {}) {
         id: ab.editId || undefined,
         name,
         address: t.address,
-        type: ProfileGenerator.typeOf(t.address),
+        type: classifyDuskIdentifier(t.address),
         duskName: t.duskName ?? null,
         checkedAt: t.checkedAt ?? null,
       }, shown);
