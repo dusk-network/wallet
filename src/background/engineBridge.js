@@ -1,4 +1,5 @@
 import { runtimeSendMessage } from "../platform/extensionApi.js";
+import { canAutoRetryEngineMethod } from "../shared/engineMethodPolicy.js";
 import { getSettings } from "../shared/settings.js";
 
 function delay(ms) {
@@ -50,9 +51,7 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
         const canRetry =
           isTransientMessageError(error) &&
           attempt < 4 &&
-          String(method) !== "dusk_sendTransaction" &&
-          String(method) !== "dusk_resendSend" &&
-          String(method) !== "engine_unlock";
+          canAutoRetryEngineMethod(method);
         if (!canRetry) throw error;
         await delay(50 * (attempt + 1));
       }

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +16,11 @@ vi.mock("../platform/extensionApi.js", () => ({
 }));
 
 import { createEngineBridge } from "./engineBridge.js";
+import {
+  IDEMPOTENT_ENGINE_METHODS,
+  NON_RETRYABLE_ENGINE_METHODS,
+  canAutoRetryEngineMethod,
+} from "../shared/engineMethodPolicy.js";
 
 describe("engine bridge", () => {
   beforeEach(() => {
@@ -106,21 +113,41 @@ describe("engine bridge", () => {
     ]);
   });
 
-  it("retries transient calls but never retries transaction submission", async () => {
+  it("retries allowlisted idempotent calls and fails closed on non-retryable or unknown methods", async () => {
     const bridge = createEngineBridge({ ensureHost: async () => {}, noResponseMessage: "No engine" });
-    mocks.runtimeSendMessage
-      .mockRejectedValueOnce(new Error("Receiving end does not exist"))
-      .mockResolvedValueOnce({ result: "ready" });
+    for (const method of ["engine_status", "engine_lock", "dusk_getPublicBalance"]) {
+      mocks.runtimeSendMessage.mockReset();
+      mocks.runtimeSendMessage
+        .mockRejectedValueOnce(new Error("Receiving end does not exist"))
+        .mockResolvedValueOnce({ result: "ready" });
+      await expect(bridge.engineCall(method)).resolves.toBe("ready");
+      expect(mocks.runtimeSendMessage).toHaveBeenCalledTimes(2);
+    }
 
-    await expect(bridge.engineCall("engine_status")).resolves.toBe("ready");
-    expect(mocks.runtimeSendMessage).toHaveBeenCalledTimes(2);
-
-    for (const method of ["dusk_sendTransaction", "engine_unlock"]) {
+    for (const method of [...NON_RETRYABLE_ENGINE_METHODS, "engine_futureMutation", "", null]) {
       mocks.runtimeSendMessage.mockReset();
       mocks.runtimeSendMessage.mockRejectedValue(new Error("Receiving end does not exist"));
       await expect(bridge.engineCall(method)).rejects.toThrow("Receiving end does not exist");
       expect(mocks.runtimeSendMessage).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("classifies every method in src/engine/methods.js without importing engine code into policy", async () => {
+    const policySource = await readFile(path.resolve(process.cwd(), "src/shared/engineMethodPolicy.js"), "utf8");
+    expect(policySource).not.toMatch(/^\s*import\s/m);
+
+    const methodsSource = await readFile(path.resolve(process.cwd(), "src/engine/methods.js"), "utf8");
+    const block = methodsSource.match(/const methods = \{([\s\S]*?)\n\};/)?.[1] ?? "";
+    const declared = [...block.matchAll(/^\s{2}([a-zA-Z0-9_]+):/gm)].map((m) => m[1]).sort();
+
+    const idempotent = new Set(IDEMPOTENT_ENGINE_METHODS);
+    const nonRetryable = new Set(NON_RETRYABLE_ENGINE_METHODS);
+    for (const m of idempotent) expect(nonRetryable.has(m)).toBe(false);
+    expect([...idempotent, ...nonRetryable].sort()).toEqual(declared);
+    expect(canAutoRetryEngineMethod("dusk_rebroadcastTx")).toBe(false);
+    expect(canAutoRetryEngineMethod("dusk_cancelSend")).toBe(false);
+    expect(canAutoRetryEngineMethod("engine_addWallet")).toBe(false);
+    expect(canAutoRetryEngineMethod("engine_removeWallet")).toBe(false);
   });
 
   it("normalizes engine status and falls back to locked", async () => {

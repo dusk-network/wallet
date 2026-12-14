@@ -1,6 +1,27 @@
-import { defineConfig } from "vite";
+import fs from "node:fs";
+import path from "node:path";
+import { defineConfig, transformWithEsbuild } from "vite";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
+
+export function minifyPublicCssPlugin(files = ["ui.css", "notification.css"]) {
+  let outDir = "dist";
+  return {
+    name: "dusk-minify-public-css",
+    apply: "build",
+    configResolved(config) {
+      outDir = config.build.outDir;
+    },
+    async closeBundle() {
+      for (const rel of files) {
+        const file = path.resolve(outDir, rel);
+        if (!fs.existsSync(file)) continue;
+        const { code } = await transformWithEsbuild(fs.readFileSync(file, "utf8"), rel, { loader: "css", minify: true });
+        fs.writeFileSync(file, code);
+      }
+    },
+  };
+}
 
 /**
  * The extension's build, for one browser: what Chrome's and Firefox's share.
@@ -8,7 +29,7 @@ import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extensio
  */
 export const extensionConfig = ({ target, engineHost, outDir, plugins = [], define = {} }) =>
   defineConfig({
-    plugins: [w3sperStreamCompat(), w3sperOwnedWorkerPlugin(), exuSandboxWorkerPlugin(), ...plugins],
+    plugins: [w3sperStreamCompat(), w3sperOwnedWorkerPlugin(), exuSandboxWorkerPlugin(), minifyPublicCssPlugin(), ...plugins],
     resolve: {
       alias: localW3sperAlias(),
     },
