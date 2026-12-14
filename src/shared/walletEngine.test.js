@@ -1425,6 +1425,8 @@ describe("walletEngine", () => {
         deposit: "0",
       })
     ).rejects.toThrow(/Public contract_call requires/);
+    // Pre-cancel sendId so validation MUST reject before openSendGate() consumes the cancellation.
+    engine.cancelSend({ sendId: "padded-send" });
     await expect(
       engine.sendTransaction({ kind: "transfer", privacy: "public", to: ` ${VALID_PUBLIC_ACCOUNT} `, amount: "1", sendId: "padded-send" })
     ).rejects.toThrow(/Invalid recipient/);

@@ -2283,7 +2283,7 @@ describe("background rpc handler", () => {
         kind: "contract_call",
         privacy: "public",
         to: OFF_CURVE_PUBLIC_ACCOUNT,
-        contractId: "11".repeat(32),
+        contractId: "0x" + "11".repeat(32),
         fnName: "transfer",
         fnArgs: "0x",
         amount: "0",
@@ -2322,6 +2322,29 @@ describe("background rpc handler", () => {
     expect(engineCall).toHaveBeenCalledWith(
       "dusk_sendTransaction",
       expect.objectContaining({ to: PUBLIC_ACCOUNT })
+    );
+
+    requestUserApproval.mockResolvedValueOnce({ approved: true });
+    await askDapp("dusk_sendTransaction", {
+      kind: "contract_call",
+      privacy: "public",
+      to: `  ${PUBLIC_ACCOUNT}\n`,
+      contractId: "0x" + "11".repeat(32),
+      fnName: "transfer",
+      fnArgs: "0x",
+      amount: "0",
+      deposit: "0",
+    });
+    expect(requestUserApproval).toHaveBeenLastCalledWith(
+      "send_tx",
+      "https://dapp.example",
+      expect.objectContaining({ kind: "contract_call", to: PUBLIC_ACCOUNT }),
+      SHOWN,
+      SENDS
+    );
+    expect(engineCall).toHaveBeenLastCalledWith(
+      "dusk_sendTransaction",
+      expect.objectContaining({ kind: "contract_call", to: PUBLIC_ACCOUNT })
     );
   });
 });

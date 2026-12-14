@@ -1808,7 +1808,9 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       expect(engine.sendTransaction, label).not.toHaveBeenCalled();
     }
 
-    // Fail-closed when entrySession is null (command starts while locked right before an in-flight unlock claims ownership).
+    // Fail-closed when entrySession is null: dispatch synchronously right BEFORE webSession.claim()
+    // writes WEB_SESSION, so localSend() captures entrySession === null, yields on lockIfIdle(), and
+    // resumes AFTER claim() has already made webSession.isCurrentOwner(null) === true.
     for (const msg of [
       { type: "DUSK_UI_SET_SEND_PASSWORD", password: PASSWORD, limitLux: "1000" },
       { type: "DUSK_UI_SEND_TX", walletId, params: { kind: "stake", amount: "1000000000000", gas: { limit: "50000000", price: "1" } } },
@@ -1816,16 +1818,22 @@ describe("localBus web multi-tab invariants (__DUSK_TARGET__ === 'web')", () => 
       engine.sendTransaction.mockClear();
       expect((await localSend({ type: "DUSK_UI_LOCK" })).ok).toBe(true);
       let racing = null;
-      vaultHooks.afterUnlockVault = async () => {
-        vaultHooks.afterUnlockVault = null;
-        // Synchronously enters localSend() while still locked (entrySession === null),
-        // then awaits lockIfIdle() / WALLET_LIFECYCLE_LOCK while unlock finishes claiming ownership.
-        racing = localSend(msg);
+      const origSetItem = env.localStorage.setItem.bind(env.localStorage);
+      env.localStorage.setItem = (key, value) => {
+        if (key === STORAGE_KEYS.WEB_SESSION && !racing) {
+          racing = localSend(msg);
+        }
+        return origSetItem(key, value);
       };
-      expect((await localSend(unlockWallet())).ok).toBe(true);
-      const res = await racing;
-      expect(res.error?.message).toMatch(/wallet locked/i);
-      expect(engine.sendTransaction).not.toHaveBeenCalled();
+      try {
+        expect((await localSend(unlockWallet())).ok).toBe(true);
+        expect(racing).not.toBeNull();
+        const res = await racing;
+        expect(res.error?.message).toMatch(/wallet locked/i);
+        expect(engine.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        env.localStorage.setItem = origSetItem;
+      }
     }
   });
 });

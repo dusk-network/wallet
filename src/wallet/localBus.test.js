@@ -349,22 +349,26 @@ describe("local sends", () => {
       }
     }
 
-    // Lock+reopen during pre-command lockIfIdle() -> storage.get() pins synchronous entryStatus capture before awaits.
+    // Lock+reopen during pre-command lockIfIdle() -> storage.get() pins synchronous entryStatus capture before awaits on BOTH resend and send.
     const origGet = storage.get.bind(storage);
-    let flipped = false;
-    const getSpy = vi.spyOn(storage, "get").mockImplementation(async (...args) => {
-      if (!flipped) {
-        flipped = true;
-        engine.generation += 2;
+    for (const msg of [{ type: "DUSK_UI_RESEND_TX", hash }, sendMsg]) {
+      let flipped = false;
+      const getSpy = vi.spyOn(storage, "get").mockImplementation(async (...args) => {
+        if (!flipped) {
+          flipped = true;
+          engine.generation += 2;
+        }
+        return origGet(...args);
+      });
+      try {
+        engine.rebroadcastTx.mockClear();
+        engine.sendTransaction.mockClear();
+        await expect(localSend(msg)).resolves.toMatchObject({ error: { message: "Wallet locked" } });
+        expect(engine.rebroadcastTx).not.toHaveBeenCalled();
+        expect(engine.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        getSpy.mockRestore();
       }
-      return origGet(...args);
-    });
-    try {
-      engine.rebroadcastTx.mockClear();
-      await expect(localSend({ type: "DUSK_UI_RESEND_TX", hash })).resolves.toMatchObject({ error: { message: "Wallet locked" } });
-      expect(engine.rebroadcastTx).not.toHaveBeenCalled();
-    } finally {
-      getSpy.mockRestore();
     }
 
     // Happy path forwards the current unlockGeneration into rebroadcastTx.

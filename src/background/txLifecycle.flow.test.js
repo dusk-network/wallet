@@ -458,6 +458,30 @@ describe("background Phoenix tx lifecycle flow", () => {
         }
       }
     }
+    // Commands that enter while locked cannot ride a concurrent unlock behind WALLET_LIFECYCLE_LOCK.
+    for (const msg of [{ type: "DUSK_UI_RESEND_TX", hash }, sendMsg]) {
+      const lockedState = { isUnlocked: false, accounts: [], addresses: [], selectedAccountIndex: 0 };
+      const unlockedState = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 4, hostGeneration: 1 };
+      getEngineStatus.mockResolvedValue(lockedState);
+      getEngineStatusStrict.mockResolvedValue(lockedState);
+      const gate = Promise.withResolvers();
+      const holding = withStorageLock(WALLET_LIFECYCLE_LOCK, async () => {
+        await gate.promise;
+        getEngineStatus.mockResolvedValue(unlockedState);
+        getEngineStatusStrict.mockResolvedValue(unlockedState);
+      });
+      try {
+        const answer = sendBackgroundMessage(msg, wallet.sender);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        gate.resolve();
+        await holding;
+        await expect(answer).resolves.toMatchObject({ error: { code: ERROR_CODES.UNAUTHORIZED, data: { sent: false } } });
+        expect(engineCall.mock.calls.filter(([method]) => method === "dusk_rebroadcastTx" || method === "dusk_sendTransaction")).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+    }
+
     // Happy path forwards unlockGeneration to dusk_rebroadcastTx.
     const live = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 9, hostGeneration: 1 };
     getEngineStatus.mockResolvedValue(live);
@@ -465,11 +489,25 @@ describe("background Phoenix tx lifecycle flow", () => {
     await expect(sendBackgroundMessage({ type: "DUSK_UI_RESEND_TX", hash }, wallet.sender)).resolves.toEqual({ ok: true, result: { hash } });
     expect(engineCall).toHaveBeenCalledWith("dusk_rebroadcastTx", expect.objectContaining({ hash, unlockGeneration: 9 }));
 
-    // Transport failures from getEngineStatusStrict propagate untouched instead of becoming "Wallet locked".
-    getEngineStatusStrict.mockRejectedValueOnce(new Error("Engine page did not start in time"));
-    await expect(sendBackgroundMessage({ type: "DUSK_UI_RESEND_TX", hash }, wallet.sender)).resolves.toMatchObject({
-      error: { code: ERROR_CODES.INTERNAL, message: "Engine page did not start in time" },
-    });
+    // Transport failures on strict status reads (entry AND inside lifecycle) propagate untouched AND mark sent: false.
+    const { sentOf } = await import("../shared/sendOutcome.js");
+    for (const msg of [{ type: "DUSK_UI_RESEND_TX", hash }, sendMsg]) {
+      getEngineStatusStrict.mockRejectedValueOnce(new Error("Engine page did not start in time"));
+      const entryFail = await sendBackgroundMessage(msg, wallet.sender);
+      expect(entryFail).toMatchObject({
+        error: { code: ERROR_CODES.INTERNAL, message: "Engine page did not start in time", data: { sent: false } },
+      });
+      expect(sentOf(entryFail.error)).toBe(false);
+
+      getEngineStatusStrict
+        .mockResolvedValueOnce(live)
+        .mockRejectedValueOnce(new Error("No response from offscreen engine"));
+      const innerFail = await sendBackgroundMessage(msg, wallet.sender);
+      expect(innerFail).toMatchObject({
+        error: { code: ERROR_CODES.INTERNAL, message: "No response from offscreen engine", data: { sent: false } },
+      });
+      expect(sentOf(innerFail.error)).toBe(false);
+    }
 
     getEngineStatus.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
     getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
@@ -1672,6 +1710,63 @@ describe("background Phoenix tx lifecycle flow", () => {
         mocks.handedOverState.mockResolvedValue({ state: "unknown" });
         await setSettings({ nodeUrl: TESTNET });
         vi.useRealTimers();
+      }
+    });
+
+    it("settles ambiguous handover recovery after an engine reload (in and absent) without stalling subsequent queued sends", async () => {
+      const { getEngineStatus, getEngineStatusStrict } = await import("./engineHost.js");
+      const TESTNET = "https://testnet.nodes.dusk.network";
+      const reviewed = { ...params, privacy: "public", _approvalContext: { walletId: "acct0", profileIndex: 0, account: "acct0", nodeUrl: TESTNET } };
+
+      for (const [nodeState, sendId1, sendId2, hash1, hash2] of [
+        ["in", "send-reload-in-1", "send-reload-in-2", "0xreloadin1", "0xreloadin2"],
+        ["absent", "send-reload-abs-1", "send-reload-abs-2", "0xreloadabs1", "0xreloadabs2"],
+      ]) {
+        const gen1 = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 1 };
+        const gen2 = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0, unlockGeneration: 1, hostGeneration: 2 };
+        getEngineStatus.mockResolvedValue(gen1);
+        getEngineStatusStrict.mockResolvedValue(gen1);
+        engineCall.mockImplementation(async (method, sent) => {
+          if (method === "dusk_sendTransaction" && sent.sendId === sendId1) {
+            await sendBackgroundMessage({ type: "DUSK_ENGINE_HANDING_OVER", sendId: sendId1, hash: hash1, nonce: "140" }, { url: "chrome-extension://wallet/offscreen.html" });
+            throw Object.assign(new TypeError("Failed to fetch"), { data: { sent: "unknown", hash: hash1 } });
+          }
+          if (method === "dusk_sendTransaction" && sent.sendId === sendId2) {
+            return { hash: hash2, nonce: "141" };
+          }
+          if (method === "dusk_resendSend") return { hash: hash1, nonce: "140" };
+          return true;
+        });
+
+        mocks.nodeAnswers = false;
+        mocks.handedOverState.mockResolvedValue({ state: nodeState });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const first = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: sendId1, params: reviewed }, fromWallet, resolve));
+          await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: sendId1, waits: true, handedOver: true }));
+
+          // Engine tab reloads and same wallet unlocks under a new hostGeneration; a 2nd transfer queues behind the first.
+          getEngineStatus.mockResolvedValue(gen2);
+          getEngineStatusStrict.mockResolvedValue(gen2);
+          const second = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: sendId2, params: reviewed }, fromWallet, resolve));
+
+          mocks.nodeAnswers = true;
+          await vi.advanceTimersByTimeAsync(10_000);
+          if (nodeState === "in") {
+            await expect(first).resolves.toMatchObject({ ok: true, result: { hash: hash1 } });
+            await expect(getTxMeta(hash1)).resolves.toMatchObject({ nodeUrl: TESTNET, walletId: "acct0" });
+          } else {
+            await expect(first).resolves.toMatchObject({ error: { data: { sent: false } } });
+            expect(engineCall).not.toHaveBeenCalledWith("dusk_resendSend", expect.anything());
+          }
+          await expect(second).resolves.toMatchObject({ ok: true, result: { hash: hash2 } });
+        } finally {
+          mocks.nodeAnswers = true;
+          mocks.handedOverState.mockResolvedValue({ state: "unknown" });
+          getEngineStatus.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+          getEngineStatusStrict.mockResolvedValue({ isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"], selectedAccountIndex: 0 });
+          vi.useRealTimers();
+        }
       }
     });
 
