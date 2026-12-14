@@ -12,18 +12,19 @@ const reviewState = new WeakMap();
 
 export const submittedGas = (draft) => (draft ? submittingGas.get(draft) : undefined);
 
+function pruneViews(views) {
+  const list = [...views];
+  const lastConnected = list.findLastIndex((v) => v.connected());
+  for (let i = 0; i < lastConnected; i++) {
+    if (!list[i].connected()) views.delete(list[i]);
+  }
+}
+
 function syncDraft(draft) {
   const views = activeViews.get(draft);
   if (!views) return;
-  const list = [...views];
-  const lastConnected = list.findLastIndex((v) => v.connected());
-  for (let i = 0; i < list.length; i++) {
-    if (i < lastConnected && !list[i].connected()) {
-      views.delete(list[i]);
-      continue;
-    }
-    list[i].draw();
-  }
+  pruneViews(views);
+  for (const view of views) view.draw();
 }
 
 function restoreFocus(draft) {
@@ -55,6 +56,7 @@ export function reviewSession({ state, actions, draft, ready, onPress, beforeSen
   const canSend = () => !superseded && state.route === ownRoute && !submitting() && ready();
   let views = activeViews.get(draft);
   if (!views) activeViews.set(draft, (views = new Set()));
+  pruneViews(views);
   views.add({ draw, focus, connected: connected ?? (() => true) });
 
   async function confirm() {
@@ -69,7 +71,7 @@ export function reviewSession({ state, actions, draft, ready, onPress, beforeSen
 
     const capGas = capFor(set);
     submittingDrafts.add(draft);
-    if (set ?? capGas) submittingGas.set(draft, set ?? capGas);
+    submittingGas.set(draft, set ?? { limit: "", price: "" });
     let released = false;
     const releaseDraft = () => {
       // Settlement may already have released this draft for another send.

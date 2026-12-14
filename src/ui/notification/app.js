@@ -537,9 +537,11 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       try {
         await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
       } finally {
-        if (approvalLive) onBusy?.(false);
-        approveBtn.disabled = wasOff;
-        approveBtn.textContent = approveText;
+        if (approvalLive) {
+          onBusy?.(false);
+          approveBtn.disabled = wasOff;
+          approveBtn.textContent = approveText;
+        }
       }
     }),
   });

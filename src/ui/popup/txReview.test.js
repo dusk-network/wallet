@@ -283,23 +283,31 @@ describe("a Review's Confirm", () => {
     expect(document.activeElement).toBe(t.confirm);
   });
 
-  it("preserves resolved network gas across redraws when fields were cleared, and defers late network prices until cancel", async () => {
+  it("keeps cleared fields on network default across redraws and cancel, records resolved feeCapLux, and defers late network prices until cancel", async () => {
     const busy = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
     const t = await review({ gasStats: busy });
     await settle();
+    const expectedCap = (BigInt(t.gasEditor.networkGas.limit) * 5n).toString();
     t.gasEditor.setGas({ limit: "", price: "" });
     passwordCheck(t);
 
     await t.click();
-    const dialog = body.querySelector(".send-password");
-    expect(dialog).not.toBeNull();
-    await t.draw(t.draft, dialog);
+    const overlay = body.querySelector(".qrscan-overlay");
+    expect(overlay).not.toBeNull();
+    await t.draw(t.draft, overlay);
     const redrawn = body.querySelector("dusk-gas-editor");
-    expect([redrawn.disabled, redrawn.getGasInputs().price]).toEqual([true, "5"]);
-    // Submitting with cleared fields records the resolved 5 LUX cap, not static 1 LUX.
-    dialog.querySelector("input[type=password]").value = "the password";
-    await click(dialog.querySelector(".btn-primary"));
-    expect(t.state.sent.feeCapLux).toBe((BigInt(redrawn.getGasInputs().limit) * 5n).toString());
+    // Cleared fields stay "Set by the network" (never reverting to fallback 1 LUX or becoming a fixed override).
+    expect([redrawn.disabled, redrawn.getGasInputs().limit, redrawn.getGasInputs().price]).toEqual([true, "", ""]);
+    await click(overlay.querySelector("[data-back]"));
+    expect([redrawn.disabled, redrawn.getGasInputs().limit, redrawn.getGasInputs().price]).toEqual([false, "", ""]);
+
+    // Submitting with cleared fields records the resolved 5 LUX cap and dispatches gas: undefined.
+    pastClickGuard();
+    await click(body.querySelector(".review-actions .btn-primary"));
+    const dialog2 = body.querySelector(".send-password");
+    dialog2.querySelector("input[type=password]").value = "the password";
+    await click(dialog2.querySelector(".btn-primary"));
+    expect([t.sent()[0].params.gas, t.state.sent.feeCapLux]).toEqual([undefined, expectedCap]);
 
     // Late network price arriving while locked stays frozen during confirmation and applies on cancel.
     const lateStats = Promise.withResolvers();
