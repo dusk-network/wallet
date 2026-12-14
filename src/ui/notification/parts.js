@@ -9,9 +9,10 @@ import { hasPunycodeHost, siteHostNodes } from "../lib/originDisplay.js";
 import { shortAddress, siteName } from "../lib/strings.js";
 import { iconSvg as icon } from "../components/ActionIcon.js";
 import { kv as kvRow } from "../components/KvRow.js";
+import { warning } from "../components/Callout.js";
 import { listRow } from "../components/ListRow.js";
 
-export { icon };
+export { icon, warning };
 
 /** The site that asks, as a chip above what it asks for. */
 export function siteChip(origin) {
@@ -121,13 +122,9 @@ export function note(text, iconName = "info", { className = "" } = {}) {
   ]);
 }
 
-/** A warning: red only for what can cost the user. */
-export function warning(title, text, children = []) {
-  return h("div", { class: "callout warn", role: "note" }, [
-    h("div", { class: "callout-title", text: title }),
-    text ? h("div", { class: "muted", text }) : null,
-    ...children,
-  ]);
+/** Technical rows share an inset group, before any raw data or site display. */
+export function detailRows(rows, ...extra) {
+  return details("Details", [group(rows, { className: "group--inset" }), ...extra]);
 }
 
 /** A disclosure for the lines most people skip: chain, node, raw bytes. */

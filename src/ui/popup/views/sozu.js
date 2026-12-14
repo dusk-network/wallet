@@ -30,6 +30,7 @@ import { waiting } from "../../components/Waiting.js";
 import { screenShown } from "../../lib/clickGuard.js";
 import { contractIdText } from "../../lib/strings.js";
 import { subnav } from "../../components/Subnav.js";
+import { callout } from "../../components/Callout.js";
 import { kv } from "../../components/KvRow.js";
 import { listRow } from "../../components/ListRow.js";
 import { amountField } from "../../components/AmountField.js";
@@ -710,10 +711,7 @@ export function sozuHolding(ov, { state, actions } = {}) {
 // Sozu's switches as the screens say them: deposits paused, or a pool being
 // synchronized, when calls can fail.
 function syncWarning() {
-  return h("div", { class: "callout warn sozu-sync", role: "note" }, [
-    h("div", { class: "callout-title", text: SYNC_TITLE }),
-    h("div", { class: "muted", text: SYNC_TEXT }),
-  ]);
+  return callout(SYNC_TITLE, SYNC_TEXT, { className: "warn sozu-sync" });
 }
 
 /**
@@ -1073,10 +1071,7 @@ export function sozuLiquidStakingView(ov, { state, actions, onBack } = {}) {
     assetError.el,
     actionTabs,
     stakeOff
-      ? h("div", { class: "callout sozu-paused", role: "note" }, [
-          h("div", { class: "callout-title", text: paused ? PAUSED_TITLE : UNCHECKED_TITLE }),
-          h("div", { class: "muted", text: paused ? "Unstaking still works." : "Staking stays off until they can be. Unstaking still works." }),
-        ])
+      ? callout(paused ? PAUSED_TITLE : UNCHECKED_TITLE, paused ? "Unstaking still works." : "Staking stays off until they can be. Unstaking still works.", { className: "sozu-paused" })
       : null,
     h("div", { class: "amount-entry" }, [field.el, field.error, available, maxNote, termsNote, estimate]),
     // Review right under the amount, so both fit above a phone's keyboard.
@@ -1267,12 +1262,7 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
     nav,
     h("div", { class: "row" }, [
       reviewHead(title, `${formatDuskExact(draftNeeds.toString())} DUSK`, null, h("div", { class: "review-line", text: line })),
-      draft.termsChanged
-        ? h("div", { class: "callout warn sozu-changed", role: "alert" }, [
-            h("div", { class: "callout-title", text: CHANGED_TITLE }),
-            h("div", { class: "muted", text: CHANGED_TEXT }),
-          ])
-        : null,
+      draft.termsChanged ? callout(CHANGED_TITLE, CHANGED_TEXT, { className: "warn sozu-changed", role: "alert" }) : null,
       syncing ? syncWarning() : null,
       h("div", { class: "group" }, [
         quote

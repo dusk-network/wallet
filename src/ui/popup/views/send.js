@@ -15,6 +15,7 @@ import { h, setChildren } from "../../lib/dom.js";
 import { joinedAddress } from "../../lib/recipient.js";
 import { shortAddress } from "../../lib/strings.js";
 import { iconSvg } from "../../components/ActionIcon.js";
+import { callout, warning } from "../../components/Callout.js";
 import { kv } from "../../components/KvRow.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { subnav } from "../../components/Subnav.js";
@@ -1699,12 +1700,7 @@ export function sendConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row send-review" }, [
-      offNote
-        ? h("div", { class: "callout review-paused", role: "status" }, [
-            h("div", { class: "callout-title", text: offNote.title }),
-            h("div", { class: "muted", text: offNote.text }),
-          ])
-        : null,
+      offNote ? callout(offNote.title, offNote.text, { className: "review-paused", role: "status" }) : null,
       reviewHead(
         service ? `Bridge to ${service.chain}` : privacy === "shielded" ? "Shielded transfer" : "Public transfer",
         formatDuskExact(d.amountLux),
@@ -1743,12 +1739,9 @@ export function sendConfirmView(ov, { state, actions } = {}) {
       toNameNote,
       ...serviceNotes
         .filter((n) => n.kind !== "fee" && n.kind !== "off")
-        .map((n) => h("div", { class: "callout warn", role: "note" }, [h("div", { class: "callout-title", text: n.title }), n.text ? h("div", { class: "muted", text: n.text }) : null])),
+        .map((n) => warning(n.title, n.text)),
       service && !service.recipientOk
-        ? h("div", { class: "callout warn", role: "note" }, [
-            h("div", { class: "callout-title", text: `The memo isn't an address on ${service.chain}` }),
-            h("div", { class: "muted", text: "The bridge pays out to the address in the memo. Go back and check it." }),
-          ])
+        ? warning(`The memo isn't an address on ${service.chain}`, "The bridge pays out to the address in the memo. Go back and check it.")
         : null,
       saveContactBtn,
       paused ? null : gasEditor,
