@@ -1748,6 +1748,33 @@ describe("walletEngine", () => {
     expect(recovered.reason).toBe("");
     expect(recovered.fees.deposit).toEqual({ numerator: "1", denominator: "400" });
 
+    // Partial failure (funding balance null) or empty-message transport error is not cached either.
+    const origBalance = globalThis.__W3SPER_BALANCE__;
+    globalThis.__W3SPER_BALANCE__ = vi.fn(async () => {
+      throw new Error("balance offline");
+    });
+    const noBalance = await engine.getSozuStatus({ fresh: true });
+    const afterNoBalance = queries().length;
+    expect(noBalance.publicBalance).toBeNull();
+
+    globalThis.__W3SPER_BALANCE__ = vi.fn(async () => ({ nonce: 1n, value: 42n }));
+    const withBalance = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterNoBalance + 1);
+    expect(withBalance.publicBalance).toEqual({ nonce: "1", value: "42" });
+
+    const beforeEmptyErr = queries().length;
+    node.mockImplementationOnce(async () => {
+      throw new Error("");
+    });
+    const emptyErr = await engine.getSozuStatus({ fresh: true });
+    expect(emptyErr.reason).toBeTruthy();
+    const afterEmptyErr = queries().length;
+    expect(afterEmptyErr).toBeGreaterThan(beforeEmptyErr);
+    const afterEmptyErrRetry = await engine.getSozuStatus();
+    expect(queries().length).toBe(afterEmptyErr + 1);
+    expect(afterEmptyErrRetry.reason).toBe("");
+    globalThis.__W3SPER_BALANCE__ = origBalance;
+
     delete globalThis.__W3SPER_DRIVER_GETS__;
   });
 

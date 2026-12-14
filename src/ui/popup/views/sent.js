@@ -351,10 +351,11 @@ function boundToReview(message, review) {
 // what the wallet gives for it goes with the send, and the wallet checks it again
 // as it goes. "" when it isn't asked, null when it wasn't given. An answer that
 // doesn't come asks nothing here: the wallet refuses the send all the same.
-async function sendPasswordFor(message, { state, actions }) {
+async function sendPasswordFor(message, { state, actions, stillOnReview }) {
   if (state?.overview?.sendPasswordLimit == null) return "";
   const { params } = message;
   const res = await actions?.send?.({ type: "DUSK_UI_SEND_PASSWORD_ASKS", params }).catch(() => null);
+  if (typeof stillOnReview === "function" && !stillOnReview()) return undefined;
   const asked = res?.error ? null : res?.result;
   if (!asked) return "";
   return askSendPassword({
@@ -393,12 +394,16 @@ async function sendPasswordFor(message, { state, actions }) {
  * @returns {Promise<object | null>} the Sent screen's state, or null when the
  *   password it needed wasn't given, and the Review stays
  */
-export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, canWait = false }) {
-  const sendTicket = await sendPasswordFor(message, { state, actions });
+export async function sendFromReview({ state, actions, message, summary, backRoute, doneRoute = "home", onSent, unchanged, stillOnReview, afterPassword, canWait = false }) {
+  const sendTicket = await sendPasswordFor(message, { state, actions, stillOnReview });
+  if (sendTicket === undefined) return null;
   if (sendTicket === null) {
-    actions?.showToast?.(SEND_PASSWORD_WAITS);
+    if (typeof stillOnReview !== "function" || stillOnReview()) actions?.showToast?.(SEND_PASSWORD_WAITS);
     return null;
   }
+  if (typeof stillOnReview === "function" && !stillOnReview()) return null;
+  if (sendTicket && typeof afterPassword === "function" && !(await afterPassword())) return null;
+  if (typeof stillOnReview === "function" && !stillOnReview()) return null;
   // A switch of network, profile or wallet since the Review was drawn, here
   // or in another window, gave the popup another context.
   const review = actions?.review;

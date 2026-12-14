@@ -1451,6 +1451,14 @@ describe("liquid staking", () => {
     expect(errors()).toEqual([expect.stringMatching(/nothing was sent/i)]);
     expect(confirm().disabled).toBe(false);
 
+    // Partial/degraded hub response carrying a reason alongside fallback terms: also rejected.
+    now = { ...sozu().status, pool: sozu().pool, position: sozu().position, reason: "Hub returned malformed pool ID" };
+    confirm().click();
+    await settle();
+    expect(sent()).toEqual([]);
+    expect(errors()).toEqual([expect.stringMatching(/nothing was sent/i)]);
+    expect(confirm().disabled).toBe(false);
+
     // Paused: said, and Confirm goes off.
     now = { ...sozu().status, pool: sozu().pool, features: { maintenance: true, synchronization: false } };
     confirm().click();

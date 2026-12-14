@@ -2366,13 +2366,18 @@ button.balance-refresh:hover {
   }
 }
 
-/* In the compact 380x600 extension popup, show toasts just below the header so
-   they don't cover the bottom primary action button (e.g. Send after cancelling
-   the send-password prompt). */
+/* In compact popups and short viewports (e.g. 380x600 extension popup or short
+   browser windows), lift toasts above the bottom primary action button so they
+   clear both Send/Confirm at the bottom and Back/header controls at the top
+   (including when the Testnet strip shifts the header down). */
 body.page--popup:not([data-phone="true"]) .toast-region {
-  top: 62px;
-  bottom: auto;
-  align-items: start;
+  bottom: 74px;
+}
+
+@media (max-height: 660px) {
+  .toast-region {
+    bottom: 74px;
+  }
 }
 
 .toast {

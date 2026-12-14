@@ -6,6 +6,7 @@ import { accessibleName, installPopupDom, isShown, settle, typeInto } from "../t
 beforeAll(async () => {
   installPopupDom();
   await import("./app.js");
+  vi.clearAllMocks();
 }, 20_000);
 
 vi.mock("../../wallet/bus.js", () => ({ send: vi.fn() }));

@@ -13,6 +13,7 @@ import { sendFromReview } from "./views/sent.js";
 // if submission aborts back to Review (e.g. send-password prompt cancelled).
 const submittingDrafts = new WeakSet();
 const activeDraw = new WeakMap();
+const reviewState = new WeakMap();
 
 /**
  * What every Review shares, Send's, Staking's, Sozu's, Shield's and a token's:
@@ -44,8 +45,12 @@ const activeDraw = new WeakMap();
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
   const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
+  const ownRoute = state.route;
+  const prevReview = reviewState.get(state);
+  const epoch = prevReview ? (prevReview.draft === draft ? prevReview.epoch : prevReview.epoch + 1) : 1;
+  reviewState.set(state, { draft, epoch });
   let superseded = false;
-  const canSend = () => !superseded && !submittingDrafts.has(draft) && ready();
+  const canSend = () => !superseded && state.route === ownRoute && !submittingDrafts.has(draft) && ready();
   // What pays covers it, with the fee as Custom fee changes it.
   const pay = payGuard({ ...pays, editor, button: confirmBtn, ready: canSend });
   activeDraw.set(draft, pay.draw);
@@ -55,6 +60,11 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     if (onPress && !onPress()) return;
     const set = readGas();
     if (set === false) return;
+    const startContext = state.context;
+    const stillThisReview = () => {
+      const cur = reviewState.get(state);
+      return state.route === ownRoute && state.context === startContext && cur?.draft === draft && cur?.epoch === epoch;
+    };
     submittingDrafts.add(draft);
     confirmBtn.disabled = true;
     let abortedBeforeSend = false;
@@ -69,25 +79,31 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
         abortedBeforeSend = true;
         return;
       }
+      if (!stillThisReview()) {
+        abortedBeforeSend = true;
+        return;
+      }
       const { message, summary, ...rest } = send(set || undefined, capGas);
       const sent = await sendFromReview({
         state,
         actions,
         message: { type: "DUSK_UI_SEND_TX", ...message },
         summary: { ...summary, feeCapLux: (safeBigInt(capGas?.limit, 0n) * safeBigInt(capGas?.price, 0n)).toString() },
+        stillOnReview: stillThisReview,
+        afterPassword: beforeSend
+          ? async () => {
+              if (await beforeSend()) return true;
+              abortedBeforeSend = true;
+              return false;
+            }
+          : undefined,
         ...rest,
       });
       sentOk = Boolean(sent);
     } finally {
       if (abortedBeforeSend || sentOk) superseded = true;
       submittingDrafts.delete(draft);
-      if (!abortedBeforeSend && !sentOk) {
-        activeDraw.get(draft)?.();
-      } else if (abortedBeforeSend && activeDraw.get(draft) !== pay.draw) {
-        // A replacement Review mounted synchronously inside beforeSend(): let it
-        // re-evaluate now that the draft is no longer submitting.
-        activeDraw.get(draft)?.();
-      }
+      activeDraw.get(draft)?.();
     }
   }));
   submitOnGasEnter(editor, confirmBtn, { ready: () => canSend() && pay.covered() });
@@ -96,6 +112,8 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
     nav: subnav({
       title: "Review",
       onBack: () => {
+        const cur = reviewState.get(state);
+        reviewState.set(state, { draft: null, epoch: (cur?.epoch ?? 0) + 1 });
         state.route = formRoute;
         actions?.render?.().catch(() => {});
       },

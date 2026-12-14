@@ -194,6 +194,7 @@ async function readStakeTerms(actions, draft) {
   } catch {
     // Not read: nothing is sent.
   }
+  if (!status || status.reason || status.source === "unavailable") return null;
   const { pool, depositFee } = stakeTerms(status);
   const quote = stakeQuote(draftAmountLux(draft), pool, depositFee);
   const poolId = hexId(status?.contracts?.pool);
