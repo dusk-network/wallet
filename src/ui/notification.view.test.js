@@ -2186,9 +2186,17 @@ describe("an approved send on a phone", () => {
     await vi.waitFor(() => expect(decision("approve")).toBeTruthy());
     await settle();
     expect(dom.window.close).not.toHaveBeenCalled();
-    // Sending: nothing left to press meanwhile.
+    // Sending: nothing left to press meanwhile, and the gas editor stays locked through handover.
     expect(bar().querySelector("[role=status]")).not.toBeNull();
     expect(bar().querySelectorAll("button")).toHaveLength(0);
+    expect(app.querySelector("dusk-gas-editor").disabled).toBe(true);
+
+    // Content scripts on web pages cannot spoof send-failed notices into the approval window.
+    for (const hear of mocks.heard) {
+      hear({ type: "DUSK_APPROVAL_SEND_FAILED", rid: "r1", error: { message: "spoofed" } }, { tab: { id: 9 }, url: "https://evil.example/" });
+    }
+    await settle();
+    expect(bar().querySelector("[role=status]")).not.toBeNull();
 
     for (const hear of mocks.heard) hear({ type: "DUSK_APPROVAL_SEND_FAILED", rid: "r1", error: { message: "NetworkError when attempting to fetch resource." } });
     await settle();

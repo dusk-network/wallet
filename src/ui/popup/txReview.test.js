@@ -21,13 +21,13 @@ afterEach(() => {
 
 // A Review of sending 10 of 100 DUSK, on screen and past its first moment.
 // `sendTx` answers the wallet's send; what's in `over` goes to txReview.
-async function review({ sendTx = async () => ({ ok: true, result: { hash: "ab".repeat(32) } }), ...over } = {}) {
+async function review({ sendTx = async () => ({ ok: true, result: { hash: "ab".repeat(32) } }), gasStats = { min: "1", median: "1", max: "1" }, ...over } = {}) {
   const context = {};
   const state = { route: "review", context };
   const actions = {
     review: { context, walletId: ACCOUNT, accounts: [ACCOUNT], profileIndex: 0, nodeUrl: "https://testnet.nodes.dusk.network" },
     send: vi.fn(async (message) => {
-      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return { min: "1", median: "1", max: "1" };
+      if (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE") return typeof gasStats === "function" ? gasStats() : gasStats;
       if (message.type === "DUSK_UI_SEND_TX") return sendTx(message);
       return {};
     }),
@@ -280,6 +280,64 @@ describe("a Review's Confirm", () => {
     document.body.focus();
     await click(dialog.querySelector("[data-back]"));
     expect([t.confirm.disabled, editor.disabled]).toEqual([false, false]);
+    expect(document.activeElement).toBe(t.confirm);
+  });
+
+  it("preserves resolved network gas across redraws when fields were cleared, and defers late network prices until cancel", async () => {
+    const busy = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
+    const t = await review({ gasStats: busy });
+    await settle();
+    t.gasEditor.setGas({ limit: "", price: "" });
+    passwordCheck(t);
+
+    await t.click();
+    const dialog = body.querySelector(".send-password");
+    expect(dialog).not.toBeNull();
+    await t.draw(t.draft, dialog);
+    const redrawn = body.querySelector("dusk-gas-editor");
+    expect([redrawn.disabled, redrawn.getGasInputs().price]).toEqual([true, "5"]);
+    // Submitting with cleared fields records the resolved 5 LUX cap, not static 1 LUX.
+    dialog.querySelector("input[type=password]").value = "the password";
+    await click(dialog.querySelector(".btn-primary"));
+    expect(t.state.sent.feeCapLux).toBe((BigInt(redrawn.getGasInputs().limit) * 5n).toString());
+
+    // Late network price arriving while locked stays frozen during confirmation and applies on cancel.
+    const lateStats = Promise.withResolvers();
+    const t2 = await review({ gasStats: () => lateStats.promise });
+    const fallbackPrice = t2.gasEditor.getGasInputs().price;
+    passwordCheck(t2);
+    await t2.click();
+    expect(t2.gasEditor.disabled).toBe(true);
+    lateStats.resolve(busy);
+    await settle();
+    expect(t2.gasEditor.getGasInputs().price).toBe(fallbackPrice);
+    await click(body.querySelector(".send-password [data-back]"));
+    expect([t2.gasEditor.disabled, t2.gasEditor.getGasInputs().price]).toEqual([false, "5"]);
+  });
+
+  it("does not let a deferred unmounted redraw break unlock or focus restoration on password cancel", async () => {
+    const t = await review();
+    passwordCheck(t);
+    // Construct a replacement Review without mounting it (simulating setApp deferring redraw while typing).
+    txReview({
+      state: t.state,
+      actions: t.actions,
+      ov: { networkName: "Testnet", nodeUrl: "https://testnet.nodes.dusk.network", accounts: ["a"], selectedAccountIndex: 0 },
+      draft: t.draft,
+      formRoute: "form",
+      confirmText: "Confirm",
+      gas: { kind: "transfer", gasOpts: { privacy: "public" }, amountLux: "1000000000" },
+      pays: { availableLux: 50_000_000_000n, sendsLux: 1_000_000_000n },
+      send: (gas, capGas) => ({ message: { params: { gas } }, summary: { capGas }, backRoute: "review" }),
+    });
+
+    t.confirm.focus();
+    await t.click();
+    const dialog = body.querySelector(".send-password");
+    expect([t.confirm.disabled, t.gasEditor.disabled]).toEqual([true, true]);
+    document.body.focus();
+    await click(dialog.querySelector("[data-back]"));
+    expect([t.confirm.disabled, t.gasEditor.disabled]).toEqual([false, false]);
     expect(document.activeElement).toBe(t.confirm);
   });
 

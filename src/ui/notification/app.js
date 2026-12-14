@@ -298,10 +298,23 @@ document.addEventListener(
   { passive: true }
 );
 
+function fromWebPage(sender) {
+  if (!sender) return false;
+  const runtimeId = getExtensionApi()?.runtime?.id;
+  if (runtimeId && sender.id != null && sender.id !== runtimeId) return true;
+  const url = String(sender.url ?? "");
+  if (!sender.tab && !url) return false;
+  const raw = runtimeGetURL("");
+  if (!raw) return true;
+  const base = raw.endsWith("/") ? raw : `${raw}/`;
+  return !url.startsWith(base);
+}
+
 // The wallet locked while this waits, as its engine's tab closed in Firefox:
 // the request stays, and the window asks for the unlock before an answer,
 // rather than an Approve that can't do anything.
-function onWalletMessage(message) {
+function onWalletMessage(message, sender) {
+  if (fromWebPage(sender)) return;
   // An approved send of this window's that didn't go: why, in the wallet.
   if (message?.type === "DUSK_APPROVAL_SEND_FAILED" && message.rid === rid && handingOver) {
     notSent(message.error);
@@ -507,7 +520,7 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
         try {
           await answer("approve", approvedParams);
         } finally {
-          onBusy?.(false);
+          if (approvalLive) onBusy?.(false);
         }
         return;
       }
@@ -524,7 +537,7 @@ function decisionBar({ approveText = "Approve", approveDisabled = false, approve
       try {
         await answer("approve", approvedParams, { sendPassword: sendPassword.input.value });
       } finally {
-        onBusy?.(false);
+        if (approvalLive) onBusy?.(false);
         approveBtn.disabled = wasOff;
         approveBtn.textContent = approveText;
       }

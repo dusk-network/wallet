@@ -132,8 +132,12 @@ export class DuskGasEditor extends HTMLElement {
 
   /** Locks Custom fee controls while an approval or confirmation is in flight. */
   set disabled(v) {
+    const was = this.#disabled;
     this.#disabled = Boolean(v);
     this.#applyDisabled();
+    if (was && !this.#disabled) {
+      this.dispatchEvent(new CustomEvent("dusk-gas-unlocked"));
+    }
   }
   get disabled() {
     return this.#disabled;

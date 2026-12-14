@@ -1040,7 +1040,19 @@ function installTxStatusListener() {
   txStatusListenerInstalled = true;
 
   try {
-    const onWalletMessage = (msg, _sender, sendResponse) => {
+    const fromWebPage = (sender) => {
+      if (!sender) return false;
+      const runtimeId = getExtensionApi()?.runtime?.id;
+      if (runtimeId && sender.id != null && sender.id !== runtimeId) return true;
+      const url = String(sender.url ?? "");
+      if (!sender.tab && !url) return false;
+      const raw = runtimeGetURL("");
+      if (!raw) return true;
+      const base = raw.endsWith("/") ? raw : `${raw}/`;
+      return !url.startsWith(base);
+    };
+    const onWalletMessage = (msg, sender, sendResponse) => {
+      if (fromWebPage(sender)) return;
       try {
         if (msg?.type === "DUSK_UI_OPEN_LINK") {
           const mine = thisTab !== null && msg.tabId === thisTab;

@@ -6,7 +6,7 @@ import { kv } from "../components/KvRow.js";
 import { withReviewWallet } from "../components/ProfileName.js";
 import { subnav } from "../components/Subnav.js";
 import { sendFromReview } from "./views/sent.js";
-import { invalidateReview, reviewSession } from "./reviewSession.js";
+import { invalidateReview, reviewSession, submittedGas } from "./reviewSession.js";
 
 export { invalidateReview };
 
@@ -51,7 +51,7 @@ export function reviewProfile(label, name, review, rail) {
  */
 export function txReview({ state, actions, ov, draft, formRoute, confirmText, gas, pays, ready = () => true, onPress, beforeSend, emptyGas, send }) {
   const confirmBtn = h("button", { class: "btn-primary", text: confirmText });
-  const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: draft.gas });
+  const { defaultGas, editor, error, sayError, readGas } = reviewGas({ ...gas, ov, actions, gas: submittedGas(draft) ?? draft.gas });
   let pay;
   let submitting = () => false;
   const sync = () => {
@@ -60,9 +60,10 @@ export function txReview({ state, actions, ov, draft, formRoute, confirmText, ga
   };
   const session = reviewSession({
     state, actions, draft, ready, onPress, beforeSend, send, readGas,
-    capFor: (set) => set ?? (emptyGas ? emptyGas(editor) : defaultGas),
+    capFor: (set) => set ?? (emptyGas ? emptyGas(editor) : editor.networkGas ?? defaultGas),
     covered: () => pay.covered(),
     draw: sync,
+    connected: () => confirmBtn.isConnected !== false,
     focus: () => {
       if (!confirmBtn.disabled && confirmBtn.isConnected !== false) confirmBtn.focus();
     },

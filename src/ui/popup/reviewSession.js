@@ -2,13 +2,35 @@ import { safeBigInt } from "../../shared/amount.js";
 
 // Drafts currently going through beforeSend() or sendFromReview(). Keyed on
 // the draft object (not a single rendered closure) so a background redraw while
-// checking terms or asking the send password keeps Confirm disabled on the
-// redrawn Review too, and activeDraw re-evaluates whichever Review is mounted
-// if submission aborts back to Review (e.g. send-password prompt cancelled).
+// checking terms or asking the send password keeps Confirm and the gas editor
+// locked on the redrawn Review too, without a deferred unmounted redraw
+// clobbering the currently mounted view's draw/focus callbacks.
 const submittingDrafts = new WeakSet();
-const activeDraw = new WeakMap();
-const activeFocus = new WeakMap();
+const submittingGas = new WeakMap();
+const activeViews = new WeakMap();
 const reviewState = new WeakMap();
+
+export const submittedGas = (draft) => (draft ? submittingGas.get(draft) : undefined);
+
+function syncDraft(draft) {
+  const views = activeViews.get(draft);
+  if (!views) return;
+  const list = [...views];
+  const lastConnected = list.findLastIndex((v) => v.connected());
+  for (let i = 0; i < list.length; i++) {
+    if (i < lastConnected && !list[i].connected()) {
+      views.delete(list[i]);
+      continue;
+    }
+    list[i].draw();
+  }
+}
+
+function restoreFocus(draft) {
+  const views = activeViews.get(draft);
+  if (!views) return;
+  [...views].reverse().find((v) => v.connected())?.focus?.();
+}
 
 /**
  * Invalidates any in-flight Review check/send for `state` (for example when
@@ -25,14 +47,15 @@ export function invalidateReview(state, { clearDraft = false } = {}) {
 // Object identity is the review epoch. A redraw of the same draft keeps it.
 // A different draft or an explicit invalidation always gets a new one, even
 // if Back later returns to the very same draft and route.
-export function reviewSession({ state, actions, draft, ready, onPress, beforeSend, send, readGas, capFor, covered, draw, focus, submit }) {
+export function reviewSession({ state, actions, draft, ready, onPress, beforeSend, send, readGas, capFor, covered, draw, focus, connected, submit }) {
   const ownRoute = state.route;
   if (reviewState.get(state)?.draft !== draft) reviewState.set(state, { draft });
   let superseded = false;
   const submitting = () => submittingDrafts.has(draft);
   const canSend = () => !superseded && state.route === ownRoute && !submitting() && ready();
-  activeDraw.set(draft, draw);
-  if (focus) activeFocus.set(draft, focus);
+  let views = activeViews.get(draft);
+  if (!views) activeViews.set(draft, (views = new Set()));
+  views.add({ draw, focus, connected: connected ?? (() => true) });
 
   async function confirm() {
     if (!canSend() || !covered()) return;
@@ -44,20 +67,22 @@ export function reviewSession({ state, actions, draft, ready, onPress, beforeSen
     const stillOnReview = () =>
       state.route === ownRoute && state.context === context && epoch.draft === draft && reviewState.get(state) === epoch;
 
+    const capGas = capFor(set);
     submittingDrafts.add(draft);
+    if (set ?? capGas) submittingGas.set(draft, set ?? capGas);
     let released = false;
     const releaseDraft = () => {
       // Settlement may already have released this draft for another send.
       if (released) return;
       released = true;
       submittingDrafts.delete(draft);
-      activeDraw.get(draft)?.();
+      submittingGas.delete(draft);
+      syncDraft(draft);
     };
     try {
-      draw();
+      syncDraft(draft);
       // On this Review's own draft, so Back and forward keeps it.
       draft.gas = set;
-      const capGas = capFor(set);
       if ((beforeSend && !(await beforeSend())) || !stillOnReview()) {
         // The check is replacing or leaving Review. Keep the old button off.
         superseded = true;
@@ -86,10 +111,10 @@ export function reviewSession({ state, actions, draft, ready, onPress, beforeSen
       if (sent) superseded = true;
     } finally {
       releaseDraft();
-      if (!superseded && state.route === ownRoute) {
+      if (!superseded && stillOnReview()) {
         const active = typeof document !== "undefined" ? document.activeElement : null;
         if (!active || active === document.body || active.isConnected === false) {
-          activeFocus.get(draft)?.();
+          restoreFocus(draft);
         }
       }
     }

@@ -82,9 +82,21 @@ export function useNetworkGas({ actions, gasEditor, defaultLimit, fallbackPrice,
     if (!defaultLimit || !rule) return;
     const network = { limit: String(defaultLimit), price: rule.price };
     // Gas the user set, here, in Settings or before going back, stays theirs.
-    const untouched = !gas && !custom && sameGas(gasEditor.getGasInputs(), gasEditor.networkGas);
+    const previous = gasEditor.networkGas;
+    const untouched = !gas && !custom && sameGas(gasEditor.getGasInputs(), previous);
     gasEditor.networkGas = network;
-    if (untouched && !gasEditor.disabled) gasEditor.setGas(network);
+    if (untouched) {
+      if (!gasEditor.disabled) gasEditor.setGas(network);
+      else {
+        gasEditor.addEventListener(
+          "dusk-gas-unlocked",
+          () => {
+            if (sameGas(gasEditor.getGasInputs(), previous)) gasEditor.setGas(network);
+          },
+          { once: true }
+        );
+      }
+    }
     // Over the ceiling: said while the price in use is under the median.
     gasEditor.busyMedian = rule.busy ? rule.median : null;
   })().catch(() => {});
