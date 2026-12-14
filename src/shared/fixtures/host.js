@@ -15,8 +15,8 @@ export async function holdStorageLock(key) {
   };
 }
 
-export function backgroundSender(host) {
-  return async (message, sender = {}) => new Promise((resolve, reject) => {
+export function backgroundSender(host, defaultSender = {}) {
+  return async (message, sender = defaultSender) => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("sendResponse timed out")), 1000);
     host.listener(message, sender, response => {
       clearTimeout(timeout);

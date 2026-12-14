@@ -60,7 +60,7 @@ import {
   listTxs,
 } from "../shared/txStore.js";
 import { followHandedOver, noteHandingOver, stopWaitingSends, waitingSendsOf } from "../shared/waitingSends.js";
-import { SEND_PASSWORD_COMMANDS, assertScreenWallet, engineContactsVault, handleUiCommand } from "../wallet/uiCommands.js";
+import { assertScreenWallet, engineContactsVault, handleUiCommand } from "../wallet/uiCommands.js";
 import { openWalletName } from "../wallet/walletCommands.js";
 import {
   checkAllEndpoints,
@@ -226,10 +226,25 @@ onEngineClosed(() => {
   stopWaitingSends("closed", waitingHost, { engineGone: true }).catch(() => {});
 });
 
+const isOwnExtensionSender = (sender) => {
+  const runtimeId = ext?.runtime?.id;
+  return !runtimeId || sender?.id == null || sender.id === runtimeId;
+};
+
 // Whether a message comes from the page the engine runs in (offscreen.html in Chrome, engine.html in Firefox).
 const fromEnginePage = (sender) => {
+  if (!isOwnExtensionSender(sender)) return false;
   const from = String(sender?.url ?? "").split(/[?#]/)[0];
   return Boolean(from) && ["offscreen.html", "engine.html"].some((page) => runtimeGetURL(page) === from);
+};
+
+// Whether a message comes from one of this extension's own pages (popup, notification, options, engine).
+const fromWalletPage = (sender) => {
+  if (!isOwnExtensionSender(sender)) return false;
+  const raw = runtimeGetURL("");
+  if (!raw) return false;
+  const base = raw.endsWith("/") ? raw : `${raw}/`;
+  return String(sender?.url ?? "").startsWith(base);
 };
 
 async function lockWallet(reason) {
@@ -472,8 +487,13 @@ ext?.runtime?.onConnect?.addListener((port) => {
 // Keep provider state in sync even if storage is mutated from extension pages.
 registerStorageChangeForwarder();
 
-// Only the wallet's own pages' to send, whatever a content script is made to.
-const WALLET_PAGE_COMMANDS = new Set([...SEND_PASSWORD_COMMANDS, "DUSK_UI_RECOVERY_PHRASE", "DUSK_UI_CHECK_RECOVERY_WORDS", "DUSK_UI_FORGET_SITE_RECORD", "DUSK_UI_SET_SITE_LASTS", "DUSK_UI_SET_NEW_SITE_LASTS", "DUSK_APPROVAL_SHOWN", "DUSK_APPROVAL_CLOSE", "DUSK_UI_CANCEL_SEND", "DUSK_UI_DROP_UNSENT", "DUSK_UI_RESEND_TX", "DUSK_UI_DROP_TX", "DUSK_UI_LAST_SEND", "DUSK_UI_SET_THEME"]);
+// Content scripts may only send dApp RPC and payment-link offers; every other
+// runtime message is fail-closed to this extension's own pages.
+const CONTENT_SCRIPT_MESSAGES = new Set([
+  "DUSK_RPC_REQUEST",
+  "DUSK_REQUEST_LINK_OFFER",
+  "DUSK_REQUEST_LINK_OPEN",
+]);
 
 // For when a site last used its connection: anything but what any page can ask.
 const OPEN_TO_ALL = new Set(["dusk_getCapabilities", "dusk_chainId", "dusk_openPaymentLink"]);
@@ -611,6 +631,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "DUSK_ENGINE_READY") {
+    if (!fromEnginePage(sender)) return false;
     handleEngineReady?.(message);
     sendResponse({ ok: true });
     return false;
@@ -622,15 +643,19 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   // The pages ask, to catch a worker of the version before after an update.
   if (message?.type === "DUSK_UI_WORKER_VERSION") {
+    if (!fromWalletPage(sender)) {
+      sendResponse({ error: { code: ERROR_CODES.UNAUTHORIZED, message: "Only the wallet can do that" } });
+      return false;
+    }
     sendResponse({ ok: true, version: WORKER_VERSION });
     return false;
   }
 
   (async () => {
     try {
-      // The password on big sends, and how long a site stays connected, are the
-      // wallet's own pages' to ask and change.
-      if (WALLET_PAGE_COMMANDS.has(message?.type) && !String(sender?.url ?? "").startsWith(runtimeGetURL(""))) {
+      // Fail-closed: everything except explicit content-script messages must
+      // come from one of this extension's own pages.
+      if (!CONTENT_SCRIPT_MESSAGES.has(message?.type) && !fromWalletPage(sender)) {
         throw rpcError(ERROR_CODES.UNAUTHORIZED, "Only the wallet can do that");
       }
       const common = await handleUiCommand(message, {
@@ -721,6 +746,9 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
       // Offscreen notifies us when a tx lifecycle event is observed (best-effort).
       if (["DUSK_TX_EXECUTED", "DUSK_TX_REMOVED", "DUSK_TX_UNKNOWN"].includes(message?.type)) {
+        if (!fromEnginePage(sender)) {
+          throw rpcError(ERROR_CODES.UNAUTHORIZED, "Only the wallet can do that");
+        }
         const executed = message.type === "DUSK_TX_EXECUTED";
         const epoch = eventEpoch(message);
         if (executed) sendResponse({ ok: true });

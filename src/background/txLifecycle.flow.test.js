@@ -164,7 +164,10 @@ async function importBackground() {
   expect(mocks.listener).toBeTypeOf("function");
 }
 
-const sendBackgroundMessage = backgroundSender(mocks);
+const fromWallet = { id: "test-runtime", url: "chrome-extension://wallet/popup.html" };
+const fromEngine = { id: "test-runtime", url: "chrome-extension://wallet/offscreen.html" };
+const sendBackgroundMessage = backgroundSender(mocks, fromWallet);
+const sendEngineEvent = backgroundSender(mocks, fromEngine);
 
 async function seedTxMeta(hash, patch = {}) {
   const { putTxMeta } = await import("../shared/txStore.js");
@@ -221,7 +224,7 @@ describe("background Phoenix tx lifecycle flow", () => {
   ])("%s", async (_scenario, hash, state, status) => {
     await seedTxMeta(hash);
     mocks.classifyTxPresence.mockResolvedValueOnce(state === "mempool" ? { state, tx: { id: hash } } : { state });
-    await expect(sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
+    await expect(sendEngineEvent({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status, reservationStatus: "pending", pendingNullifiers: ["aa"],
       ...(state === "not_found" && { recoveryReason: "not_found" }),
@@ -420,7 +423,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     const hash = "0xexecuted";
     await seedTxMeta(hash);
 
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
     await waitForStatus(hash, "executed", { blockHeight: "4700000" });
 
     await expect(getTxMeta(hash)).resolves.toMatchObject({
@@ -438,7 +441,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     await seedTxMeta(hash);
     mocks.classifyTxPresence.mockResolvedValueOnce({ state: "executed_success", tx: { id: hash, blockHeight: 4_700_005, gasSpent: "1", tx: { gasPrice: "1" } } });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: true, blockHeight: "4700000" });
 
     await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual(expect.objectContaining({ type: "DUSK_UI_TX_STATUS", hash, status: "executed" })));
     const told = mocks.sentMessages.find((m) => m.type === "DUSK_UI_TX_STATUS" && m.hash === hash);
@@ -450,7 +453,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     const hash = "0xfailed";
     await seedTxMeta(hash);
 
-    await sendBackgroundMessage({
+    await sendEngineEvent({
       type: "DUSK_TX_EXECUTED",
       hash,
       ok: false,
@@ -475,7 +478,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     const getItem = globalThis.localStorage.getItem;
     globalThis.localStorage.getItem = () => { throw new Error("storage unavailable"); };
 
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash: "0xstorage", ok: true });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash: "0xstorage", ok: true });
     await vi.waitFor(() => expect(mocks.notifyTxExecuted).toHaveBeenCalledWith({
       hash: "0xstorage",
       origin: "Wallet",
@@ -505,7 +508,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       },
     });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: true });
 
     await vi.waitFor(async () => await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
@@ -529,7 +532,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       tx: { gasSpent: "1", tx: { gasPrice: "2" } },
     });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: false, error: "OutOfGas" });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: false, error: "OutOfGas" });
 
     await vi.waitFor(async () => await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
@@ -543,7 +546,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     await seedTxMeta(hash);
     mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
     const meta = await getTxMeta(hash);
     expect(meta).toMatchObject({
@@ -561,8 +564,8 @@ describe("background Phoenix tx lifecycle flow", () => {
     await seedTxMeta(hash);
     mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
-    await sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash, ok: true });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: true });
     await waitForStatus(hash, "executed");
 
     const meta = await getTxMeta(hash);
@@ -580,9 +583,9 @@ describe("background Phoenix tx lifecycle flow", () => {
     await seedTxMeta(hash);
     mocks.classifyTxPresence.mockResolvedValue({ state: "not_found" });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
-    await sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
-    await sendBackgroundMessage({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
+    await sendEngineEvent({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_timeout" });
     await sendBackgroundMessage({ type: "DUSK_TX_RECHECK", hash });
 
     await expect(getTxMeta(hash)).resolves.toMatchObject({
@@ -603,7 +606,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     });
     mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
@@ -620,7 +623,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       error: "node offline",
     });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "unknown",
@@ -641,7 +644,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       error: "node offline",
     });
 
-    await sendBackgroundMessage({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
+    await sendEngineEvent({ type: "DUSK_TX_REMOVED", hash, reason: "removed" });
 
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
@@ -1256,7 +1259,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const response = new Promise((resolve) =>
-          mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-1", params, sendTicket: proved.result }, {}, resolve)
+          mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-1", params, sendTicket: proved.result }, fromWallet, resolve)
         );
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-pass-1", waits: true }));
         mocks.nodeAnswers = true;
@@ -1283,9 +1286,9 @@ describe("background Phoenix tx lifecycle flow", () => {
         const first = await sendBackgroundMessage({ type: "DUSK_UI_SEND_PASSWORD_PROVE", params, password: "the password" }, fromPage);
         const second = await sendBackgroundMessage({ type: "DUSK_UI_SEND_PASSWORD_PROVE", params, password: "the password" }, fromPage);
         mocks.nodeAnswers = false;
-        const one = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-a", params, sendTicket: first.result }, {}, resolve));
+        const one = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-a", params, sendTicket: first.result }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-pass-a", waits: true }));
-        const two = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-b", params, sendTicket: second.result }, {}, resolve));
+        const two = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-pass-b", params, sendTicket: second.result }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-pass-b", waits: true }));
         // Three minutes with no network: past either ticket's two.
         await vi.advanceTimersByTimeAsync(3 * 60_000);
@@ -1363,7 +1366,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.nodeAnswers = false;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0009", params: { ...params, memo: "Hors ligne" } }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0009", params: { ...params, memo: "Hors ligne" } }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0009", waits: true }));
         mocks.nodeAnswers = true;
         await vi.advanceTimersByTimeAsync(5_000);
@@ -1382,10 +1385,10 @@ describe("background Phoenix tx lifecycle flow", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const response = new Promise((resolve) =>
-          mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0001", feeCapLux: "2500000", params: { ...params, memo: "Hors ligne un" } }, {}, resolve)
+          mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0001", feeCapLux: "2500000", params: { ...params, memo: "Hors ligne un" } }, fromWallet, resolve)
         );
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0001", waits: true }));
-        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, {}, resolve));
+        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, fromWallet, resolve));
         await vi.advanceTimersByTimeAsync(0);
         expect((await overview).waitingSends).toEqual([expect.objectContaining({ sendId: "send-0001", memo: "Hors ligne un", waiting: true, waits: true })]);
 
@@ -1417,7 +1420,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.accountNonceNow.mockResolvedValue(42n);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-held-1", seenNonce: "41", params: reviewed }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-held-1", seenNonce: "41", params: reviewed }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-held-1", waits: true }));
         mocks.nodeAnswers = true;
         await vi.advanceTimersByTimeAsync(5_000);
@@ -1426,7 +1429,7 @@ describe("background Phoenix tx lifecycle flow", () => {
         expect(engineCall).toHaveBeenCalledWith("dusk_lastOwnNonce", { profileIndex: 0 });
         await vi.advanceTimersByTimeAsync(10_000);
         expect(sends()).toHaveLength(1);
-        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, {}, resolve));
+        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, fromWallet, resolve));
         await vi.advanceTimersByTimeAsync(0);
         expect((await overview).waitingSends).toEqual([expect.objectContaining({ sendId: "send-held-1", memo: "night shift 6", waiting: true, held: true })]);
 
@@ -1457,7 +1460,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.nodeAnswers = false;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-gone-1", params: { ...params, memo: "Onglet fermé" } }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-gone-1", params: { ...params, memo: "Onglet fermé" } }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-gone-1", waits: true }));
         expect(mocks.engineClosed).toBeTypeOf("function");
         mocks.engineClosed();
@@ -1468,7 +1471,7 @@ describe("background Phoenix tx lifecycle flow", () => {
         mocks.nodeAnswers = true;
         await vi.advanceTimersByTimeAsync(10_000);
         expect(sends()).toHaveLength(1);
-        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, {}, resolve));
+        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, fromWallet, resolve));
         await vi.advanceTimersByTimeAsync(0);
         expect((await overview).waitingSends).toEqual([expect.objectContaining({ sendId: "send-gone-1", memo: "Onglet fermé", waiting: false, ended: "closed" })]);
       } finally {
@@ -1485,9 +1488,9 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.nodeAnswers = false;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-prof-1", params: reviewed }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-prof-1", params: reviewed }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-prof-1", waits: true }));
-        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, {}, resolve));
+        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, fromWallet, resolve));
         await vi.advanceTimersByTimeAsync(0);
         expect((await overview).waitingSends).toEqual([expect.objectContaining({ sendId: "send-prof-1", profileIndex: 1 })]);
         mocks.nodeAnswers = true;
@@ -1510,7 +1513,8 @@ describe("background Phoenix tx lifecycle flow", () => {
         JSON.stringify({ "send-kept-1": { sendId: "send-kept-1", walletId: "acct0", nodeUrl: "https://testnet.nodes.dusk.network", profileIndex: 0, privacy: "public", to: "acct1", lux: "1", feeLux: "0", memo: "Gardé", at: 1 } })
       );
       const handing = { type: "DUSK_ENGINE_HANDING_OVER", sendId: "send-kept-1", hash: "0xkept" };
-      await expect(sendBackgroundMessage(handing, { url: "https://site.example/" })).resolves.toEqual({ ok: false });
+      await expect(sendBackgroundMessage(handing, { url: "https://site.example/" })).resolves.toMatchObject({ error: { message: "Only the wallet can do that" } });
+      await expect(sendBackgroundMessage(handing, fromWallet)).resolves.toEqual({ ok: false });
       await expect(sendBackgroundMessage(handing, { url: "chrome-extension://wallet/offscreen.html" })).resolves.toEqual({ ok: true });
       // Nothing here waits on it: followed by its ID, never said not sent.
       const overview = await sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
@@ -1557,9 +1561,9 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.handedOverState.mockResolvedValue({ state: "absent" });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-lost-1", params: reviewed }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-lost-1", params: reviewed }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-lost-1", waits: true, handedOver: true }));
-        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, {}, resolve));
+        const overview = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_OVERVIEW" }, fromWallet, resolve));
         await vi.advanceTimersByTimeAsync(0);
         expect((await overview).waitingSends).toEqual([expect.objectContaining({ sendId: "send-lost-1", waiting: true, unclear: true })]);
         await expect(getTxMeta("0xlost")).resolves.toBeNull();
@@ -1596,7 +1600,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       mocks.handedOverState.mockResolvedValue({ state: "absent" });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-found-1", params: reviewed }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-found-1", params: reviewed }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-found-1", waits: true, handedOver: true }));
         // Mainnet chosen; Testnet's node has it after all.
         await setSettings({ nodeUrl: "https://nodes.dusk.network" });
@@ -1626,7 +1630,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       });
       mocks.nodeAnswers = false;
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0002", params }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0002", params }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0002", waits: true }));
         // Not from a site's page.
         await expect(sendBackgroundMessage({ type: "DUSK_UI_CANCEL_SEND", sendId: "send-0002" }, { url: "https://site.example/" })).resolves.toMatchObject({
@@ -1663,7 +1667,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       });
       mocks.nodeAnswers = false;
       try {
-        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0003", params }, {}, resolve));
+        const response = new Promise((resolve) => mocks.listener({ type: "DUSK_UI_SEND_TX", walletId: "acct0", sendId: "send-0003", params }, fromWallet, resolve));
         await vi.waitFor(() => expect(mocks.sentMessages).toContainEqual({ type: "DUSK_UI_SEND_WAITING", sendId: "send-0003", waits: true }));
         await expect(sendBackgroundMessage({ type: "DUSK_UI_LAST_SEND" }, page)).resolves.toMatchObject({ ok: true, result: { state: "waiting" } });
         // Only for the wallet's own pages.
@@ -1770,7 +1774,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       await reset();
       mocks.classifyTxPresence.mockResolvedValue({ state: "executed_success", tx: { id: "0xold" } });
 
-      await sendBackgroundMessage({ type, hash: "0xold", epoch, ...extra });
+      await sendEngineEvent({ type, hash: "0xold", epoch, ...extra });
       await new Promise((resolve) => setTimeout(resolve, 10));
       await expect(listTxs()).resolves.toEqual([]);
     });
@@ -1822,6 +1826,49 @@ describe("background Phoenix tx lifecycle flow", () => {
 
       await sendBackgroundMessage({ type: "DUSK_UI_RECHECK_TX", hash: "0xold" });
       await expect(listTxs()).resolves.toEqual([]);
+    });
+  });
+
+  describe("fail-closed extension-page sender gate", () => {
+    it("rejects privileged UI, approval, and engine messages from untrusted or foreign senders", async () => {
+      const untrusted = [
+        { id: "test-runtime", url: "https://site.example/" },
+        {},
+        { id: "other-extension", url: "chrome-extension://wallet/popup.html" },
+      ];
+      const privileged = [
+        { type: "DUSK_UI_SEND_TX", walletId: "acct0", params: { kind: "transfer", privacy: "public", to: "acct1", amount: "1" } },
+        { type: "DUSK_PENDING_DECISION", rid: "r1", decision: "approve" },
+        { type: "DUSK_GET_PENDING", rid: "r1" },
+        { type: "DUSK_UI_UNLOCK", password: "pw" },
+        { type: "DUSK_UI_RESET_WALLET" },
+        { type: "DUSK_UI_OVERVIEW" },
+        { type: "DUSK_UI_CONNECT_ORIGIN", origin: "https://site.example" },
+        { type: "DUSK_UI_SET_AUTO_LOCK", autoLockTimeoutMinutes: 0 },
+        { type: "DUSK_UI_WORKER_VERSION" },
+        { type: "DUSK_TX_EXECUTED", hash: "0xforged", ok: true },
+      ];
+      for (const sender of untrusted) {
+        for (const message of privileged) {
+          await expect(sendBackgroundMessage(message, sender)).resolves.toMatchObject({
+            error: { message: "Only the wallet can do that" },
+          });
+        }
+        const reply = vi.fn();
+        expect(mocks.listener({ type: "DUSK_ENGINE_READY" }, sender, reply)).toBe(false);
+        expect(reply).not.toHaveBeenCalled();
+      }
+      // Engine lifecycle events cannot be forged even from a non-engine wallet page.
+      await expect(sendBackgroundMessage({ type: "DUSK_TX_EXECUTED", hash: "0xforged", ok: true }, fromWallet)).resolves.toMatchObject({
+        error: { message: "Only the wallet can do that" },
+      });
+      const replyFromPopup = vi.fn();
+      expect(mocks.listener({ type: "DUSK_ENGINE_READY" }, fromWallet, replyFromPopup)).toBe(false);
+      expect(replyFromPopup).not.toHaveBeenCalled();
+      // Content-script RPC and request-link messages remain allowed from web pages.
+      await expect(
+        sendBackgroundMessage({ type: "DUSK_REQUEST_LINK_OFFER", link: "https://wallet.dusk.network/send" }, { id: "test-runtime", url: "https://wallet.dusk.network/" })
+      ).resolves.toEqual({ offer: expect.any(Boolean) });
     });
   });
 });

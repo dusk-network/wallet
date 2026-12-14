@@ -248,7 +248,7 @@ vi.mock("../platform/extensionApi.js", () => ({
       },
     },
   }),
-  runtimeGetURL: (path) => String(path ?? ""),
+  runtimeGetURL: (path) => `chrome-extension://test/${String(path ?? "")}`,
   runtimeSendMessage: mocks.runtimeSendMessage,
   storageSessionGet: mocks.storageSessionGet,
   storageSessionSet: mocks.storageSessionSet,
@@ -278,7 +278,7 @@ async function restartBackground() {
   await importBackground();
 }
 
-const sendBackgroundMessage = backgroundSender(mocks);
+const sendBackgroundMessage = backgroundSender(mocks, { id: "test-runtime", url: "chrome-extension://test/popup.html" });
 const createWallet = () => sendBackgroundMessage({ type: "DUSK_UI_CREATE_WALLET", mnemonic: "wallet B", password: "password123" });
 const readOverview = () => sendBackgroundMessage({ type: "DUSK_UI_OVERVIEW" });
 const unlock = () => sendBackgroundMessage({ type: "DUSK_UI_UNLOCK", password: "pw" });
@@ -723,7 +723,7 @@ describe("background auto-lock activity", () => {
     await expect(
       sendBackgroundMessage(
         { type: "DUSK_UI_ACTIVITY", rid: "missing" },
-        {}
+        { id: "test-runtime", url: "chrome-extension://test/notification.html" }
       )
     ).resolves.toEqual({ ok: false });
 
