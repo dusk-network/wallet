@@ -26,7 +26,7 @@ import { balance, balancesHidden } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
 import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
-import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { profileNameEl } from "../../components/ProfileName.js";
 import { readSozuFactsAgain, sozuHolding, sozuLiquidStakingView, stakeStaleNote, stakingHistory } from "./sozu.js";
 import { lastReadText } from "./txRow.js";
 import { activityRail } from "./activityView.js";
@@ -38,7 +38,7 @@ import { currencyName, priced } from "../activityExport.js";
 import { duskPrices } from "../duskPrice.js";
 import { defaultCurrency } from "@dusk-network/app-core/amounts";
 import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/app-core/export";
-import { txReview } from "../txReview.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 const FUNDING_PUBLIC = "account";
 const FUNDING_SHIELDED = "address";
@@ -1251,17 +1251,11 @@ export function stakeConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row" }, [
-      h("div", { class: "review-head" }, [
-        h("div", { class: "review-kind", text: kindLabel }),
-        h("div", { class: "balance-amount" }, [counted ? `${formatDuskExact(shownLux)} DUSK` : allText]),
-        h("div", { class: "review-line", text: line }),
-      ]),
+      reviewHead(kindLabel, counted ? `${formatDuskExact(shownLux)} DUSK` : allText, null, h("div", { class: "review-line", text: line })),
       h("div", { class: "group" }, [
         // One line, "alice.dusk · Public", as on Send's Review, after the
         // wallet's name with more than one wallet.
-        kv(kind === TX_KIND.STAKE ? "From" : "To", [
-          h("span", {}, [withReviewWallet(stakeName, actions?.review), h("span", { class: "kv-muted", text: d.payment === FUNDING_SHIELDED ? " · Shielded" : " · Public" })]),
-        ]),
+        reviewProfile(kind === TX_KIND.STAKE ? "From" : "To", stakeName, actions?.review, d.payment === FUNDING_SHIELDED ? "Shielded" : "Public"),
         severalProfiles ? kv("Owner", profileName(ov, d.ownerProfileIndex)) : null,
         kind === TX_KIND.STAKE && !severalProfiles && !d.hasStake ? kv("Rewards start", "In about 6 to 12 hours") : null,
       ].filter(Boolean)),

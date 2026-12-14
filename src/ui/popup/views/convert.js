@@ -8,15 +8,14 @@ import {
 import { TX_KIND } from "../../../shared/constants.js";
 import { h } from "../../lib/dom.js";
 import { subnav } from "../../components/Subnav.js";
-import { kv } from "../../components/KvRow.js";
 import { amountField, maxButton } from "../../components/AmountField.js";
 import { shieldedLuxOf } from "../../components/Balance.js";
 import { fieldLabel } from "../../components/FormControls.js";
 import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
-import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { profileNameEl } from "../../components/ProfileName.js";
 import { segmented } from "../../components/Segmented.js";
-import { txReview } from "../txReview.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 // Shield moves DUSK from the profile's public balance to its shielded one,
 // Unshield back: one large amount field, what's available after the fee with
@@ -189,15 +188,12 @@ export function convertConfirmView(ov, { state, actions } = {}) {
     }),
   });
 
-  const railRow = (label, rail) => kv(label, h("span", {}, [withReviewWallet(profileNameEl(ov), actions?.review), h("span", { class: "kv-muted", text: ` · ${rail}` })]));
+  const railRow = (label, rail) => reviewProfile(label, profileNameEl(ov), actions?.review, rail);
 
   return [
     nav,
     h("div", { class: "row convert-review" }, [
-      h("div", { class: "review-head" }, [
-        h("div", { class: "review-kind", text: kind === TX_KIND.SHIELD ? "Shield" : "Unshield" }),
-        h("div", { class: "balance-amount" }, [formatDuskExact(d.amountLux), h("span", { class: "balance-unit", text: " DUSK" })]),
-      ]),
+      reviewHead(kind === TX_KIND.SHIELD ? "Shield" : "Unshield", formatDuskExact(d.amountLux), "DUSK"),
       // Which balance it leaves and which it goes to, as the form said it.
       h("div", { class: "group" }, [railRow("From", fromRail), railRow("To", toRail)]),
       gasEditor,

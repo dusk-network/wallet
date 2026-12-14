@@ -2,11 +2,25 @@ import { h } from "../lib/dom.js";
 import { guarded } from "../lib/clickGuard.js";
 import { reviewActions, submitOnGasEnter } from "../components/FormControls.js";
 import { payGuard, reviewGas } from "../components/NetworkGas.js";
+import { kv } from "../components/KvRow.js";
+import { withReviewWallet } from "../components/ProfileName.js";
 import { subnav } from "../components/Subnav.js";
 import { sendFromReview } from "./views/sent.js";
 import { invalidateReview, reviewSession } from "./reviewSession.js";
 
 export { invalidateReview };
+
+export function reviewHead(kind, amount, unit, ...lines) {
+  return h("div", { class: "review-head" }, [
+    h("div", { class: "review-kind", text: kind }),
+    h("div", { class: "balance-amount" }, [amount, unit ? h("span", { class: "balance-unit", text: ` ${unit}` }) : null]),
+    ...lines,
+  ]);
+}
+
+export function reviewProfile(label, name, review, rail) {
+  return kv(label, h("span", {}, [withReviewWallet(name, review), h("span", { class: "kv-muted", text: ` · ${rail}` })]));
+}
 
 /**
  * What every Review shares, Send's, Staking's, Sozu's, Shield's and a token's:

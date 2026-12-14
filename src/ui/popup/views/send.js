@@ -20,7 +20,7 @@ import { shieldedLuxOf } from "../../components/Balance.js";
 import { subnav } from "../../components/Subnav.js";
 import { readAmount } from "../../lib/amountModel.js";
 import { amountField, maxButton } from "../../components/AmountField.js";
-import { ownProfileName, profileLabelOf, profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { ownProfileName, profileLabelOf, profileNameEl } from "../../components/ProfileName.js";
 import { safeTextEl } from "../../components/SafeText.js";
 import { fieldLabel, textInput, wrappingInput } from "../../components/FormControls.js";
 import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
@@ -65,7 +65,7 @@ import { isDesktopShell } from "../../lib/layout.js";
 import { identiconEl } from "../../components/Identicon.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { contactVisit } from "../contactVisit.js";
-import { txReview } from "../txReview.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 import {
   ADDRESS_LIKE, EVM_ADDRESS_TEXT, KEPT_TEXT, MEMO_TOO_LONG_TEXT, NOT_AN_ADDRESS_TEXT, NO_REQUEST,
@@ -1705,23 +1705,18 @@ export function sendConfirmView(ov, { state, actions } = {}) {
             h("div", { class: "muted", text: offNote.text }),
           ])
         : null,
-      h("div", { class: "review-head" }, [
-        h("div", {
-          class: "review-kind",
-          text: service ? `Bridge to ${service.chain}` : privacy === "shielded" ? "Shielded transfer" : "Public transfer",
-        }),
-        h("div", { class: "balance-amount" }, [
-          formatDuskExact(d.amountLux),
-          h("span", { class: "balance-unit", text: " DUSK" }),
-        ]),
+      reviewHead(
+        service ? `Bridge to ${service.chain}` : privacy === "shielded" ? "Shielded transfer" : "Public transfer",
+        formatDuskExact(d.amountLux),
+        "DUSK",
         reviewInCurrency.el,
         // What a public send shows everyone; a shielded one has no such line.
-        privacy === "public" ? visibleLine : null,
-      ].filter(Boolean)),
+        privacy === "public" ? visibleLine : null
+      ),
       h("div", { class: "group" }, [
         kv("To", h("span", { class: "review-to" }, [toNames, toAddress]), "kv--wrap"),
         // With more than one wallet, the wallet first: "Wallet 2 · alice.dusk · Public".
-        kv("From", h("span", {}, [withReviewWallet(fromName, actions?.review), h("span", { class: "kv-muted", text: privacy === "shielded" ? " · Shielded" : " · Public" })])),
+        reviewProfile("From", fromName, actions?.review, privacy === "shielded" ? "Shielded" : "Public"),
         // To the bridge, the address it pays out to, checked as the recipient's is: whole, its ends in bold.
         d.memo
           ? kv(

@@ -38,13 +38,13 @@ import { contractValueEl, copyContractButton } from "../../components/ContractVa
 import { formError } from "../../components/FormControls.js";
 import { gasFeeLux, transactionGas } from "../../lib/gasModel.js";
 import { shortfallText } from "../../lib/shortfall.js";
-import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
+import { profileNameEl } from "../../components/ProfileName.js";
 import { SOZU_FACT_SOON_MS, activityKey, activityRows, keptRatesOf, nativeRewardsOf, sozuFactsOf, sozuGrowthOf, wholeActivity } from "../activity.js";
 import { readWatchedAgain } from "./assets.js";
 import { lastReadText } from "./txRow.js";
 import { keepBalances, keptBalancesOf } from "../../../shared/keptBalances.js";
 import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
-import { txReview } from "../txReview.js";
+import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 // What a stake of `amount` gets with Sozu (sozuStake), once both the pool's
 // rate and the deposit fee are read; null until then.
@@ -1266,11 +1266,7 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row" }, [
-      h("div", { class: "review-head" }, [
-        h("div", { class: "review-kind", text: title }),
-        h("div", { class: "balance-amount", text: `${formatDuskExact(draftNeeds.toString())} DUSK` }),
-        h("div", { class: "review-line", text: line }),
-      ]),
+      reviewHead(title, `${formatDuskExact(draftNeeds.toString())} DUSK`, null, h("div", { class: "review-line", text: line })),
       draft.termsChanged
         ? h("div", { class: "callout warn sozu-changed", role: "alert" }, [
             h("div", { class: "callout-title", text: CHANGED_TITLE }),
@@ -1283,7 +1279,7 @@ export function sozuConfirmView(ov, { state, actions } = {}) {
           ? kv("You get about", `${stDuskText(quote.stDusk)} stDUSK, worth about ${fmtLux(quote.worth)} DUSK now`)
           : null,
         quote && quoteRate ? kv("Deposit fee", depositFeeRow(quote, quoteRate)) : null,
-        kv(isStake ? "From" : "To", [h("span", {}, [withReviewWallet(profileName, actions?.review), h("span", { class: "kv-muted", text: " · Public" })])]),
+        reviewProfile(isStake ? "From" : "To", profileName, actions?.review, "Public"),
       ].filter(Boolean)),
       // How an unstake comes back; a stake's deposit fee row says it doesn't.
       isStake ? depositFeeGone(quote, quoteRate) : h("p", { class: "stake-cap", text: SOZU_UNSTAKE_LINE }),

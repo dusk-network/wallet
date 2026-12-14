@@ -14,7 +14,7 @@ import { balance, balancesHidden } from "../../components/Balance.js";
 import { bracketTitle } from "../../components/BracketTitle.js";
 import { profileNameEl, withReviewWallet } from "../../components/ProfileName.js";
 import { fieldLabel, formError, integerInput, textInput } from "../../components/FormControls.js";
-import { txReview } from "../txReview.js";
+import { reviewHead, txReview } from "../txReview.js";
 
 
 function normalizeContractIdInput(s) {
@@ -68,27 +68,11 @@ function parseTokenAmountHuman(raw, decimals) {
   if (!Number.isFinite(d) || d < 0) d = 0;
   d = Math.min(64, Math.floor(d));
 
-  if (!s.includes(".")) {
-    // Integer amount in human units.
-    if (!/^[0-9]+$/.test(s)) throw new Error(`Enter an amount such as 1 or ${amountForInput("0.5")}.`);
-    const n = BigInt(s);
-    const out = n * 10n ** BigInt(d);
-    if (out > MAX_U64) throw new Error("That amount is too large.");
-    return out.toString();
-  }
-
-  const [intRaw, fracRaw = "", ...rest] = s.split(".");
-  if (rest.length || (!intRaw && !fracRaw)) throw new Error(`Enter an amount such as 1 or ${amountForInput("0.5")}.`);
-  if (intRaw && !/^[0-9]+$/.test(intRaw)) throw new Error(`Enter an amount such as 1 or ${amountForInput("0.5")}.`);
-  if (fracRaw && !/^[0-9]+$/.test(fracRaw)) throw new Error(`Enter an amount such as 1 or ${amountForInput("0.5")}.`);
-
-  const intPart = intRaw ? BigInt(intRaw) : 0n;
-  const fracDigits = fracRaw;
-  if (fracDigits.length > d) throw new Error(d ? `This token has at most ${d} decimals.` : "This token has no decimals.");
-
-  const fracPadded = fracDigits.padEnd(d, "0");
-  const combined = `${intPart.toString()}${fracPadded}`;
-  const out = BigInt(combined);
+  // Integer amounts and the whole part of a decimal use the same scale.
+  if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(s)) throw new Error(`Enter an amount such as 1 or ${amountForInput("0.5")}.`);
+  const [whole, fraction = ""] = s.split(".");
+  if (fraction.length > d) throw new Error(d ? `This token has at most ${d} decimals.` : "This token has no decimals.");
+  const out = BigInt((whole || "0") + fraction.padEnd(d, "0"));
   if (out > MAX_U64) throw new Error("That amount is too large.");
   return out.toString();
 }
@@ -326,27 +310,107 @@ export function assetsSectionsView(ov, { state, actions } = {}) {
   ];
 }
 
-export function assetAddTokenView(ov, { state, actions } = {}) {
+export function assetAddTokenView(ov, opts) {
+  return addAsset(ov, opts, false);
+}
+
+export function assetAddNftView(ov, opts) {
+  return addAsset(ov, opts, true);
+}
+
+async function lookupNft(actions, contractId, tokenId) {
+  const [meta, owner, uri] = await Promise.all([
+    actions?.send?.({ type: "DUSK_UI_DRC721_GET_METADATA", contractId }),
+    actions?.send?.({ type: "DUSK_UI_DRC721_OWNER_OF", contractId, tokenId }),
+    actions?.send?.({ type: "DUSK_UI_DRC721_TOKEN_URI", contractId, tokenId }),
+  ]);
+  return {
+    meta: resultOf(meta, "Failed to fetch NFT contract metadata"),
+    owner: resultOf(owner, "Failed to fetch NFT owner"),
+    tokenUri: String(resultOf(uri, "Failed to fetch token URI") ?? ""),
+    tokenId,
+    contractId,
+  };
+}
+
+function nftOwner(ov, { owner }) {
+  const me = String(ov?.accounts?.[Number(ov?.selectedAccountIndex ?? 0) || 0] ?? "").trim();
+  const owned = Boolean(owner && typeof owner === "object" && owner.External === me);
+  return { me, owned, address: accountEnumToString(owner) };
+}
+
+function watchNft(ov, info) {
+  if (!info) throw new Error("Look up the NFT first.");
+  const { me, owned, address } = nftOwner(ov, info);
+  if (!me || !owned) throw new Error(`This NFT belongs to ${shortAddress(address)}, not to this profile.`);
+  return {
+    type: "DUSK_UI_ASSETS_WATCH_NFT",
+    nft: {
+      contractId: info.contractId,
+      tokenId: info.tokenId,
+      name: info.meta?.name ?? "",
+      symbol: info.meta?.symbol ?? "",
+      tokenUri: info.tokenUri ?? "",
+    },
+  };
+}
+
+function watchToken({ contractId, meta }) {
+  return {
+    type: "DUSK_UI_ASSETS_WATCH_TOKEN",
+    token: {
+      contractId: normalizeContractIdInput(contractId),
+      name: meta?.name ?? "",
+      symbol: meta?.symbol ?? "",
+      decimals: meta?.decimals ?? 0,
+    },
+  };
+}
+
+function assetInfo(ov, meta, info) {
+  const rows = [kv("Name", String(meta?.name ?? "—")), kv("Symbol", String(meta?.symbol ?? "—"))];
+  if (info) {
+    const { owned, address } = nftOwner(ov, info);
+    rows.push(
+      kv("Token ID", String(info.tokenId ?? "—")),
+      kv("Owner", [
+        h("span", { class: "mono", title: address, text: address ? shortAddress(address) : "—" }),
+        h("span", { class: owned ? "kv-muted" : "kv-bad", text: owned ? " · this profile" : " · not this profile" }),
+      ]),
+      kv("Token URI", info.tokenUri ? String(info.tokenUri) : "None", "kv--wrap")
+    );
+  } else {
+    rows.push(kv("Decimals", String(meta?.decimals ?? "—")));
+  }
+  return h("div", { class: "group" }, rows);
+}
+
+function addAsset(ov, { state, actions }, nft) {
+  const title = nft ? "Import NFT" : "Add token";
+  const st = nft
+    ? (state.assetAddNft ??= { contractId: "", tokenId: "", loading: false, error: null, info: null })
+    : (state.assetAddToken ??= { contractId: "", loading: false, error: null, meta: null });
+  const result = nft ? "info" : "meta";
   const onBack = () => {
     state.route = "home";
     actions?.render?.().catch(() => {});
   };
-
-  const st = (state.assetAddToken ??= {
-    contractId: "",
-    loading: false,
-    error: null,
-    meta: null,
-  });
-
-  const input = textInput({
+  const contractInput = textInput({
     placeholder: "64 hex characters",
     value: String(st.contractId ?? ""),
-    onEnter: () => lookupBtn.click(),
+    onEnter: () => nft ? tokenIdInput.focus() : lookupBtn.click(),
     oninput: (e) => {
       st.contractId = String(e?.target?.value ?? "");
     },
   });
+  const tokenIdInput = nft ? integerInput({
+    placeholder: "e.g. 1",
+    value: String(st.tokenId ?? ""),
+    onEnter: () => lookupBtn.click(),
+    oninput: (e) => {
+      st.tokenId = String(e?.target?.value ?? "");
+    },
+  }) : null;
 
   const lookupBtn = h("button", {
     class: "btn-outline",
@@ -355,12 +419,13 @@ export function assetAddTokenView(ov, { state, actions } = {}) {
     onclick: async () => {
       try {
         st.error = null;
-        st.meta = null;
+        st[result] = null;
         st.loading = true;
         actions?.render?.().catch(() => {});
-
-        const cid = normalizeContractIdInput(st.contractId);
-        st.meta = resultOf(await actions?.send?.({ type: "DUSK_UI_DRC20_GET_METADATA", contractId: cid }), "Failed to fetch token metadata");
+        const contractId = normalizeContractIdInput(st.contractId);
+        st[result] = nft
+          ? await lookupNft(actions, contractId, parseU64(st.tokenId, { name: "token ID" }))
+          : resultOf(await actions?.send?.({ type: "DUSK_UI_DRC20_GET_METADATA", contractId }), "Failed to fetch token metadata");
       } catch (e) {
         st.error = e?.message ?? String(e);
       } finally {
@@ -370,27 +435,18 @@ export function assetAddTokenView(ov, { state, actions } = {}) {
     },
   });
 
+  const addError = formError();
   const addBtn = h("button", {
     class: "btn-primary",
-    text: "Add token",
-    disabled: Boolean(st.loading) || !st.meta,
+    text: title,
+    disabled: Boolean(st.loading) || !st[result],
     onclick: async () => {
       try {
-        const cid = normalizeContractIdInput(st.contractId);
-        const meta = st.meta || {};
-        const resp = await actions?.send?.({
-          type: "DUSK_UI_ASSETS_WATCH_TOKEN",
-          token: {
-            contractId: cid,
-            name: meta?.name ?? "",
-            symbol: meta?.symbol ?? "",
-            decimals: meta?.decimals ?? 0,
-          },
-        });
-        if (resp?.error) throw new Error(resp.error.message ?? "Failed to watch token");
+        const message = nft ? watchNft(ov, st.info) : watchToken(st);
+        resultOf(await actions?.send?.(message), nft ? "Failed to import NFT" : "Failed to watch token");
         // Invalidate cache so Home refreshes.
         readWatchedAgain(state);
-        actions?.showToast?.("Token added.");
+        actions?.showToast?.(nft ? "NFT imported." : "Token added.");
         state.route = "home";
         actions?.render?.({ forceRefresh: true }).catch(() => {});
       } catch (e) {
@@ -398,170 +454,43 @@ export function assetAddTokenView(ov, { state, actions } = {}) {
       }
     },
   });
-  const addError = formError();
-  const metaBox = st.meta
-    ? h("div", { class: "group" }, [
-        kv("Name", String(st.meta?.name ?? "—")),
-        kv("Symbol", String(st.meta?.symbol ?? "—")),
-        kv("Decimals", String(st.meta?.decimals ?? "—")),
-      ])
-    : null;
 
   return [
-    subnav({ title: "Add token", onBack }),
-    h("div", { class: "row" }, [
-      fieldLabel(input, "Contract ID"),
-      input,
-      st.error ? h("div", { class: "field-error", role: "alert", text: String(st.error) }) : null,
-      lookupBtn,
-      metaBox,
-      addError.el,
-      addBtn,
-    ].filter(Boolean)),
-  ];
-}
-
-export function assetAddNftView(ov, { state, actions } = {}) {
-  const onBack = () => {
-    state.route = "home";
-    actions?.render?.().catch(() => {});
-  };
-
-  const st = (state.assetAddNft ??= {
-    contractId: "",
-    tokenId: "",
-    loading: false,
-    error: null,
-    info: null, // { meta, owner, tokenUri }
-  });
-
-  const contractInput = textInput({
-    placeholder: "64 hex characters",
-    value: String(st.contractId ?? ""),
-    onEnter: () => tokenIdInput.focus(),
-    oninput: (e) => {
-      st.contractId = String(e?.target?.value ?? "");
-    },
-  });
-
-  const tokenIdInput = integerInput({
-    placeholder: "e.g. 1",
-    value: String(st.tokenId ?? ""),
-    onEnter: () => lookupBtn.click(),
-    oninput: (e) => {
-      st.tokenId = String(e?.target?.value ?? "");
-    },
-  });
-
-  const lookupBtn = h("button", {
-    class: "btn-outline",
-    text: st.loading ? "Looking up…" : "Look up",
-    disabled: Boolean(st.loading),
-    onclick: async () => {
-      try {
-        st.error = null;
-        st.info = null;
-        st.loading = true;
-        actions?.render?.().catch(() => {});
-
-        const cid = normalizeContractIdInput(st.contractId);
-        const tid = parseU64(st.tokenId, { name: "token ID" });
-
-        const [metaResp, ownerResp, uriResp] = await Promise.all([
-          actions?.send?.({ type: "DUSK_UI_DRC721_GET_METADATA", contractId: cid }),
-          actions?.send?.({ type: "DUSK_UI_DRC721_OWNER_OF", contractId: cid, tokenId: tid }),
-          actions?.send?.({ type: "DUSK_UI_DRC721_TOKEN_URI", contractId: cid, tokenId: tid }),
-        ]);
-
-        if (metaResp?.error) throw new Error(metaResp.error.message ?? "Failed to fetch NFT contract metadata");
-        if (ownerResp?.error) throw new Error(ownerResp.error.message ?? "Failed to fetch NFT owner");
-        if (uriResp?.error) throw new Error(uriResp.error.message ?? "Failed to fetch token URI");
-
-        st.info = {
-          meta: metaResp?.result ?? metaResp,
-          owner: ownerResp?.result ?? ownerResp,
-          tokenUri: String(uriResp?.result ?? uriResp ?? ""),
-          tokenId: tid,
-          contractId: cid,
-        };
-      } catch (e) {
-        st.error = e?.message ?? String(e);
-      } finally {
-        st.loading = false;
-        actions?.render?.().catch(() => {});
-      }
-    },
-  });
-
-  const importBtn = h("button", {
-    class: "btn-primary",
-    text: "Import NFT",
-    disabled: Boolean(st.loading) || !st.info,
-    onclick: async () => {
-      try {
-        if (!st.info) throw new Error("Look up the NFT first.");
-        const me = String(ov?.accounts?.[Number(ov?.selectedAccountIndex ?? 0) || 0] ?? "").trim();
-        const owner = st.info?.owner;
-        const ownerStr = accountEnumToString(owner);
-        if (!me || !(owner && typeof owner === "object" && owner.External === me)) {
-          throw new Error(`This NFT belongs to ${shortAddress(ownerStr)}, not to this profile.`);
-        }
-
-        const resp = await actions?.send?.({
-          type: "DUSK_UI_ASSETS_WATCH_NFT",
-          nft: {
-            contractId: st.info.contractId,
-            tokenId: st.info.tokenId,
-            name: st.info?.meta?.name ?? "",
-            symbol: st.info?.meta?.symbol ?? "",
-            tokenUri: st.info?.tokenUri ?? "",
-          },
-        });
-        if (resp?.error) throw new Error(resp.error.message ?? "Failed to import NFT");
-        readWatchedAgain(state);
-        actions?.showToast?.("NFT imported.");
-        state.route = "home";
-        actions?.render?.({ forceRefresh: true }).catch(() => {});
-      } catch (e) {
-        importError.show(e?.message ?? String(e));
-      }
-    },
-  });
-  const importError = formError();
-  const infoBox = st.info
-    ? (() => {
-        const me = String(ov?.accounts?.[Number(ov?.selectedAccountIndex ?? 0) || 0] ?? "").trim();
-        const owner = st.info?.owner;
-        const owned = Boolean(owner && typeof owner === "object" && owner.External === me);
-        const ownerStr = accountEnumToString(owner);
-
-        return h("div", { class: "group" }, [
-          kv("Name", String(st.info?.meta?.name ?? "—")),
-          kv("Symbol", String(st.info?.meta?.symbol ?? "—")),
-          kv("Token ID", String(st.info?.tokenId ?? "—")),
-          kv("Owner", [
-            h("span", { class: "mono", title: ownerStr, text: ownerStr ? shortAddress(ownerStr) : "—" }),
-            h("span", { class: owned ? "kv-muted" : "kv-bad", text: owned ? " · this profile" : " · not this profile" }),
-          ]),
-          kv("Token URI", st.info?.tokenUri ? String(st.info.tokenUri) : "None", "kv--wrap"),
-        ]);
-      })()
-    : null;
-
-  return [
-    subnav({ title: "Import NFT", onBack }),
+    subnav({ title, onBack }),
     h("div", { class: "row" }, [
       fieldLabel(contractInput, "Contract ID"),
       contractInput,
-      fieldLabel(tokenIdInput, "Token ID"),
+      tokenIdInput ? fieldLabel(tokenIdInput, "Token ID") : null,
       tokenIdInput,
       st.error ? h("div", { class: "field-error", role: "alert", text: String(st.error) }) : null,
       lookupBtn,
-      infoBox,
-      importError.el,
-      importBtn,
-    ].filter(Boolean)),
+      st[result] ? assetInfo(ov, nft ? st.info.meta : st.meta, nft ? st.info : null) : null,
+      addError.el,
+      addBtn,
+    ]),
   ];
+}
+
+function removeAsset({ state, actions, onBack, contractId, tokenId }) {
+  const message = tokenId
+    ? { type: "DUSK_UI_ASSETS_UNWATCH_NFT", contractId, tokenId }
+    : { type: "DUSK_UI_ASSETS_UNWATCH_TOKEN", contractId };
+  const name = tokenId ? "NFT" : "token";
+  return h("button", {
+    class: "text-btn asset-remove-btn",
+    type: "button",
+    text: `Remove ${name}`,
+    onclick: async () => {
+      try {
+        resultOf(await actions?.send?.(message), tokenId ? "Failed to remove NFT" : "Failed to unwatch token");
+        readWatchedAgain(state);
+        actions?.showToast?.(tokenId ? "NFT removed." : "Token removed.");
+        onBack();
+      } catch (e) {
+        actions?.showToast?.(e?.message ?? String(e), 2500);
+      }
+    },
+  });
 }
 
 export function assetTokenView(ov, { state, actions } = {}) {
@@ -614,115 +543,61 @@ export function assetTokenView(ov, { state, actions } = {}) {
 
   const form = (state.assetTokenForm ??= { to: "", amount: "", spender: "", approveAmount: "" });
 
-  const doUnwatch = async () => {
+  const transferError = formError();
+  const approveError = formError();
+  async function reviewToken(op, max = false) {
+    const transfer = op === "transfer";
     try {
-      const resp = await actions?.send?.({ type: "DUSK_UI_ASSETS_UNWATCH_TOKEN", contractId: cid });
-      if (resp?.error) throw new Error(resp.error.message ?? "Failed to unwatch token");
-      readWatchedAgain(state);
-      actions?.showToast?.("Token removed.");
-      onBack();
-    } catch (e) {
-      actions?.showToast?.(e?.message ?? String(e), 2500);
-    }
-  };
-
-  const reviewTransfer = async () => {
-    try {
-      const to = parseDrcAccount(form.to, { name: "recipient" });
-      const valueUnits = parseTokenAmountHuman(form.amount, dec);
-      if (safeBigInt(valueUnits, 0n) <= 0n) throw new Error("Enter an amount greater than 0.");
-      // More than it holds, by how much, once its balance is read.
-      if (balUnits != null && safeBigInt(valueUnits, 0n) > safeBigInt(balUnits, 0n)) {
-        const short = tokenAmount(safeBigInt(valueUnits, 0n) - safeBigInt(balUnits, 0n), dec, { maxFrac: dec });
-        throw new Error(`That's ${short} ${sym} more than you have.`);
+      const account = transfer ? parseDrcAccount(form.to, { name: "recipient" }) : parseDrcAccount(form.spender, { name: "spender" });
+      const valueUnits = !transfer && max ? MAX_U64.toString() : parseTokenAmountHuman(transfer ? form.amount : form.approveAmount, dec);
+      const value = safeBigInt(valueUnits, 0n);
+      if (transfer) {
+        if (value <= 0n) throw new Error("Enter an amount greater than 0.");
+        // More than it holds, by how much, once its balance is read.
+        if (balUnits != null && value > safeBigInt(balUnits, 0n)) {
+          const short = tokenAmount(value - safeBigInt(balUnits, 0n), dec, { maxFrac: dec });
+          throw new Error(`That's ${short} ${sym} more than you have.`);
+        }
+      } else if (value < 0n) {
+        throw new Error("Enter an amount of 0 or more.");
       }
 
+      const details = { symbol: sym, name, decimals: dec, driver: token?.driver };
       const enc = await actions?.send?.({
         type: "DUSK_UI_DRC20_ENCODE_INPUT",
         contractId: cid,
-        fnName: "transfer",
-        args: { to, value: valueUnits },
-        driver: token?.driver,
+        fnName: op,
+        args: transfer ? { to: account, value: valueUnits } : { spender: account, value: valueUnits },
+        driver: details.driver,
       });
-      if (enc?.error) throw new Error(enc.error.message ?? "Failed to encode transfer");
-
+      const fnArgs = resultOf(enc, `Failed to encode ${op}`);
+      const address = accountEnumToString(account);
       state.assetTxDraft = {
-        op: "transfer",
-        token: { contractId: cid, symbol: sym, name, decimals: dec, driver: token?.driver },
+        op,
+        token: { contractId: cid, ...details },
         params: {
           kind: TX_KIND.CONTRACT_CALL,
           privacy: "public",
           contractId: cid,
-          fnName: "transfer",
-          fnArgs: enc?.result ?? enc,
+          fnName: op,
+          fnArgs,
           amount: "0",
           deposit: "0",
         },
         asset: {
           type: "DRC20",
-          op: "transfer",
-          symbol: sym,
-          name,
-          decimals: dec,
-          driver: token?.driver,
+          op,
+          ...details,
           valueUnits,
-          to: accountEnumToString(to),
+          ...(transfer ? { to: address } : { spender: address, isMax: max }),
         },
       };
       state.route = "asset_token_confirm";
       actions?.render?.().catch(() => {});
     } catch (e) {
-      transferError.show(e?.message ?? String(e));
+      (transfer ? transferError : approveError).show(e?.message ?? String(e));
     }
-  };
-  const transferError = formError();
-
-  const reviewApprove = async ({ max = false } = {}) => {
-    try {
-      const spender = parseDrcAccount(form.spender, { name: "spender" });
-      const valueUnits = max ? MAX_U64.toString() : parseTokenAmountHuman(form.approveAmount, dec);
-      if (safeBigInt(valueUnits, 0n) < 0n) throw new Error("Enter an amount of 0 or more.");
-
-      const enc = await actions?.send?.({
-        type: "DUSK_UI_DRC20_ENCODE_INPUT",
-        contractId: cid,
-        fnName: "approve",
-        args: { spender, value: valueUnits },
-        driver: token?.driver,
-      });
-      if (enc?.error) throw new Error(enc.error.message ?? "Failed to encode approve");
-
-      state.assetTxDraft = {
-        op: "approve",
-        token: { contractId: cid, symbol: sym, name, decimals: dec, driver: token?.driver },
-        params: {
-          kind: TX_KIND.CONTRACT_CALL,
-          privacy: "public",
-          contractId: cid,
-          fnName: "approve",
-          fnArgs: enc?.result ?? enc,
-          amount: "0",
-          deposit: "0",
-        },
-        asset: {
-          type: "DRC20",
-          op: "approve",
-          symbol: sym,
-          name,
-          decimals: dec,
-          driver: token?.driver,
-          valueUnits,
-          spender: accountEnumToString(spender),
-          isMax: Boolean(max),
-        },
-      };
-      state.route = "asset_token_confirm";
-      actions?.render?.().catch(() => {});
-    } catch (e) {
-      approveError.show(e?.message ?? String(e));
-    }
-  };
-  const approveError = formError();
+  }
 
   // The token: its letter, its name, then its balance, large.
   const tokenHero = h("div", { class: "tx-hero asset-token-hero" }, [
@@ -765,7 +640,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
     },
   });
 
-  const reviewTransferBtn = h("button", { class: "btn-primary", text: "Review transfer", onclick: reviewTransfer });
+  const reviewTransferBtn = h("button", { class: "btn-primary", text: "Review transfer", onclick: () => reviewToken("transfer") });
 
   // What the profile holds of the token, under the amount while this token's
   // transfer is filled in (its field focused, or typed in for this token, not
@@ -800,7 +675,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
     type: "button",
     text: "Unlimited",
     title: "No limit on what the spender can move. Use with care.",
-    onclick: async () => reviewApprove({ max: true }),
+    onclick: () => reviewToken("approve", true),
   });
 
   const approveSpenderInput = textInput({
@@ -826,7 +701,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
   const reviewApproveBtn = h("button", {
     class: "btn-primary",
     text: "Review approval",
-    onclick: () => reviewApprove({ max: false }),
+    onclick: () => reviewToken("approve"),
   });
   const approveSection = h("section", { class: "asset-action-section" }, [
     bracketTitle({ class: "asset-action-title", text: "Approve" }),
@@ -846,7 +721,7 @@ export function assetTokenView(ov, { state, actions } = {}) {
       tokenMeta,
       sendSection,
       approveSection,
-      h("button", { class: "text-btn asset-remove-btn", type: "button", text: "Remove token", onclick: doUnwatch }),
+      removeAsset({ state, actions, onBack, contractId: cid }),
     ]),
   ];
 }
@@ -873,14 +748,15 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
   // As it will be sent: every decimal it has.
   const valueHuman = tokenAmount(valueUnits, dec, { maxFrac: dec });
 
-  const warn =
-    op === "approve" && d?.asset?.isMax
-      ? h("p", {
-          class: "field-error asset-unlimited",
-          role: "alert",
-          text: `Unlimited: the spender can move any amount of your ${sym}.`,
-        })
-      : null;
+  const title = op === "transfer" ? `Send ${sym}` : op === "approve" ? `Approve ${sym}` : "Contract call";
+  const unlimited = op === "approve" && d?.asset?.isMax;
+  const warn = unlimited
+    ? h("p", {
+        class: "field-error asset-unlimited",
+        role: "alert",
+        text: `Unlimited: the spender can move any amount of your ${sym}.`,
+      })
+    : null;
 
   // Its button says what it does and how much: "Send 5 EURd", "Approve 5 EURd", "Approve all EURd".
   const valueShown = groupThousands(formatTokenUnits(valueUnits, dec, { maxFrac: dec }));
@@ -902,9 +778,9 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
         asset: d?.asset && typeof d.asset === "object" ? d.asset : undefined,
       },
       summary: {
-        title: op === "transfer" ? `Send ${sym}` : op === "approve" ? `Approve ${sym}` : "Contract call",
-        amountDisplay: op === "approve" && d?.asset?.isMax ? "" : valueHuman,
-        amountText: op === "approve" && d?.asset?.isMax ? "Unlimited" : "",
+        title,
+        amountDisplay: unlimited ? "" : valueHuman,
+        amountText: unlimited ? "Unlimited" : "",
         unit: sym,
         to: counterparty ? { name: "", address: counterparty, short: shortAddress(counterparty) } : null,
         from: "from your public balance",
@@ -926,13 +802,7 @@ export function assetTokenConfirmView(ov, { state, actions } = {}) {
   return [
     nav,
     h("div", { class: "row asset-review" }, [
-      h("div", { class: "review-head" }, [
-        h("div", { class: "review-kind", text: op === "approve" ? `Approve ${sym}` : op === "transfer" ? `Send ${sym}` : "Contract call" }),
-        h("div", { class: "balance-amount" }, [
-          op === "approve" && d?.asset?.isMax ? "Unlimited" : valueHuman,
-          h("span", { class: "balance-unit", text: ` ${sym}` }),
-        ]),
-      ].filter(Boolean)),
+      reviewHead(title, unlimited ? "Unlimited" : valueHuman, sym),
       h("div", { class: "group" }, [
         // With more than one wallet, which one it goes from, and its profile.
         actions?.review?.walletName ? kv("From", withReviewWallet(profileNameEl(ov), actions.review)) : null,
@@ -989,18 +859,6 @@ export function assetNftView(ov, { state, actions } = {}) {
   const name = String(nft?.name ?? "").trim() || "DRC721";
   const tokenUri = String(nft?.tokenUri ?? "").trim();
 
-  const doUnwatch = async () => {
-    try {
-      const resp = await actions?.send?.({ type: "DUSK_UI_ASSETS_UNWATCH_NFT", contractId: cid, tokenId });
-      if (resp?.error) throw new Error(resp.error.message ?? "Failed to remove NFT");
-      readWatchedAgain(state);
-      actions?.showToast?.("NFT removed.");
-      onBack();
-    } catch (e) {
-      actions?.showToast?.(e?.message ?? String(e), 2500);
-    }
-  };
-
   return [
     subnav({ title: `${sym} #${tokenId}`, onBack }),
     h("div", { class: "row asset-nft-page" }, [
@@ -1015,7 +873,7 @@ export function assetNftView(ov, { state, actions } = {}) {
         kv("Token URI", tokenUri || "None", "kv--wrap"),
       ]),
       tokenUri ? h("p", { class: "asset-action-note", text: "Media previews are off for now." }) : null,
-      h("button", { class: "text-btn asset-remove-btn", type: "button", text: "Remove NFT", onclick: doUnwatch }),
+      removeAsset({ state, actions, onBack, contractId: cid, tokenId }),
     ].filter(Boolean)),
   ];
 }
