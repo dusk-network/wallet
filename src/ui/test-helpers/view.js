@@ -33,7 +33,9 @@ export async function expectReviewPrices(open) {
     expect(note ? visibleText(note) : "").toBe(warning);
     if (warning) expect(visibleText(note)).toMatch(/\bbusy\b/i);
     pastClickGuard();
-    await click(confirm);
+    const button = confirm();
+    expect(button).toBeTruthy();
+    await click(button);
     expect(messages(send, "DUSK_UI_SEND_TX").map((m) => m.params.gas?.price)).toEqual([price]);
   }
   await submit([{ gasPrice: "2", gasLimit: "6000000" }], "1", "");

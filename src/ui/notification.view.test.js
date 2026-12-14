@@ -149,10 +149,16 @@ function approveAfterDelay() {
 
 async function connectProfile(shieldedReceiveAddress) {
   approveAfterDelay();
-  await vi.waitFor(() => expect(mocks.sent).toContainEqual({
-    type: "DUSK_PENDING_DECISION", rid: "r1", decision: "approve",
-    approvedParams: { accountIndex: 0, shieldedReceiveAddress },
-  }));
+  await vi.waitFor(() =>
+    expect(mocks.sent.filter((m) => m.type === "DUSK_PENDING_DECISION")).toEqual([
+      {
+        type: "DUSK_PENDING_DECISION",
+        rid: "r1",
+        decision: "approve",
+        approvedParams: { accountIndex: 0, shieldedReceiveAddress },
+      },
+    ])
+  );
 }
 
 async function expectCooldown() {
@@ -2061,6 +2067,7 @@ describe("decisions", () => {
     await render("connect", { requestedProfiles: true });
     approveAfterDelay();
     approve().click();
+    expect(mocks.sent.filter((m) => m.type === "DUSK_PENDING_DECISION")).toHaveLength(2);
     expect(beforeApprove).toHaveBeenCalledOnce();
     gate.resolve();
     await expect(result).resolves.toEqual({ accountIndex: 0, shieldedReceiveAddress: false });

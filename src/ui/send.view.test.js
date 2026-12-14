@@ -1376,7 +1376,7 @@ describe("review", () => {
     await expectReviewPrices((stats) => {
       const ov = overview({ shieldedBalance: { value: "5000000000", spendable: "5000000000" } });
       const { actions } = review(draft(), ov, answerGas(stats));
-      return { send: actions.send, confirm: confirmButton() };
+      return { send: actions.send, confirm: confirmButton };
     });
   });
 

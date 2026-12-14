@@ -555,7 +555,7 @@ describe("a token send's Review", () => {
 
   it("starts a token's transfer from the minimum with one transaction waiting at 2, and the capped median with a full mempool", async () => {
     installFakeDom();
-    await expectReviewPrices((stats) => review(ov(), stats));
+    await expectReviewPrices((stats) => ({ ...review(ov(), stats), confirm: () => document.body.querySelector(".review-actions button") }));
   });
 
   it("ignores a click on Confirm the moment it's up, and sends one a moment later", async () => {

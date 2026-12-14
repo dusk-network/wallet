@@ -1737,7 +1737,7 @@ describe("a staking Review's default gas price", () => {
       gasAnswer = stats;
       const app = popup(start());
       toReview();
-      return { send: app.actions.send, confirm: confirm() };
+      return { send: app.actions.send, confirm };
     });
   });
 });

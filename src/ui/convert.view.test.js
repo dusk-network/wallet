@@ -145,7 +145,7 @@ describe("shield and unshield", () => {
     await expectReviewPrices((stats) => {
       const state = { route: "convert_confirm", draft: { kind, amountLux: "1000000000", amountDusk: "1" } };
       const { actions } = mountView(state, ov, { convert_confirm: convertConfirmView }, answerGas(stats), { redraw: false });
-      return { send: actions.send, confirm: confirm() };
+      return { send: actions.send, confirm };
     });
   });
 
