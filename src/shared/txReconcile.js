@@ -129,8 +129,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, execu
       await forgetTxs([hash], { epoch, fence, lock });
       return { status: "not_sent", origin, nodeUrl };
     }
-    await patchTxMeta(hash, { lastCheckedAt: now });
-    return { status: meta.status, origin, nodeUrl };
+    return said({ lastCheckedAt: now }, { status: meta.status, origin, nodeUrl });
   }
 
   if (presence.state === "not_found") {
@@ -264,7 +263,7 @@ export async function recordTxEvent(message, options) {
       ...(blockHeight ? { blockHeight } : {}),
       error: observed === "failed" ? error || undefined : undefined,
       ...(isShieldedTxMeta(meta) ? { reservationStatus: "spent", reservationUpdatedAt: now } : {}),
-    }, { ...options, existingOnly: true });
+    }, options);
     result = await reconcileTxPresence(hash, options);
   } catch {
     // The host can still notify the user when storage or the node is unavailable.

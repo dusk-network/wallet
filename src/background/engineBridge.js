@@ -39,17 +39,18 @@ export function createEngineBridge({ ensureHost, engineInstanceId, noResponseMes
   let messageSequence = 0;
 
   async function callReadyEngine(method, params, options = {}) {
-    const payload = {
-      type: "DUSK_ENGINE_CALL",
-      id: `${Date.now()}_${++messageSequence}`,
-      engineInstanceId: engineInstanceId(),
-      method,
-      params,
-    };
+    const id = `${Date.now()}_${++messageSequence}`;
     const timeoutMs = Number(options?.timeoutMs || 0);
     let lastError = null;
 
     for (let attempt = 0; attempt < 5; attempt++) {
+      const payload = {
+        type: "DUSK_ENGINE_CALL",
+        id,
+        engineInstanceId: engineInstanceId(),
+        method,
+        params,
+      };
       try {
         const response = await withTimeout(runtimeSendMessage(payload), timeoutMs);
         if (!response) throw new Error(noResponseMessage);
@@ -63,6 +64,9 @@ export function createEngineBridge({ ensureHost, engineInstanceId, noResponseMes
           canAutoRetryEngineMethod(method);
         if (!canRetry) throw error;
         await delay(50 * (attempt + 1));
+        if (!engineInstanceId()) {
+          await ensureHost(method).catch(() => {});
+        }
       }
     }
 

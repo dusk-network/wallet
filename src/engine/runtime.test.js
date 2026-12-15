@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   waitTxExecuted: vi.fn(async () => ({ payload: {} })),
   lookupPrimaryName: vi.fn(async () => "alice.dusk"),
   lookupRecipientName: vi.fn(async () => "carol.dusk"),
+  lock: vi.fn(),
   unlocked: true,
 }));
 
@@ -27,6 +28,7 @@ vi.mock("../shared/walletEngine.js", async (importOriginal) => ({
   encodeDrc721Input: vi.fn(async () => new Uint8Array([0, 255])),
   preloadProtocolDriver: vi.fn(async () => undefined),
   isUnlocked: vi.fn(() => mocks.unlocked),
+  lock: mocks.lock,
   getAccounts: vi.fn(() => ["own0", "own1"]),
   sendTransaction: mocks.sendTransaction,
   waitTxExecuted: mocks.waitTxExecuted,
@@ -274,6 +276,21 @@ describe("an engine page and a copy of it", () => {
       await expect(heard(copy, call(id))).resolves.toEqual({ silent: undefined });
     }
     expect(mocks.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks every surviving engine copy silently when engine_lock targets another instance", async () => {
+    const { copy } = await copyInTab(9);
+    mocks.lock.mockClear();
+    const lockMsg = { type: "DUSK_ENGINE_CALL", id: "lock-1", engineInstanceId, method: "engine_lock", params: {} };
+    const heard = (engine, message) => new Promise((resolve) => {
+      const kept = engine(message, null, resolve);
+      if (kept !== true) resolve({ silent: kept });
+    });
+
+    const [bound, copysAnswer] = await Promise.all([heard(listener, lockMsg), heard(copy, lockMsg)]);
+    expect(bound).toEqual({ id: "lock-1", result: true });
+    expect(copysAnswer).toEqual({ silent: undefined });
+    await vi.waitFor(() => expect(mocks.lock).toHaveBeenCalledTimes(2));
   });
 });
 

@@ -84,4 +84,44 @@ describe("Chrome offscreen engine", () => {
     expect(mocks.runtimeSendMessage.mock.calls.filter(([m]) => m.type === "DUSK_ENGINE_CALL").map(([m]) => m.engineInstanceId))
       .toEqual(["offscreen-1", "offscreen-2", "offscreen-3"]);
   });
+
+  it("wakes an in-flight bind immediately on DUSK_ENGINE_READY and ignores tab clients in clients.matchAll fallback", async () => {
+    mocks.runtimeGetContexts.mockRejectedValue(new Error("getContexts unsupported"));
+    const prevClients = globalThis.clients;
+    globalThis.clients = {
+      matchAll: vi.fn(async () => [
+        { url: "chrome-extension://wallet/offscreen.html", frameType: "top-level" },
+      ]),
+    };
+    mocks.offscreenCreateDocument.mockImplementation(async () => {
+      globalThis.clients.matchAll.mockResolvedValue([
+        { url: "chrome-extension://wallet/offscreen.html", frameType: "top-level" },
+        { url: "chrome-extension://wallet/offscreen.html", frameType: "none" },
+      ]);
+    });
+    // First ping hangs until READY arrives.
+    mocks.runtimeSendMessage.mockImplementation((message) => {
+      if (message.type === "DUSK_ENGINE_PING") return new Promise(() => {});
+      if (message.type === "DUSK_ENGINE_CALL") {
+        mocks.ran.push([message.engineInstanceId, message.method]);
+        return Promise.resolve({ result: true });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    try {
+      const host = await import("./offscreen.js");
+      const pending = host.engineCall("engine_status");
+      await vi.waitFor(() => expect(mocks.offscreenCreateDocument).toHaveBeenCalledTimes(1));
+      host.handleEngineReady(
+        { type: "DUSK_ENGINE_READY", ok: true, engineInstanceId: "offscreen-fast" },
+        { url: "chrome-extension://wallet/offscreen.html" }
+      );
+      await expect(pending).resolves.toBe(true);
+      expect(host.currentEngineInstanceId()).toBe("offscreen-fast");
+      expect(mocks.ran).toEqual([["offscreen-fast", "engine_status"]]);
+    } finally {
+      globalThis.clients = prevClients;
+    }
+  });
 });

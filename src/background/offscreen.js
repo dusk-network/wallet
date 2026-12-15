@@ -24,6 +24,11 @@ let offscreenHostGeneration = 0;
 // never answers for it. Learned again whenever the document is.
 let engineInstanceId = null;
 let binding = null;
+let notifyBindingReady = null;
+
+const BIND_TOTAL_TIMEOUT_MS = 3_000;
+const BIND_PING_TIMEOUT_MS = 500;
+const BIND_RETRY_DELAY_MS = 50;
 
 const ext = getExtensionApi();
 
@@ -42,33 +47,63 @@ async function hasOffscreenDocument() {
   }
 
   // Fallback for older Chrome versions: use Service Worker Clients API.
-  // (Not perfect, but works in practice)
+  // An offscreen document has frameType "none", whereas a copy of offscreen.html
+  // opened in a browser tab has frameType "top-level".
   try {
     const matchedClients = await clients.matchAll({
       type: "window",
       includeUncontrolled: true,
     });
-    return matchedClients.some((c) => c.url === offscreenUrl);
+    return matchedClients.some(
+      (c) => c.url === offscreenUrl && c.frameType === "none"
+    );
   } catch {
     return false;
   }
 }
 
-// The offscreen document's engine, asked by none's tab, till it answers with its ID.
+// The offscreen document's engine, asked by none's tab, till it answers with its ID
+// or announces itself via handleEngineReady(). Bounded by BIND_TOTAL_TIMEOUT_MS.
 async function bindOffscreenEngine() {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    try {
-      const response = await withTimeout(runtimeSendMessage({ type: "DUSK_ENGINE_PING", tabId: null }), 1000);
-      if (response?.ok && response.engineInstanceId && response.tabId == null) {
-        engineInstanceId = String(response.engineInstanceId);
-        return;
+  if (engineInstanceId) return;
+  const deadline = Date.now() + BIND_TOTAL_TIMEOUT_MS;
+  const readySignal = new Promise((resolve) => {
+    notifyBindingReady = resolve;
+  });
+  try {
+    while (!engineInstanceId) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        const response = await Promise.race([
+          readySignal.then(() => ({ readyViaEvent: true })),
+          withTimeout(
+            runtimeSendMessage({ type: "DUSK_ENGINE_PING", tabId: null }),
+            Math.min(BIND_PING_TIMEOUT_MS, remaining)
+          ),
+        ]);
+        if (engineInstanceId) return;
+        if (response?.ok && response.engineInstanceId && response.tabId == null) {
+          engineInstanceId = String(response.engineInstanceId);
+          return;
+        }
+      } catch {
+        if (engineInstanceId) return;
+        // The document may still be loading.
       }
-    } catch {
-      // The document may still be loading.
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      await Promise.race([
+        readySignal,
+        new Promise((resolve) => setTimeout(resolve, Math.min(BIND_RETRY_DELAY_MS, left))),
+      ]);
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (!engineInstanceId) {
+      throw new Error("Offscreen engine did not start in time");
+    }
+  } finally {
+    notifyBindingReady = null;
   }
-  throw new Error("Offscreen engine did not start in time");
 }
 
 async function ensureOffscreenDocument() {
@@ -82,6 +117,7 @@ async function ensureOffscreenDocument() {
   if (!(await hasOffscreenDocument())) {
     if (!offscreenCreating) {
       offscreenCreating = (async () => {
+        engineInstanceId = null;
         await offscreenCreateDocument({
           url: OFFSCREEN_PATH,
           reasons: ["BLOBS"],
@@ -89,7 +125,6 @@ async function ensureOffscreenDocument() {
             "Run Dusk wallet engine that requires Blob URLs (URL.createObjectURL) for sandbox worker.",
         });
         offscreenHostGeneration += 1;
-        engineInstanceId = null;
       })();
     }
     try {
@@ -118,6 +153,7 @@ export function handleEngineReady(message, sender) {
   if (message?.type !== "DUSK_ENGINE_READY" || sender?.tab) return;
   offscreenHostGeneration += 1;
   engineInstanceId = message.engineInstanceId ? String(message.engineInstanceId) : null;
+  if (engineInstanceId && notifyBindingReady) notifyBindingReady();
 }
 
 const bridge = createEngineBridge({

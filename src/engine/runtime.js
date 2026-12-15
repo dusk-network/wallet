@@ -94,8 +94,16 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   // The background alone: what it checks, the password on big sends among it,
   // no page in a tab goes round.
   if (sender?.tab) return;
-  // Bound to another engine: that one runs it and answers.
-  if (message.engineInstanceId !== engineInstanceId) return;
+  // Bound to another engine: that one runs it and answers. Lock is the one
+  // exception: every surviving engine page locks itself so a duplicate tab can
+  // never remain unlocked after a background restart, while staying silent so
+  // only the bound engine replies to the background's call.
+  if (message.engineInstanceId !== engineInstanceId) {
+    if (message.method === "engine_lock") {
+      Promise.resolve(callEngine("extension", "engine_lock", {})).catch(() => {});
+    }
+    return;
+  }
 
   (async () => {
     try {

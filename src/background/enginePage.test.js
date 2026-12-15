@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   tabsQuery: vi.fn(async () => []),
   onRemoved: vi.fn(),
   pingError: "",
+  session: new Map(),
   // The engine pages open, by tab: each answers a ping asked of its own tab alone, and runs only the calls bound
   // to it (engine/runtime.js).
   engines: new Map(),
@@ -23,6 +24,17 @@ vi.mock("../platform/extensionApi.js", () => ({
       hide: vi.fn(),
       onRemoved: { addListener: mocks.onRemoved },
     },
+    storage: {
+      session: {
+        get: vi.fn(async (key) => ({ [key]: mocks.session.get(key) })),
+        set: vi.fn(async (obj) => {
+          for (const [k, v] of Object.entries(obj)) mocks.session.set(k, v);
+        }),
+        remove: vi.fn(async (key) => {
+          mocks.session.delete(key);
+        }),
+      },
+    },
   }),
   runtimeGetURL: (path) => `moz-extension://wallet/${path}`,
   runtimeSendMessage: mocks.runtimeSendMessage,
@@ -37,6 +49,7 @@ describe("Firefox engine page", () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.pingError = "";
+    mocks.session.clear();
     mocks.engines = new Map([[7, "engine-7"]]);
     mocks.ran = [];
     mocks.tabsQuery.mockResolvedValue([]);
@@ -139,5 +152,20 @@ describe("Firefox engine page", () => {
     await expect(page.engineCall("engine_lock")).resolves.toBe(true);
     expect(page.currentEngineInstanceId()).toBe("engine-8");
     expect(mocks.ran).toEqual([[7, "engine_lock"], [7, "engine_lock"], [8, "engine_lock"]]);
+  });
+
+  it("rebinds to the session-remembered engine tab after a background restart even when tab order flips", async () => {
+    mocks.engines = new Map([[7, "engine-7"], [8, "engine-8"]]);
+    mocks.tabsQuery.mockResolvedValue([{ id: 7 }, { id: 8 }]);
+    const first = await import("./enginePage.js");
+    await expect(first.engineCall("engine_status")).resolves.toMatchObject({ isUnlocked: true });
+    expect(first.currentEngineInstanceId()).toBe("engine-7");
+
+    // Simulate background suspension/restart where tabs.query returns tab 8 first.
+    vi.resetModules();
+    mocks.tabsQuery.mockResolvedValue([{ id: 8 }, { id: 7 }]);
+    const restarted = await import("./enginePage.js");
+    await expect(restarted.engineCall("engine_status")).resolves.toMatchObject({ isUnlocked: true });
+    expect(restarted.currentEngineInstanceId()).toBe("engine-7");
   });
 });

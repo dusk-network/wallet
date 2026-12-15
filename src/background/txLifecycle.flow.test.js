@@ -2285,11 +2285,45 @@ describe("background Phoenix tx lifecycle flow", () => {
     await expect(getTxMeta(hash)).resolves.toBeNull();
   });
 
-  it.each(["DUSK_TX_UNKNOWN", "DUSK_TX_EXECUTED"])("brings back no record a watcher's late %s comes for", async (type) => {
+  it("brings back no record a watcher's late DUSK_TX_UNKNOWN comes for", async () => {
     const hash = "6".repeat(64);
     mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
-    await expect(sendEngineEvent({ type, hash, ok: true, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
-    await waitForStatus(hash, type === "DUSK_TX_EXECUTED" ? "executed" : "unknown");
+    await expect(sendEngineEvent({ type: "DUSK_TX_UNKNOWN", hash, ok: true, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
+    await waitForStatus(hash, "unknown");
     await expect(getTxMeta(hash)).resolves.toBeNull();
+  });
+
+  // Personal Send starts the watcher in engine/methods.js before sendCommands.js
+  // calls putTxMeta; an early authoritative DUSK_TX_EXECUTED failure must persist
+  // its error and block height so the subsequent putTxMeta merges them cleanly.
+  it("preserves early DUSK_TX_EXECUTED failure evidence before personal Send putTxMeta lands", async () => {
+    const hash = "5".repeat(64);
+    mocks.classifyTxPresence.mockResolvedValueOnce({
+      state: "executed_failed",
+      error: "OutOfGas",
+      tx: { id: hash, blockHeight: "42" },
+    });
+    await expect(
+      sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: false, error: "OutOfGas", blockHeight: "42" })
+    ).resolves.toEqual({ ok: true });
+    await waitForStatus(hash, "failed");
+
+    const { putTxMeta } = await import("../shared/txStore.js");
+    await putTxMeta(hash, {
+      walletId: "acct0",
+      origin: "Wallet",
+      nodeUrl: "https://testnet.nodes.dusk.network",
+      status: "submitted",
+      privacy: "shielded",
+      pendingNullifiers: ["n1"],
+      reservationStatus: "pending",
+      submittedAt: Date.now(),
+    });
+    await expect(getTxMeta(hash)).resolves.toMatchObject({
+      status: "failed",
+      error: "OutOfGas",
+      blockHeight: "42",
+      reservationStatus: "spent",
+    });
   });
 });

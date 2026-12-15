@@ -17,6 +17,30 @@ import {
 import { createEngineBridge, withTimeout } from "./engineBridge.js";
 
 const ENGINE_PAGE_PATH = "engine.html";
+const ENGINE_TAB_SESSION_KEY = "dusk_engine_tab_id";
+
+async function readStoredEngineTabId() {
+  try {
+    const store = ext?.storage?.session;
+    if (!store?.get) return null;
+    const res = await store.get(ENGINE_TAB_SESSION_KEY);
+    const id = res?.[ENGINE_TAB_SESSION_KEY];
+    return typeof id === "number" ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredEngineTabId(tabId) {
+  try {
+    const store = ext?.storage?.session;
+    if (!store?.set) return;
+    if (tabId == null) store.remove?.(ENGINE_TAB_SESSION_KEY)?.catch?.(() => {});
+    else store.set({ [ENGINE_TAB_SESSION_KEY]: tabId })?.catch?.(() => {});
+  } catch {
+    // Best-effort session persistence; in-memory binding remains authoritative.
+  }
+}
 
 /**
  * Prevent multiple concurrent engine page creations.
@@ -52,7 +76,14 @@ async function findExistingEngineTab() {
   if (!url) return null;
   try {
     const tabs = await tabsQuery({ url: [url] });
-    if (Array.isArray(tabs) && tabs.length) return tabs[0];
+    if (Array.isArray(tabs) && tabs.length) {
+      const remembered = await readStoredEngineTabId();
+      if (remembered != null) {
+        const match = tabs.find((tab) => tab?.id === remembered);
+        if (match) return match;
+      }
+      return tabs[0];
+    }
   } catch {
     // ignore
   }
@@ -82,6 +113,7 @@ async function ensureEnginePage(transportOnly = false) {
         const tab = await tabsCreate({ url, active: false });
         engineTabId = tab?.id ?? null;
       }
+      writeStoredEngineTabId(engineTabId);
 
       engineInstanceId = null;
       engineReady = false;
@@ -121,6 +153,7 @@ if (ext?.tabs?.onRemoved) {
     ext.tabs.onRemoved.addListener((tabId) => {
       if (tabId === engineTabId) {
         engineTabId = null;
+        writeStoredEngineTabId(null);
         engineInstanceId = null;
         engineReady = false;
         engineReadyError = null;

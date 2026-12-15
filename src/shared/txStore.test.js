@@ -259,6 +259,18 @@ describe("txStore", () => {
     await expect(putTxMeta("same", { status: "unknown", signedTx: "c0ffee", submittedAt: 2 }, { attemptId: "retry" })).resolves.toBe(true);
     await expect(getTxMeta("same")).resolves.toMatchObject({ submittedAt: 1, prePropagateAttemptId: "first" });
 
+    // A speculative pre-propagate retry must never merge signedTx or recoveryReason
+    // back onto a record that is already submitted.
+    await putTxMeta("already-sub", { status: "submitted", submittedAt: 10, account: "acct0", nonce: "7" });
+    await expect(
+      putTxMeta("already-sub", { status: "unknown", signedTx: "deadbeef", recoveryReason: "handover_unclear", submittedAt: 11 }, { attemptId: "retry-sub" })
+    ).resolves.toBe(true);
+    const sub = await getTxMeta("already-sub");
+    expect(sub).toMatchObject({ status: "submitted", submittedAt: 10, account: "acct0", nonce: "7" });
+    expect(sub.signedTx).toBeUndefined();
+    expect(sub.recoveryReason).toBeUndefined();
+    expect(sub.prePropagateAttemptId).toBeUndefined();
+
     // Nor one kept by anything else: a submitted record, or an unclear one kept without an attempt (dappRpc.js, on a
     // hand-over whose answer was lost, or the wallet's own Send).
     await putTxMeta("sent", { status: "submitted", submittedAt: 3 });

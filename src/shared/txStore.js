@@ -156,14 +156,18 @@ export function isPrePropagateInFlight(hash) {
  * @param {string} hash
  * @param {TxMeta} meta
  * @param {{ epoch?: number, attemptId?: string }} [opts] - `epoch`: getTxEpoch when the work began;
- *   `attemptId`: the site's send attempt keeping it before its hand-over, made its own only where
- *   this makes the record: one kept already (an earlier attempt's, with the same signed bytes) stays
- *   as it is, and that attempt's
+ *   `attemptId`: the site's send attempt keeping a pre-propagate record before hand-over, creating a
+ *   brand-new record only when none exists yet (an existing unresolved, submitted, or terminal record
+ *   is left untouched).
  */
 export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFence = true, attemptId } = {}) {
   if (!hash) return false;
   return guardedMutate({ epoch, fence, lock, useDefaultFence, fallback: false }, async (current) => {
     if (isForgotten(current[hash])) return true;
+    // A speculative pre-propagate write (identified by attemptId) only creates
+    // a new record; never merge unknown/signedTx fields onto an existing
+    // unresolved, submitted, or terminal record.
+    if (attemptId && current[hash]) return true;
     const { prePropagateAttemptId: _owner, ...fields } = meta ?? {};
     const next = { ...fields, ...current[hash] };
     if (!current[hash] && attemptId) next.prePropagateAttemptId = String(attemptId);

@@ -132,6 +132,24 @@ describe("engine bridge", () => {
     }
   });
 
+  it("picks up a new engineInstanceId across idempotent retries after engine replacement", async () => {
+    let instance = "engine-old";
+    const ensureHost = vi.fn(async () => {
+      if (!instance) instance = "engine-new";
+      return 1;
+    });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => instance, noResponseMessage: "No engine" });
+    mocks.runtimeSendMessage
+      .mockImplementationOnce(async () => {
+        instance = null;
+        throw new Error("The message port closed");
+      })
+      .mockResolvedValueOnce({ result: true });
+
+    await expect(bridge.engineCall("engine_status")).resolves.toBe(true);
+    expect(mocks.runtimeSendMessage.mock.calls.map(([m]) => m.engineInstanceId)).toEqual(["engine-old", "engine-new"]);
+  });
+
   it("classifies every method in src/engine/methods.js without importing engine code into policy", async () => {
     const policySource = await readFile(path.resolve(process.cwd(), "src/shared/engineMethodPolicy.js"), "utf8");
     expect(policySource).not.toMatch(/^\s*import\s/m);
