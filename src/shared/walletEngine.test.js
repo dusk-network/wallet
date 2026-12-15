@@ -7,6 +7,7 @@ import bip39Vectors from "./fixtures/bip39-vectors.json";
 import phoenix from "./fixtures/phoenix-testnet.json";
 import { aggregateReply, envelopeCalls } from "./fixtures/multicallCodec.js";
 import { networks } from "@dusk-network/networks";
+import { accountToRawKey } from "@dusk-network/primitives";
 
 const VALID_PUBLIC_ACCOUNT =
   "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
@@ -52,7 +53,9 @@ vi.mock("@dusk/w3sper", () => {
         globalThis.__W3SPER_FAIL_WALLET_ID__ = false;
         throw new Error("wallet ID failed");
       }
-      return `${this.#prefix}${this.#index}`;
+      const name = `${this.#prefix}${this.#index}`;
+      // A real account's text, where a test needs one a real codec takes.
+      return globalThis.__W3SPER_ACCOUNT_TEXT__?.[name] ?? name;
     }
 
     valueOf() {
@@ -411,9 +414,6 @@ vi.mock("@dusk/w3sper", () => {
       register() {}
       async get(key) {
         globalThis.__W3SPER_DRIVER_GETS__?.push(key);
-        // A driver that takes this long (ms) to load, as a cold one does.
-        const ms = globalThis.__W3SPER_DRIVER_DELAYS__?.[key];
-        if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
         const real = globalThis.__W3SPER_REAL_DRIVERS__?.[key];
         if (real) return real;
         return { decodeOutputFn: (_fnName, bytes) => JSON.parse(new TextDecoder().decode(bytes)) };
@@ -470,7 +470,6 @@ describe("walletEngine", () => {
     globalThis.__W3SPER_FAIL_WALLET_ID__ = false;
     globalThis.__W3SPER_LAST_SEEDER__ = null;
     globalThis.__W3SPER_PROFILE_GATE__ = null;
-    globalThis.__W3SPER_DRIVER_DELAYS__ = null;
 
     // walletEngine loads a WASM protocol driver via fetch() on first use.
     vi.stubGlobal(
@@ -502,7 +501,7 @@ describe("walletEngine", () => {
     delete globalThis.__W3SPER_FAIL_WALLET_ID__;
     delete globalThis.__W3SPER_LAST_SEEDER__;
     delete globalThis.__W3SPER_PROFILE_GATE__;
-    delete globalThis.__W3SPER_DRIVER_DELAYS__;
+    delete globalThis.__W3SPER_ACCOUNT_TEXT__;
     delete globalThis.__NOTES_READ__;
   });
 
@@ -1644,13 +1643,10 @@ describe("walletEngine", () => {
     expect(await store.getPendingNullifiersForTx(NETWORK_KEY, WALLET_ID, 0, "0xunshield")).toEqual(["dd"]);
   });
 
-  it.each([
-    ["at hand", null],
-    ["loading slowly", { sozu_pool: 5 }],
-  ])("reads Sozu's hub names, pool, balances, fees and switches in one Multicall for Dusk query, with its pool driver %s", async (_, delays) => {
-    globalThis.__W3SPER_DRIVER_DELAYS__ = delays;
+  it("reads Sozu's hub names, pool, balances, fees and switches in one Multicall for Dusk query, with no data driver", async () => {
     globalThis.__W3SPER_DRIVER_GETS__ = [];
     await engine.unlockWithMnemonic(MNEMONIC);
+    globalThis.__W3SPER_ACCOUNT_TEXT__ = { acct0: VALID_PUBLIC_ACCOUNT };
     const MULTICALL = "93de287b7d349d678a0038fe7772e8960e1a84a1b5da2d0b1f62f532616ce1d4";
     const ids = {
       pool: "6fdfdc713a18fc6ca2ad20eb2b4a3305a935ef47d6a872d9a4df8bc9fd9d169e",
@@ -1708,10 +1704,11 @@ describe("walletEngine", () => {
       "bc6f50f7.is_feature_enabled",
       "bc6f50f7.is_feature_enabled",
     ]);
-    // The account as the pool's driver encodes it, for both balances.
-    expect(calls[5].args).toBe(calls[4].args);
-    // Only the pool's driver is loaded; the hub has none.
-    expect([...new Set(globalThis.__W3SPER_DRIVER_GETS__)]).toEqual(["sozu_pool"]);
+    // The account as Sozu's codec writes it, its tag and raw key, for both balances.
+    expect(calls[4].argsHex).toBe(`01${bytesToHex(accountToRawKey(VALID_PUBLIC_ACCOUNT))}`);
+    expect(calls[5].argsHex).toBe(calls[4].argsHex);
+    // No data driver is loaded: the hub has none, and the pool's codec is app-core's.
+    expect(globalThis.__W3SPER_DRIVER_GETS__).toEqual([]);
 
     // Asked again as the popup draws, and the public balance beside it: the same reads.
     const balances = vi.fn(async () => ({ nonce: 0n, value: 0n }));

@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { dataDrivers } from "@dusk/w3sper";
 
-import { decodeU64, parseFeeRate } from "@dusk-network/app-core/sozu";
+import { decodeU64, parseFeeRate, sozuCall } from "@dusk-network/app-core/sozu";
+import { encodeSozuAccount } from "@dusk-network/contracts/codecs";
 
 async function loadDriverFromPublic(relPath) {
   const wasmPath = path.resolve(process.cwd(), "public", "drivers", relPath);
@@ -145,34 +146,32 @@ describe("Canonical data-drivers conformance (DRC20 / DRC721)", () => {
     }
   });
 
-  it("Sozu's pool and stDUSK drivers take the account alike, and answer as the wallet reads them by hand", async () => {
-    // The wallet encodes the account once, with the pool's driver, for both
-    // balance_of reads, and its reads decode their replies (@dusk-network/app-core/sozu).
-    const pool = await loadDriverFromPublic("sozu_pool_data_driver.wasm");
+  it("Sozu's codec writes the account as its stDUSK driver does, for both balances, and reads replies as it decodes them", async () => {
+    // The wallet encodes the account once, with app-core's codec, for the pool's
+    // and the token's balance_of reads; the pool takes it alike (194 bytes: a
+    // tag, then the raw key).
     const token = await loadDriverFromPublic("sozu_staked_dusk_data_driver.wasm");
-    const account = pool.encodeInputFn("balance_of", JSON.stringify(EXAMPLE_PK));
+    const account = encodeSozuAccount(EXAMPLE_PK);
     expect(account).toEqual(token.encodeInputFn("balance_of", JSON.stringify(EXAMPLE_PK)));
     expect(account.byteLength).toBe(194);
-    expect(pool.encodeInputFn("exchange_rate", "null").byteLength).toBe(0);
+    expect(token.decodeInputFn("balance_of", account)).toBe(EXAMPLE_PK);
 
-    const rate = new Uint8Array(16);
-    new DataView(rate.buffer).setBigUint64(0, 42_969_128_319_245_900n, true);
-    new DataView(rate.buffer).setBigUint64(8, 33_347_850_501_719_821n, true);
-    expect(pool.decodeOutputFn("exchange_rate", rate)).toEqual({ numerator: "42969128319245900", denominator: "33347850501719821" });
-    expect(parseFeeRate(rate)).toEqual({ numerator: 42_969_128_319_245_900n, denominator: 33_347_850_501_719_821n });
     const balance = new Uint8Array([42, 0, 0, 0, 0, 0, 0, 0]);
-    expect([pool.decodeOutputFn("balance_of", balance), token.decodeOutputFn("balance_of", balance)]).toEqual(["42", "42"]);
+    expect(token.decodeOutputFn("balance_of", balance)).toBe("42");
     expect(decodeU64(balance)).toBe(42n);
+    // The pool's exchange_rate, numerator first, as its driver decoded it.
+    const rate = Uint8Array.from(Buffer.from("4cdec6cd31a898000d872d7fb1797600", "hex"));
+    expect(parseFeeRate(rate)).toEqual({ numerator: 42_969_128_319_245_900n, denominator: 33_347_850_501_719_821n });
   });
 
-  it("Sozu pool driver can encode deposit/withdraw args and decode reads", async () => {
-    const driver = await loadDriverFromPublic("sozu_pool_data_driver.wasm");
-    const stake = driver.encodeInputFn("sozu_stake", JSON.stringify("1000000000000"));
-    expect(Array.from(stake)).toEqual([0, 16, 165, 212, 232, 0, 0, 0]);
-    expect(driver.decodeInputFn("sozu_unstake", stake)).toBe("1000000000000");
-
-    const balance = new Uint8Array([42, 0, 0, 0, 0, 0, 0, 0]);
-    expect(driver.decodeOutputFn("balance_of", balance)).toBe("42");
+  it("Sozu's pool calls carry the amount as a u64, as the pool's driver wrote 10^12", () => {
+    const pool = "11".repeat(32);
+    const stake = sozuCall(pool, "sozu_stake", 1_000_000_000_000n);
+    expect(Array.from(stake.fnArgs)).toEqual([0, 16, 165, 212, 232, 0, 0, 0]);
+    expect(stake.deposit).toBe(1_000_000_000_000n);
+    const unstake = sozuCall(pool, "sozu_unstake", 1_000_000_000_000n);
+    expect(Array.from(unstake.fnArgs)).toEqual([0, 16, 165, 212, 232, 0, 0, 0]);
+    expect(unstake.deposit).toBe(0n);
   });
 
   it("Sozu stDUSK token driver can encode/decode token reads and transfers", async () => {

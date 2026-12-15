@@ -39,9 +39,9 @@ describe("createContractReads", () => {
     expect(base).toHaveBeenCalledTimes(1);
     expect(String(base.mock.calls[0][0])).toBe(AGGREGATE);
     expect(envelopeCalls(base.mock.calls[0][1].body)).toEqual([
-      { contract: POOL, fnName: "exchange_rate", args: "" },
-      { contract: POOL, fnName: "balance_of", args: "acct0" },
-      { contract: TOKEN, fnName: "balance_of", args: "acct0" },
+      { contract: POOL, fnName: "exchange_rate", args: "", argsHex: "" },
+      { contract: POOL, fnName: "balance_of", args: "acct0", argsHex: "6163637430" },
+      { contract: TOKEN, fnName: "balance_of", args: "acct0", argsHex: "6163637430" },
     ]);
     expect(answers.map((bytes) => text.decode(bytes))).toEqual(['""', '"acct0"', '"acct0"']);
     expect(answers.every((bytes) => bytes instanceof Uint8Array)).toBe(true);

@@ -24,6 +24,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Removed
 
 - Removed the wallet's own copy of the Connect wire protocol.
+- Removed the Sozu pool data driver.
 
 ### Security
 

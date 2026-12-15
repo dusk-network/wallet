@@ -61,15 +61,14 @@ The Sozu pool data-driver supports:
 - output decoding for `balance_of` and `exchange_rate`
 - events including `deposit`, `unstake`, and `reward`
 
-The wallet bundles the Sozu pool DD, which encodes the account for both
-`balance_of` reads, and the stDUSK token DD used for the token in Assets:
+The wallet bundles only the stDUSK token DD, used for the token in Assets:
 
-- `public/drivers/sozu_pool_data_driver.wasm`
 - `public/drivers/sozu_staked_dusk_data_driver.wasm`
 
-The adapter still builds `sozu_stake`/`sozu_unstake` args directly because they
-are plain `u64` values, and the DD conformance tests verify those bytes match
-the Sozu fixtures.
+The account for both `balance_of` reads is encoded by
+`@dusk-network/contracts/codecs` (`encodeSozuAccount`), and
+`sozu_stake`/`sozu_unstake` args are plain `u64` values. The DD conformance
+tests check those bytes against the stDUSK DD and the Sozu fixtures.
 
 ## UX Separation
 
