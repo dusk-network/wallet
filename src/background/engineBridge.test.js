@@ -132,22 +132,51 @@ describe("engine bridge", () => {
     }
   });
 
-  it("picks up a new engineInstanceId across idempotent retries after engine replacement", async () => {
+  it("reconfigures a replacement engine and returns its updated hostGeneration across idempotent retries", async () => {
     let instance = "engine-old";
+    let generation = 1;
     const ensureHost = vi.fn(async () => {
-      if (!instance) instance = "engine-new";
-      return 1;
+      if (!instance) {
+        instance = "engine-new";
+        generation = 2;
+      }
+      return generation;
     });
     const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => instance, noResponseMessage: "No engine" });
+    mocks.runtimeSendMessage.mockResolvedValueOnce({ result: true });
+    await bridge.ensureEngineConfigured();
+
+    mocks.runtimeSendMessage.mockReset();
     mocks.runtimeSendMessage
       .mockImplementationOnce(async () => {
         instance = null;
         throw new Error("The message port closed");
       })
-      .mockResolvedValueOnce({ result: true });
+      .mockResolvedValueOnce({ result: true }) // engine_config on engine-new
+      .mockResolvedValueOnce({ result: { average: 1n } }); // retried dusk_estimateGas
 
-    await expect(bridge.engineCall("engine_status")).resolves.toBe(true);
-    expect(mocks.runtimeSendMessage.mock.calls.map(([m]) => m.engineInstanceId)).toEqual(["engine-old", "engine-new"]);
+    await expect(bridge.engineCall("dusk_estimateGas")).resolves.toEqual({ average: 1n });
+    expect(mocks.runtimeSendMessage.mock.calls.map(([m]) => [m.method, m.engineInstanceId])).toEqual([
+      ["dusk_estimateGas", "engine-old"],
+      ["engine_config", "engine-new"],
+      ["dusk_estimateGas", "engine-new"],
+    ]);
+
+    mocks.runtimeSendMessage.mockReset();
+    mocks.runtimeSendMessage
+      .mockImplementationOnce(async () => {
+        instance = null;
+        generation = 3;
+        throw new Error("The message port closed");
+      })
+      .mockResolvedValueOnce({ result: true }) // engine_config on generation 3
+      .mockResolvedValueOnce({ result: { isUnlocked: false } }); // retried engine_status
+    ensureHost.mockImplementation(async () => {
+      if (!instance) instance = "engine-gen3";
+      return generation;
+    });
+
+    await expect(bridge.getEngineStatusStrict()).resolves.toMatchObject({ isUnlocked: false, hostGeneration: 3 });
   });
 
   it("classifies every method in src/engine/methods.js without importing engine code into policy", async () => {

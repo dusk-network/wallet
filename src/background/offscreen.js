@@ -8,6 +8,7 @@ import {
   runtimeGetContexts,
   runtimeGetURL,
   runtimeSendMessage,
+  tabsQuery,
 } from "../platform/extensionApi.js";
 import { createEngineBridge, withTimeout } from "./engineBridge.js";
 
@@ -34,6 +35,7 @@ const ext = getExtensionApi();
 
 async function hasOffscreenDocument() {
   const offscreenUrl = runtimeGetURL(OFFSCREEN_PATH);
+  if (!offscreenUrl) return false;
 
   // Chrome 114+ has runtime.getContexts() which can detect OFFSCREEN_DOCUMENT.
   try {
@@ -46,17 +48,23 @@ async function hasOffscreenDocument() {
     // ignore and fall back
   }
 
-  // Fallback for older Chrome versions: use Service Worker Clients API.
-  // An offscreen document has frameType "none", whereas a copy of offscreen.html
-  // opened in a browser tab has frameType "top-level".
+  // Fallback for Chrome 109–113: Chromium reports frameType "top-level" for
+  // both an offscreen document and offscreen.html opened in a browser tab.
+  // Subtracting open tabs at the same URL isolates the non-tab offscreen client.
   try {
     const matchedClients = await clients.matchAll({
       type: "window",
       includeUncontrolled: true,
     });
-    return matchedClients.some(
-      (c) => c.url === offscreenUrl && c.frameType === "none"
-    );
+    const offscreenClients = matchedClients.filter((c) => c.url === offscreenUrl);
+    if (!offscreenClients.length) return false;
+    try {
+      const openTabs = await tabsQuery({ url: [offscreenUrl] });
+      if (Array.isArray(openTabs)) return offscreenClients.length > openTabs.length;
+    } catch {
+      // tabs.query unavailable; fall back to client presence.
+    }
+    return true;
   } catch {
     return false;
   }
@@ -118,13 +126,19 @@ async function ensureOffscreenDocument() {
     if (!offscreenCreating) {
       offscreenCreating = (async () => {
         engineInstanceId = null;
-        await offscreenCreateDocument({
-          url: OFFSCREEN_PATH,
-          reasons: ["BLOBS"],
-          justification:
-            "Run Dusk wallet engine that requires Blob URLs (URL.createObjectURL) for sandbox worker.",
-        });
-        offscreenHostGeneration += 1;
+        try {
+          await offscreenCreateDocument({
+            url: OFFSCREEN_PATH,
+            reasons: ["BLOBS"],
+            justification:
+              "Run Dusk wallet engine that requires Blob URLs (URL.createObjectURL) for sandbox worker.",
+          });
+          offscreenHostGeneration += 1;
+        } catch (err) {
+          if (!/only a single offscreen document/i.test(err?.message ?? String(err))) {
+            throw err;
+          }
+        }
       })();
     }
     try {

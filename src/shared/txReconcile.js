@@ -100,8 +100,7 @@ export async function reconcileTxPresence(hash, { preserveRemoved = false, execu
       ...finalized, status, error: error || undefined,
       executedAt: now,
       lastCheckedAt: now,
-      reservationStatus: isShieldedTxMeta(meta) ? "spent" : meta.reservationStatus,
-      reservationUpdatedAt: isShieldedTxMeta(meta) ? now : meta.reservationUpdatedAt,
+      ...(isShieldedTxMeta(meta) ? { reservationStatus: "spent", reservationUpdatedAt: now } : {}),
     });
     return { status, ok: !failed, origin, nodeUrl, error, ...finalized, ...afterAll(stored) };
   }
@@ -237,12 +236,21 @@ export async function recordTxEvent(message, options) {
     if (message.type === "DUSK_TX_UNKNOWN") {
       const meta = await getTxMeta(hash);
       preserveRemoved = meta?.status === "removed" || meta?.recoveryReason === "removed_unconfirmed";
-      await patchStored(hash, {
-        status: meta?.status === "removed" ? "removed" : "unknown",
-        lastCheckedAt: Date.now(),
-        reservationStatus: meta?.status !== "removed" && isShieldedTxMeta(meta) ? "pending" : meta?.reservationStatus,
-        recoveryReason: preserveRemoved ? meta?.recoveryReason : String(message.reason || "watcher_timeout"),
-      }, { ...options, existingOnly: true });
+      if (meta) {
+        await patchStored(hash, {
+          status: meta.status === "removed" ? "removed" : "unknown",
+          lastCheckedAt: Date.now(),
+          ...(meta.status !== "removed" && isShieldedTxMeta(meta) ? { reservationStatus: "pending" } : {}),
+          recoveryReason: preserveRemoved ? meta.recoveryReason : String(message.reason || "watcher_timeout"),
+        }, {
+          ...options,
+          existingOnly: true,
+          onlyIf: (stored) =>
+            stored.status === meta.status &&
+            stored.prePropagateAttemptId === meta.prePropagateAttemptId &&
+            !isPrePropagateInFlight(hash),
+        });
+      }
     }
     const executionOnly = preserveRemoved && message.type === "DUSK_TX_UNKNOWN" && message.reason === "watcher_unavailable";
     const { status, error, ok } = await reconcileTxPresence(hash, { ...options, preserveRemoved, executionOnly });

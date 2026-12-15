@@ -228,6 +228,17 @@ export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, 
     current[hash] = terminal && weaker
       ? { ...prev, lastCheckedAt: patch.lastCheckedAt ?? prev.lastCheckedAt }
       : { ...prev, ...nextPatch };
+    // Derive terminal shielded reservation state from the live stored record
+    // under the lock so a concurrent putTxMeta and reconciliation lookup never
+    // erase reservationStatus: "spent".
+    const nextRecord = current[hash];
+    const nextTerminal = nextRecord.status === "executed" || nextRecord.status === "failed";
+    const nextShielded = nextRecord.privacy === "shielded" ||
+      (Array.isArray(nextRecord.pendingNullifiers) && nextRecord.pendingNullifiers.length > 0);
+    if (nextTerminal && nextShielded) {
+      nextRecord.reservationStatus = "spent";
+      nextRecord.reservationUpdatedAt = nextRecord.reservationUpdatedAt ?? nextRecord.executedAt ?? Date.now();
+    }
     // Its signed bytes, and the claim of the attempt that kept it before its
     // hand-over, last only while nothing says the node had it.
     if (!["unknown", "unsent"].includes(current[hash].status)) {

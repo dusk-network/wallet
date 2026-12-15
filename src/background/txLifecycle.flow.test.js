@@ -2294,19 +2294,29 @@ describe("background Phoenix tx lifecycle flow", () => {
   });
 
   // Personal Send starts the watcher in engine/methods.js before sendCommands.js
-  // calls putTxMeta; an early authoritative DUSK_TX_EXECUTED failure must persist
-  // its error and block height so the subsequent putTxMeta merges them cleanly.
-  it("preserves early DUSK_TX_EXECUTED failure evidence before personal Send putTxMeta lands", async () => {
+  // calls putTxMeta; an early authoritative DUSK_TX_EXECUTED failure must preserve
+  // its error, block height, and shielded reservationStatus: "spent" even when
+  // putTxMeta lands mid-way through the watcher's node reconciliation lookup.
+  it("preserves early DUSK_TX_EXECUTED failure evidence and shielded spent reservation when putTxMeta lands mid-reconcile", async () => {
     const hash = "5".repeat(64);
-    mocks.classifyTxPresence.mockResolvedValueOnce({
-      state: "executed_failed",
+    let releaseLookup;
+    mocks.classifyTxPresence.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        releaseLookup = () => resolve({
+          state: "executed_failed",
+          error: "OutOfGas",
+          tx: { id: hash, blockHeight: "42" },
+        });
+      })
+    );
+    const pendingEvent = sendEngineEvent({
+      type: "DUSK_TX_EXECUTED",
+      hash,
+      ok: false,
       error: "OutOfGas",
-      tx: { id: hash, blockHeight: "42" },
+      blockHeight: "42",
     });
-    await expect(
-      sendEngineEvent({ type: "DUSK_TX_EXECUTED", hash, ok: false, error: "OutOfGas", blockHeight: "42" })
-    ).resolves.toEqual({ ok: true });
-    await waitForStatus(hash, "failed");
+    await vi.waitFor(() => expect(releaseLookup).toBeTypeOf("function"));
 
     const { putTxMeta } = await import("../shared/txStore.js");
     await putTxMeta(hash, {
@@ -2319,11 +2329,42 @@ describe("background Phoenix tx lifecycle flow", () => {
       reservationStatus: "pending",
       submittedAt: Date.now(),
     });
+    releaseLookup();
+    await expect(pendingEvent).resolves.toEqual({ ok: true });
+    await waitForStatus(hash, "failed");
     await expect(getTxMeta(hash)).resolves.toMatchObject({
       status: "failed",
       error: "OutOfGas",
       blockHeight: "42",
       reservationStatus: "spent",
+      reservationUpdatedAt: expect.any(Number),
     });
+  });
+
+  it("does not let DUSK_TX_UNKNOWN overwrite recoveryReason while a pre-propagate send is in flight", async () => {
+    const hash = "4".repeat(64);
+    const { markPrePropagateInFlight, putTxMeta } = await import("../shared/txStore.js");
+    await putTxMeta(hash, {
+      walletId: "acct0",
+      origin: "https://dapp.example",
+      nodeUrl: "https://testnet.nodes.dusk.network",
+      status: "unknown",
+      recoveryReason: "handover_unclear",
+      submittedAt: Date.now(),
+    }, { attemptId: "att-1" });
+    mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
+    const end = markPrePropagateInFlight(hash);
+    try {
+      await expect(
+        sendEngineEvent({ type: "DUSK_TX_UNKNOWN", hash, reason: "watcher_unavailable" })
+      ).resolves.toEqual({ ok: true });
+      await expect(getTxMeta(hash)).resolves.toMatchObject({
+        status: "unknown",
+        recoveryReason: "handover_unclear",
+        prePropagateAttemptId: "att-1",
+      });
+    } finally {
+      end();
+    }
   });
 });
