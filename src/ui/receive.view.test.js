@@ -621,6 +621,85 @@ describe("the requests made here", () => {
     });
   });
 
+  it("persists requests when copied via Copy payment link and copies canonical shielded links from saved cards", async () => {
+    const state = { receive: { tab: "shielded", requestOpen: true, amountDusk: "0.75", memo: "Shielded invoice" } };
+    await draw(state);
+    expect(shown()).toEqual([]);
+
+    const expectedShielded = `https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ADDRESS}&amount=0.75&memo=Shielded+invoice&network=testnet`;
+    const copied = await copiedBy(requestLinkCopy());
+    expect(copied).toBe(expectedShielded);
+    await vi.waitFor(() => expect(shown()).toHaveLength(1));
+    expect(items[KEY][ACCOUNT]).toEqual([expect.objectContaining({ lux: "750000000", memo: "Shielded invoice", network: "testnet", to: ADDRESS })]);
+
+    const fromSavedCard = await copiedBy(linkCopyOf(rows()[0]));
+    expect(fromSavedCard).toBe(expectedShielded);
+    expect(readPaymentLink(fromSavedCard, { network: "dusk:2" })).toMatchObject({
+      link: { to: ADDRESS, lux: 750_000_000n, memo: "Shielded invoice", chainId: "dusk:2" },
+    });
+  });
+
+  it("binds copying, confirmation, and storage to the same live validated request across debounce and async clipboard writes", async () => {
+    items[KEY] = { [ACCOUNT]: [kept({ id: "paid-a", lux: "10000000", memo: "Paid A" })] };
+    const entries = [paidIn("a1".repeat(32), "10000000", "Paid A", T0 + HOUR)];
+    const state = {
+      receive: { tab: "public", requestOpen: true, amountDusk: "0.01", memo: "Paid A" },
+      activity: { key: activityKey(unlocked), entries, names: new Map() },
+    };
+    await draw(state);
+    await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Paid"]));
+    const form = () => dom.document.body.querySelector(".receive-request");
+    const fields = () => form().querySelectorAll(".advanced-body input");
+
+    // 1. Paid-request confirmation for A binds to A's snapshot even if inputs mutate without an input event,
+    // and closes as soon as the user edits to B via input.
+    await click(requestLinkCopy());
+    expectAskedPaid(askedIn(form()));
+    fields()[0].value = "7.7";
+    fields()[1].value = "Mutated";
+    form().querySelector(".request-paid-ask button").click();
+    await settle();
+    expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(link("0.01", "Paid A"));
+    expect(items[KEY][ACCOUNT]).toHaveLength(1);
+    fields()[0].value = "0.01";
+    fields()[1].value = "Paid A";
+    dom.clipboard.writeText.mockClear();
+
+    await click(requestLinkCopy());
+    expectAskedPaid(askedIn(form()));
+    typeInto(fields()[0], "2.5");
+    typeInto(fields()[1], "Fresh B");
+    expect(askedIn(form())).toBe("");
+
+    // 2. Clicking Copy payment link immediately during the 100ms debounce uses the new edited values (2.5 / Fresh B), never stale 0.01 / Paid A.
+    // 3. Editing the form and letting its debounce commit while copyToClipboard is awaiting still persists Fresh B (matching clipboard), never Later C.
+    let resolveClipboard;
+    dom.clipboard.writeText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClipboard = resolve;
+        })
+    );
+    requestLinkCopy().click();
+    expect(dom.clipboard.writeText).toHaveBeenCalledTimes(1);
+    expect(dom.clipboard.writeText.mock.lastCall[0]).toBe(link("2.5", "Fresh B"));
+
+    typeInto(fields()[0], "9.9");
+    typeInto(fields()[1], "Later C");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    resolveClipboard();
+    await vi.waitFor(() => expect(items[KEY][ACCOUNT]).toHaveLength(2));
+    expect(items[KEY][ACCOUNT].map(({ lux, memo }) => ({ lux, memo }))).toContainEqual({ lux: "2500000000", memo: "Fresh B" });
+    expect(items[KEY][ACCOUNT].map(({ memo }) => memo)).not.toContain("Later C");
+
+    // 4. Editing to an invalid amount and clicking immediately during the 100ms debounce copies and persists nothing.
+    dom.clipboard.writeText.mockClear();
+    typeInto(fields()[0], "not-a-number");
+    await click(requestLinkCopy());
+    expect(dom.clipboard.writeText).not.toHaveBeenCalled();
+    expect(items[KEY][ACCOUNT]).toHaveLength(2);
+  });
+
   // Sofía's, in the app: Copy request on an invoice paid already, the form still filled in, made a second
   // request with the same invoice number, Waiting, which a client could pay again. Then Sofía's, Nandini's, Marek's
   // and Chen's: copying or sharing it said only "Copied", and the one toast that said more hid under Android's

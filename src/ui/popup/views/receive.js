@@ -108,6 +108,7 @@ export function receiveView(ov, { state, actions } = {}) {
       r.amountDusk = amountInput.value;
       r.memo = memoInput.value;
       r.tab = next;
+      r.asking = null;
       actions?.render?.().catch(() => {});
     },
   });
@@ -189,18 +190,49 @@ export function receiveView(ov, { state, actions } = {}) {
   const requestsHost = h("div", { class: "receive-requests-host" });
   const drawRequests = () =>
     requestsHost.replaceChildren(...[requestsSection(ov, { state, actions, message: (request) => listedRequest(request)?.text ?? "", share: isTauriMobileLike() ? shareKept : null })].filter(Boolean));
+  // Flush any pending input debounce so actions always read the live form fields.
+  const flushUpdate = () => {
+    if (!t) return;
+    clearTimeout(t);
+    t = 0;
+    update();
+  };
   // What the form asks, as the list keeps a request.
   const askedNow = () => ({ lux: curLux, memo: curMemo, network: requestNetwork(ov), to: curRecipient });
-  // When the request the form holds was paid, where it's one paid already; else null.
-  const paidNow = () => (wantRequest ? paidAtOf(state, askedNow()) : null);
+  // What Share and Copy give for a request, in both wallets' words
+  // (app-core's requestMessage): who asks, what for, on which test network,
+  // its memo, then the link. Who asks: the profile's verified .dusk name,
+  // else the name given it here, else no one by name.
+  const asker = () => shownName || String(ov?.accountNames?.[String(idx)] ?? "").trim() || null;
+  const requestText = () =>
+    requestMessage({
+      name: asker(),
+      lux: curLux,
+      memo: curMemo,
+      link: curLink,
+      network: testNetworkOf(ov),
+    });
+  // An atomic snapshot of the currently validated form request, used to bind
+  // copying, paid-request confirmation, sharing, QR save, and persistence to
+  // the exact same request even across input debounces or async clipboard writes.
+  const currentFormRequest = () => {
+    flushUpdate();
+    if (!wantRequest || !curLink) return null;
+    return Object.freeze({
+      asked: Object.freeze(askedNow()),
+      appLink: curAppLink,
+      link: curLink,
+      qrValue: curQrValue,
+      text: requestText(),
+    });
+  };
   // Keeps what's asked in the list as it leaves the wallet: copied, shared or
   // downloaded. Sofía's: Copy request link on an invoice paid already made a
   // second, waiting one with its number, which a client could pay again. One
   // paid already is asked of first (paidAsk) and goes as its link, the same
   // one: nothing new is kept (rememberRequest keeps none twice).
-  const keepRequest = () => {
-    if (!wantRequest) return;
-    const asked = askedNow();
+  const keepRequest = (asked) => {
+    if (!asked) return;
     if (paidAtOf(state, asked) !== null) return;
     const saveRequest =
       IS_WEB_BUILD && actions?.send
@@ -217,59 +249,76 @@ export function receiveView(ov, { state, actions } = {}) {
       })
       .catch(() => {});
   };
-
-  // What Share and Copy give for a request, in both wallets' words
-  // (app-core's requestMessage): who asks, what for, on which test network,
-  // its memo, then the link. Who asks: the profile's verified .dusk name,
-  // else the name given it here, else no one by name.
-  const asker = () => shownName || String(ov?.accountNames?.[String(idx)] ?? "").trim() || null;
-  const requestText = () =>
-    requestMessage({
-      name: asker(),
-      lux: curLux,
-      memo: curMemo,
-      link: curLink,
-      network: testNetworkOf(ov),
-    });
+  // Maps copied text back to the exact validated request snapshot that produced it
+  // so an edit while copyToClipboard is awaiting cannot persist a different request.
+  const copySnapshots = new Map();
+  const bindCopyText = (snap, text) => {
+    if (!snap || !text) return "";
+    copySnapshots.set(text, snap.asked);
+    return text;
+  };
+  const keepCopiedRequest = (copied) => {
+    const asked = copySnapshots.get(copied);
+    if (asked) keepRequest(asked);
+  };
+  let confirmedFormSnap = null;
+  const pressWithSnapshot = (snap, btn) => {
+    confirmedFormSnap = snap ?? null;
+    try {
+      btn.pressAnyway();
+    } finally {
+      confirmedFormSnap = null;
+    }
+  };
 
   // A request paid already, given out again from the form or the buttons by
   // the address: asked of first, under the buttons pressed (paidAsk).
   const askFirst = (ask, act) => {
-    const at = paidNow();
+    const snap = currentFormRequest();
+    if (!snap) return false;
+    const at = paidAtOf(state, snap.asked);
     if (at === null) return false;
-    ask.open(act, at);
+    ask.open(act, at, snap);
     return true;
   };
   // The request's copy, which Enter in the memo presses; on once the QR
   // holds a request. On a phone it stays above the keyboard with the field
   // being typed in (keyboard.js), as Send's Review does.
   const copyRequestBtn = copyButton({
-    value: () => (wantRequest ? requestText() : ""),
+    value: () => {
+      const snap = confirmedFormSnap ?? currentFormRequest();
+      return bindCopyText(snap, snap?.text ?? "");
+    },
     label: "Copy request",
     text: "Copy request",
     className: "btn-outline",
     failText: "Copy failed",
     onFail: actions?.showToast,
-    onCopied: keepRequest,
+    onCopied: keepCopiedRequest,
     hold: () => askFirst(formAsk, "copy"),
     attrs: { "data-next": "" },
   });
   // Bare canonical payment link for pasting directly into Send's To field.
   const copyLinkBtn = copyButton({
-    value: () => (wantRequest ? curLink : ""),
+    value: () => {
+      const snap = confirmedFormSnap ?? currentFormRequest();
+      return bindCopyText(snap, snap?.link ?? "");
+    },
     label: "Copy payment link",
     text: "Copy payment link",
     className: "btn-outline",
     failText: "Copy failed",
     onFail: actions?.showToast,
-    onCopied: keepRequest,
+    onCopied: keepCopiedRequest,
     hold: () => askFirst(formAsk, "link"),
   });
   // In the app, the request's own Share, beside its Copy (Chen's and Sofía's:
   // Share sat up by the address, half under the header once the memo was typed).
-  const shareTheRequest = async () => {
-    if (!wantRequest || !curLink) return;
-    if (await shareRequest({ text: requestText(), qrValue: curQrValue, lux: curLux, memo: curMemo, to: curRecipient })) keepRequest();
+  const shareTheRequest = async (snap = currentFormRequest()) => {
+    if (!snap) return;
+    if (await shareRequest({ text: snap.text, qrValue: snap.qrValue, lux: snap.asked.lux, memo: snap.asked.memo, to: snap.asked.to })) {
+      keepRequest(snap.asked);
+    }
   };
   const shareRequestBtn = isTauriMobileLike()
     ? h("button", {
@@ -284,9 +333,9 @@ export function receiveView(ov, { state, actions } = {}) {
   const requestActions = h("div", { class: "btnrow receive-request__actions" }, [copyRequestBtn, copyLinkBtn, shareRequestBtn].filter(Boolean));
   // The form's question, and the one for the buttons by the address, kept with the form through a redraw.
   const formAsk = paidAsk(r, "form", {
-    copy: { verb: "Copy", go: () => copyRequestBtn.pressAnyway() },
-    link: { verb: "Copy", go: () => copyLinkBtn.pressAnyway() },
-    share: { verb: "Share", go: () => shareTheRequest() },
+    copy: { verb: "Copy", go: (snap) => pressWithSnapshot(snap, copyRequestBtn) },
+    link: { verb: "Copy", go: (snap) => pressWithSnapshot(snap, copyLinkBtn) },
+    share: { verb: "Share", go: (snap) => shareTheRequest(snap ?? currentFormRequest()) },
   });
 
   // That a request is filled in, while the form is closed: open, its fields say what it asks.
@@ -394,24 +443,27 @@ export function receiveView(ov, { state, actions } = {}) {
 
   const qrMenu = h("div", { class: "qr-context-menu", style: "display:none" });
 
-  const downloadCurrentQr = async () => {
-    if (!curQrValue) return;
+  const downloadCurrentQr = async (confirmedSnap = null) => {
+    flushUpdate();
+    const snap = confirmedSnap ?? (wantRequest ? currentFormRequest() : null);
+    const qrValue = snap ? snap.qrValue : curQrValue;
+    if (!qrValue) return;
     try {
       // Named by what it asks and when it was made; a request's picture says what it asks under its code.
       const network = testNetworkOf(ov);
-      const name = wantRequest
-        ? requestFileName({ lux: curLux, memo: curMemo }, { network })
+      const name = snap
+        ? requestFileName({ lux: snap.asked.lux, memo: snap.asked.memo }, { network })
         : stamped(`dusk-${network ? `${network.toLowerCase()}-` : ""}${tab === "shielded" ? "shielded" : "public"}-receive-qr.png`);
-      const opts = wantRequest ? { caption: requestCaption({ lux: curLux, memo: curMemo, to: curRecipient, name: shownName, network }) } : {};
+      const opts = snap ? { caption: requestCaption({ lux: snap.asked.lux, memo: snap.asked.memo, to: snap.asked.to, name: shownName, network }) } : {};
       // The app saves it in the phone's Downloads, and says the name Android gave it; a page, as a download.
-      const saved = isTauriRuntime() ? await saveToDownloads(name, "image/png", new Uint8Array(await (await qrPngBlob(curQrValue, opts)).arrayBuffer())) : false;
+      const saved = isTauriRuntime() ? await saveToDownloads(name, "image/png", new Uint8Array(await (await qrPngBlob(qrValue, opts)).arrayBuffer())) : false;
       if (saved) {
         actions?.showToast?.(`QR saved to Downloads as ${saved}`);
       } else {
-        await downloadQrPng(curQrValue, name, opts);
+        await downloadQrPng(qrValue, name, opts);
         actions?.showToast?.("QR saved");
       }
-      keepRequest();
+      if (snap) keepRequest(snap.asked);
     } catch (e) {
       actions?.showToast?.(e?.message ?? "Couldn't save the QR.", 2500);
     }
@@ -476,13 +528,18 @@ export function receiveView(ov, { state, actions } = {}) {
   // In the app, beside Share: the dusk: link, which a phone with the app opens in its Send.
   const appLinkBtn = isTauriMobileLike()
     ? copyButton({
-        value: () => curAppLink,
+        value: () => {
+          if (confirmedFormSnap) return bindCopyText(confirmedFormSnap, confirmedFormSnap.appLink);
+          flushUpdate();
+          const snap = wantRequest ? currentFormRequest() : null;
+          return snap ? bindCopyText(snap, snap.appLink) : curAppLink;
+        },
         label: "Copy app link",
         text: "Copy app link",
         className: "btn-outline",
         failText: "Copy failed",
         onFail: actions?.showToast,
-        onCopied: keepRequest,
+        onCopied: keepCopiedRequest,
         hold: () => askFirst(rowAsk, "app"),
       })
     : null;
@@ -502,8 +559,8 @@ export function receiveView(ov, { state, actions } = {}) {
     [copyAddress, shareBtn, appLinkBtn, downloadBtn].filter(Boolean)
   );
   const rowAsk = paidAsk(r, "row", {
-    ...(appLinkBtn ? { app: { verb: "Copy", go: () => appLinkBtn.pressAnyway() } } : {}),
-    download: { verb: "Save", go: () => downloadCurrentQr() },
+    ...(appLinkBtn ? { app: { verb: "Copy", go: (snap) => pressWithSnapshot(snap, appLinkBtn) } } : {}),
+    download: { verb: "Save", go: (snap) => downloadCurrentQr(snap ?? null) },
   });
   // While a request is being made, its Copy and Share come first: the
   // address's buttons go below the form, and back above it once it's closed.
@@ -527,11 +584,15 @@ export function receiveView(ov, { state, actions } = {}) {
 
   amountInput.addEventListener("input", () => {
     r.amountDusk = amountInput.value;
+    formAsk.close();
+    rowAsk.close();
     schedule();
   });
 
   memoInput.addEventListener("input", () => {
     r.memo = memoInput.value;
+    formAsk.close();
+    rowAsk.close();
     schedule();
   });
 
@@ -588,6 +649,11 @@ export function receiveView(ov, { state, actions } = {}) {
     }
 
     wantRequest = !!(requestDetails.open && valid && hasReq && curUri);
+    // Dismiss a paid-request confirmation if the form no longer matches the request it asked about.
+    if (r.asking?.payload && (!wantRequest || r.asking.payload.link !== curLink)) {
+      formAsk.close();
+      rowAsk.close();
+    }
 
     // QR encodes the request only when the request panel is open and has content.
     const qrValue = wantRequest ? curUri : curRecipient;
