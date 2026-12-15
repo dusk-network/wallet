@@ -40,7 +40,7 @@ import {
   DAPP_TOMBSTONED_METHODS,
   DAPP_TX_KINDS,
 } from "./providerSurface.js";
-import { getTxEpoch } from "./txStore.js";
+import { getTxEpoch, markPrePropagateInFlight } from "./txStore.js";
 import { signedTxFields, submittedTxMeta, unclearTxMeta } from "./txRecord.js";
 import { normalizeContractId, watchToken, watchNft } from "./assetsStore.js";
 
@@ -1030,6 +1030,12 @@ function submitSend(ctx, { kind, approvalContext, shown, paramsAnswered, overrid
     const executionContext = await assertApprovalContext(approvalContext, shown);
     const finalParams = paramsAnswered(overrides);
     await assertSiteSend(finalParams, passwordFor, executionContext.nodeUrl);
+    // This attempt's claim on the record it keeps before the hand-over: its
+    // refusal drops that record alone, never one an earlier attempt with the
+    // same signed bytes kept (txStore.js). Till its outcome's written, a
+    // look-up in this process writes nothing short of an outcome on it.
+    const attemptId = globalThis.crypto.randomUUID();
+    let releaseInFlight = () => {};
     return executeHooked(executionContext, async () => {
       const idx = executionContext.profileIndex;
       // The engine signs for the chain the node is fixed to now.
@@ -1064,10 +1070,12 @@ function submitSend(ctx, { kind, approvalContext, shown, paramsAnswered, overrid
           const h = String(preHash ?? "");
           if (!h) throw new Error("Missing transaction hash before broadcast");
           const signed = hex && account ? signedTxFields({ hex, nonce, account, profileIndex: pIdx }) : {};
+          releaseInFlight();
+          releaseInFlight = markPrePropagateInFlight(h);
           const persisted = await putTxMeta(
             h,
             unclearTxMeta(finalParams, { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx }, { ...callExtras, ...signed }),
-            { epoch: txEpoch }
+            { epoch: txEpoch, attemptId }
           );
           if (persisted === false) throw new Error("Could not persist transaction before broadcast");
           preRecordedHash = h;
@@ -1081,7 +1089,7 @@ function submitSend(ctx, { kind, approvalContext, shown, paramsAnswered, overrid
         result = await engineCall("dusk_sendTransaction", engineParams);
       } catch (error) {
         if (error?.data?.sent === false && preRecordedHash && typeof dropUnclearTxMeta === "function") {
-          await dropUnclearTxMeta(preRecordedHash, { epoch: txEpoch }).catch(() => {});
+          await dropUnclearTxMeta(preRecordedHash, { epoch: txEpoch, attemptId }).catch(() => {});
         }
         // If broadcast failed ambiguously with a known tx hash, persist an unclear
         // Activity record (with signed bytes & connectRequestId) so the user can see
@@ -1133,7 +1141,7 @@ function submitSend(ctx, { kind, approvalContext, shown, paramsAnswered, overrid
       // Handed over: its approval's tab goes.
       sendOutcome(shown.rid);
       return response;
-    });
+    }).finally(() => releaseInFlight());
   }).catch(sayFailed);
 }
 

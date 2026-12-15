@@ -175,7 +175,14 @@ vi.mock("./pending.js", () => ({
 }));
 vi.mock("./txNotify.js", () => ({ notifyTxSubmitted }));
 // The transaction store's reset count when a send begins.
-vi.mock("../shared/txStore.js", () => ({ putTxMeta, patchTxMeta, dropUnclearTxMeta, getTxEpoch: async () => 7 }));
+// The marks of a send being handed over are the store's own (in memory).
+vi.mock("../shared/txStore.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  putTxMeta,
+  patchTxMeta,
+  dropUnclearTxMeta,
+  getTxEpoch: async () => 7,
+}));
 vi.mock("../shared/assetsStore.js", () => ({
   normalizeContractId,
   watchToken,
@@ -212,7 +219,7 @@ function connectDefaultAccountWithVault() {
 }
 
 describe("background rpc handler", () => {
-  let handleRpc, keepBeforePropagate;
+  let handleRpc, keepBeforePropagate, isPrePropagateInFlight;
   const askDapp = (method, params) => handleRpc(DAPP, { method, params });
 
   beforeEach(async () => {
@@ -231,6 +238,7 @@ describe("background rpc handler", () => {
     vi.clearAllMocks();
     vi.resetModules();
     ({ handleRpc, keepBeforePropagate } = await import("./rpc.js"));
+    ({ isPrePropagateInFlight } = await import("../shared/txStore.js"));
   });
 
   it("dusk_getCapabilities is public, and says the wallet's version and network only to a connected site", async () => {
@@ -1548,6 +1556,8 @@ describe("background rpc handler", () => {
       engineCall.mockImplementation(usualEngine);
       // A write this file's other tests would find waiting, where a test's engine never asked by its ID.
       putTxMeta.mockReset();
+      patchTxMeta.mockReset();
+      dropUnclearTxMeta.mockReset();
     });
 
     it("crosses to the engine as a one-off ID, never a function, and keeps it signed before the hand-over, then as sent", async () => {
@@ -1571,7 +1581,7 @@ describe("background rpc handler", () => {
       await expect(send()).resolves.toEqual({ hash: HASH, nonce: "5" });
       expect(order).toEqual(["kept", "handed over"]);
       expect(putTxMeta).toHaveBeenCalledTimes(1);
-      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7, attemptId: expect.any(String) });
       expect(patchTxMeta).toHaveBeenCalledTimes(1);
       expect(patchTxMeta).toHaveBeenCalledWith(HASH, expect.objectContaining({ status: "submitted", origin: DAPP, walletId: "acct0", nonce: "5" }), { epoch: 7 });
       expect(dropUnclearTxMeta).not.toHaveBeenCalled();
@@ -1601,8 +1611,10 @@ describe("background rpc handler", () => {
       });
 
       await expect(send()).rejects.toMatchObject({ data: { sent: false } });
-      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
-      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7 });
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7, attemptId: expect.any(String) });
+      // By the attempt that kept it alone (txStore.js).
+      const [[, , { attemptId }]] = putTxMeta.mock.calls;
+      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7, attemptId });
       expect(patchTxMeta).not.toHaveBeenCalled();
     });
 
@@ -1616,7 +1628,7 @@ describe("background rpc handler", () => {
       });
 
       await expect(send()).rejects.toMatchObject({ data: { sent: false } });
-      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7 });
+      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7, attemptId: putTxMeta.mock.calls[0][2].attemptId });
     });
 
     it.each([
@@ -1630,7 +1642,7 @@ describe("background rpc handler", () => {
 
       await expect(send()).rejects.toThrow();
       expect(putTxMeta).toHaveBeenCalledTimes(1);
-      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7, attemptId: expect.any(String) });
       expect(dropUnclearTxMeta).not.toHaveBeenCalled();
       expect(patchTxMeta).not.toHaveBeenCalled();
     });
@@ -1666,6 +1678,47 @@ describe("background rpc handler", () => {
       await expect(send()).resolves.toEqual({ hash: HASH, nonce: "5" });
       expect(putTxMeta).toHaveBeenCalledTimes(1);
       expect(patchTxMeta).toHaveBeenCalledWith(HASH, expect.objectContaining({ status: "submitted" }), { epoch: 7 });
+    });
+
+    // Each attempt claims the record it keeps by an ID of its own (txStore.js): a retry's refusal, with the very same
+    // signed bytes as an earlier attempt whose answer was lost, never drops that one's.
+    it("keeps each attempt's record by an attempt of its own, and drops by it alone", async () => {
+      engineSends(async (params) => {
+        await keepBeforePropagate({ id: params._prePropagateId, ...SIGNED });
+        throw wentNowhere();
+      });
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+
+      const attempts = putTxMeta.mock.calls.map(([, , opts]) => opts.attemptId);
+      expect(new Set(attempts).size).toBe(2);
+      expect(dropUnclearTxMeta.mock.calls).toEqual(attempts.map((attemptId) => [HASH, { epoch: 7, attemptId }]));
+    });
+
+    // While it's being handed over, a look-up in the background writes nothing short of an outcome on it
+    // (txReconcile.js): marked in memory from before it's kept till its outcome is written, and never after.
+    it.each([
+      ["it went", () => ({ hash: HASH, nonce: "5" }), "submitted"],
+      ["nothing went", () => { throw wentNowhere(); }, "dropped"],
+      ["its answer was lost", () => { throw Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash: HASH } }); }, "kept"],
+    ])("marks it as being handed over till its outcome's written, where %s", async (_scenario, outcome, written) => {
+      const marked = [];
+      putTxMeta.mockImplementationOnce(async () => {
+        marked.push(["kept", isPrePropagateInFlight(HASH)]);
+        return true;
+      });
+      patchTxMeta.mockImplementationOnce(async () => marked.push(["submitted", isPrePropagateInFlight(HASH)]));
+      dropUnclearTxMeta.mockImplementationOnce(async () => marked.push(["dropped", isPrePropagateInFlight(HASH)]));
+      engineSends(async (params) => {
+        expect(isPrePropagateInFlight(HASH)).toBe(false);
+        await keepBeforePropagate({ id: params._prePropagateId, ...SIGNED });
+        marked.push(["handing over", isPrePropagateInFlight(HASH)]);
+        return outcome();
+      });
+
+      await send().catch(() => {});
+      expect(marked).toEqual([["kept", true], ["handing over", true], ...(written === "kept" ? [] : [[written, true]])]);
+      expect(isPrePropagateInFlight(HASH)).toBe(false);
     });
 
     it("keeps nothing for an ID it never gave, nor one a site planted in its request", async () => {

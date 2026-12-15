@@ -2078,11 +2078,12 @@ describe("background Phoenix tx lifecycle flow", () => {
       "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
     const HASH = "5e".repeat(32);
     const SIGNED = { hash: HASH, hex: "c0ffee", nonce: "42", account: "acct0", profileIndex: 0 };
-    const askToSend = () => sendBackgroundMessage(
-      { type: "DUSK_RPC_REQUEST", id: "send-1", request: { method: "dusk_sendTransaction", params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" } } },
+    const askToSend = (id = "send-1") => sendBackgroundMessage(
+      { type: "DUSK_RPC_REQUEST", id, request: { method: "dusk_sendTransaction", params: { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1" } } },
       fromSite
     );
     const keepAsk = (params) => ({ type: "DUSK_ENGINE_PRE_PROPAGATE", id: params._prePropagateId, engineInstanceId: "engine-1", ...SIGNED });
+    const refused = () => Object.assign(new Error("Insufficient balance"), { data: { sent: false } });
     // The engine's side of the send, as runtime.js and walletEngine.js's submit run it.
     const engineSends = (handOver) => engineCall.mockImplementation(async (method, params) => (method === "dusk_sendTransaction" ? handOver(params) : true));
     const keptAsSigned = {
@@ -2097,6 +2098,9 @@ describe("background Phoenix tx lifecycle flow", () => {
 
     afterEach(() => {
       engineCall.mockReset();
+      mocks.classifyTxPresence.mockReset();
+      mocks.handedOverState.mockReset();
+      mocks.handedOverState.mockImplementation(async () => ({ state: "unknown" }));
     });
 
     it.each([
@@ -2164,5 +2168,128 @@ describe("background Phoenix tx lifecycle flow", () => {
       await expect(askToSend()).resolves.toMatchObject({ error: expect.any(Object) });
       await expect(getTxMeta(HASH)).resolves.toMatchObject(keptAsSigned);
     });
+
+    // Locked and opened again, a site asks for the same send again: its nonce read anew, the engine signs the very same
+    // bytes, under the same hash, as an attempt whose answer was lost. That one may have gone: a refusal of the retry
+    // drops the retry's alone, never the record the first attempt kept.
+    it("keeps an earlier attempt's record, its answer lost, where a retry with the very same signed bytes is refused", async () => {
+      engineSends(async (params) => {
+        await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+        throw Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash: HASH } });
+      });
+      await expect(askToSend()).resolves.toMatchObject({ error: { data: { sent: "unknown" } } });
+      const first = await getTxMeta(HASH);
+      expect(first).toMatchObject(keptAsSigned);
+
+      engineSends(async (params) => {
+        await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+        throw refused();
+      });
+      await expect(askToSend("send-2")).resolves.toMatchObject({ error: { data: { sent: false } } });
+      await expect(getTxMeta(HASH)).resolves.toEqual(first);
+    });
+
+    // Another window's look-up (the web wallet's tab, as its Connect window sends) found it absent meanwhile: still the
+    // attempt's own, dropped at the engine's refusal.
+    it("drops what it kept at the engine's refusal though another window's look-up found it absent meanwhile", async () => {
+      const { patchTxMeta } = await import("../shared/txStore.js");
+      engineSends(async (params) => {
+        await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+        await patchTxMeta(HASH, { status: "unsent", recoveryReason: "not_reached", lastCheckedAt: 2 });
+        throw refused();
+      });
+
+      await expect(askToSend()).resolves.toMatchObject({ error: { data: { sent: false } } });
+      await expect(getTxMeta(HASH)).resolves.toBeNull();
+    });
+
+    // The popup looks each send on its way up as it opens, and every 10 s (app.js lookUpSends): one being handed over
+    // is among them, and the node doesn't have it yet.
+    describe("looked up by the popup as it's handed over", () => {
+      const recheck = () => sendBackgroundMessage({ type: "DUSK_UI_RECHECK_TX", hash: HASH }, fromWallet);
+      const lookedUp = () => vi.waitFor(() => expect(mocks.handedOverState).toHaveBeenCalled());
+
+      beforeEach(() => {
+        mocks.classifyTxPresence.mockResolvedValue({ state: "not_found" });
+      });
+
+      it("is said Not sent yet by no look-up meanwhile, so the engine's refusal still drops it", async () => {
+        mocks.handedOverState.mockResolvedValue({ state: "absent" });
+        engineSends(async (params) => {
+          await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+          await expect(recheck()).resolves.toMatchObject({ result: { status: "unknown" } });
+          expect(mocks.handedOverState).toHaveBeenCalled();
+          await expect(getTxMeta(HASH)).resolves.toMatchObject(keptAsSigned);
+          throw refused();
+        });
+
+        await expect(askToSend()).resolves.toMatchObject({ error: { data: { sent: false } } });
+        await expect(getTxMeta(HASH)).resolves.toBeNull();
+      });
+
+      it("is never said Not sent yet, once it went, by a look-up begun before it did", async () => {
+        const lookup = Promise.withResolvers();
+        mocks.handedOverState.mockImplementationOnce(() => lookup.promise);
+        let lookingUp = null;
+        engineSends(async (params) => {
+          await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+          lookingUp = recheck();
+          await lookedUp();
+          return { hash: HASH, nonce: "42" };
+        });
+
+        await expect(askToSend()).resolves.toMatchObject({ result: { hash: HASH, nonce: "42" } });
+        await expect(getTxMeta(HASH)).resolves.toMatchObject({ status: "submitted" });
+        // What the node said before it went: nowhere, its nonce unused.
+        lookup.resolve({ state: "absent" });
+        await expect(lookingUp).resolves.toMatchObject({ result: { status: "submitted" } });
+        const sent = await getTxMeta(HASH);
+        expect(sent).toMatchObject({ status: "submitted", walletId: "acct0", origin, account: "acct0", nonce: "42" });
+        expect(sent.recoveryReason).toBeUndefined();
+      });
+
+      it("is brought back by no look-up begun before the engine's refusal dropped it", async () => {
+        const lookup = Promise.withResolvers();
+        mocks.handedOverState.mockImplementationOnce(() => lookup.promise);
+        let lookingUp = null;
+        engineSends(async (params) => {
+          await expect(sendBackgroundMessage(keepAsk(params), fromEngine)).resolves.toEqual({ ok: true });
+          lookingUp = recheck();
+          await lookedUp();
+          throw refused();
+        });
+
+        await expect(askToSend()).resolves.toMatchObject({ error: { data: { sent: false } } });
+        await expect(getTxMeta(HASH)).resolves.toBeNull();
+        lookup.resolve({ state: "absent" });
+        await expect(lookingUp).resolves.toMatchObject({ result: { status: "unknown" } });
+        await expect(getTxMeta(HASH)).resolves.toBeNull();
+      });
+    });
+  });
+
+  // A look-up's outcome comes for a record gone meanwhile (its wallet removed): nothing is brought back, which would
+  // list without its wallet, network or kind.
+  it("brings back no record whose look-up's outcome comes after it went", async () => {
+    const hash = "7".repeat(64);
+    await seedTxMeta(hash, { walletId: "acct0" });
+    const lookup = Promise.withResolvers();
+    mocks.classifyTxPresence.mockImplementationOnce(() => lookup.promise);
+    const lookingUp = sendBackgroundMessage({ type: "DUSK_UI_RECHECK_TX", hash });
+    await vi.waitFor(() => expect(mocks.classifyTxPresence).toHaveBeenCalled());
+    const { forgetWalletTxs } = await import("../shared/txStore.js");
+    await forgetWalletTxs("acct0");
+
+    lookup.resolve({ state: "executed_success", tx: { id: hash } });
+    await expect(lookingUp).resolves.toMatchObject({ result: { status: "executed" } });
+    await expect(getTxMeta(hash)).resolves.toBeNull();
+  });
+
+  it.each(["DUSK_TX_UNKNOWN", "DUSK_TX_EXECUTED"])("brings back no record a watcher's late %s comes for", async (type) => {
+    const hash = "6".repeat(64);
+    mocks.classifyTxPresence.mockResolvedValueOnce({ state: "not_found" });
+    await expect(sendEngineEvent({ type, hash, ok: true, reason: "watcher_timeout" })).resolves.toEqual({ ok: true });
+    await waitForStatus(hash, type === "DUSK_TX_EXECUTED" ? "executed" : "unknown");
+    await expect(getTxMeta(hash)).resolves.toBeNull();
   });
 });
