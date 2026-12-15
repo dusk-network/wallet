@@ -21,6 +21,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Moved to the TypeScript core packages (`@dusk-network/primitives`, `provider-wire`, `contracts`, `protocols`, `networks` 0.6.0) for the Connect wire, Dusk names, Sozu reads and payment links.
 - Read a payment link pasted in Send only on its own: a shared request's whole message is refused with "Paste the payment link alone".
 
+### Removed
+
+- Removed the wallet's own copy of the Connect wire protocol.
+
 ### Security
 
 - Fenced send and resend commands against lock/reopen and engine-reload races across web, extension, and Tauri by capturing status/session synchronously before pre-command awaits (`localBus.js`), preserving unlock/host generations across `engineBridge.js`, and enforcing them in `sendCommands.js` and `walletEngine.js` `rebroadcastTx()`, plus web session-ownership fencing on send-password commands (`localBus.js`).

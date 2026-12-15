@@ -22,7 +22,7 @@ import { mountNotificationApp } from "../ui/notification/app.js";
 import { requestHead, siteChip } from "../ui/notification/parts.js";
 import { localSend, teardownWebPageSync, webConnectBackend as backend } from "../wallet/localBus.js";
 import { createWebConnectHost } from "./connectHost.js";
-import { randomHex16 } from "./connectProtocol.js";
+import { randomHex16 } from "@dusk-network/provider-wire";
 import { CONNECT_TEXT, DISCONNECTED, startConnectResponder } from "./connectResponder.js";
 import { WEB_TABS_CHANNEL, currentWebVaultRevision, hasRawVault, readWebResetEpoch, requireWebMultiTabCapabilities } from "./session.js";
 
