@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { networks, routes } from "@dusk-network/networks";
 import { GAS_PRICE_BUSY } from "@dusk-network/app-core/gas";
 import {
+  LINK_ALONE,
   LINK_BAD_ADDRESS,
   LINK_BAD_AMOUNT,
   LINK_MEMO_LINE_BREAK,
@@ -20,12 +21,12 @@ import {
 import { bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
 import { TX_KIND } from "../shared/constants.js";
 import { isAccount } from "@dusk-network/app-core/account";
-import { duskNamesOwners, lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
+import { lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
 import fixtures from "../shared/fixtures/duskevm-bridge-calls.json";
 import { entryOf } from "../shared/fixtures/rows.js";
 import { noteChainId } from "../shared/nodeNetwork.js";
 import { blockedRecipient } from "../shared/recipientBlocklist.js";
-import { readPastedRequest, readRequestLink } from "./lib/requestLink.js";
+import { readRequestLink } from "./lib/requestLink.js";
 import { shortfallText } from "./lib/shortfall.js";
 import { fakeEvent, installFakeDom, isShown, pastClickGuard, settle, typeInto, visibleText } from "./testing/fakeDom.js";
 import { parseDuskQrPayload } from "./components/QrScanModal.js";
@@ -59,7 +60,6 @@ vi.mock("@dusk-network/app-core/account", async (importOriginal) => ({
 }));
 vi.mock("../shared/duskNames.js", async (importOriginal) => ({
   ...(await importOriginal()),
-  duskNamesOwners: vi.fn(async () => new Map()),
   lookupDuskName: vi.fn(),
   lookupPrimaryName: vi.fn(async () => null),
 }));
@@ -115,8 +115,6 @@ beforeEach(() => {
   lookupPrimaryName.mockImplementation(async () => null);
   isAccount.mockReset();
   isAccount.mockReturnValue(true);
-  duskNamesOwners.mockReset();
-  duskNamesOwners.mockImplementation(async () => new Map());
   lookupDuskName.mockReset();
   lookupDuskName.mockImplementation((input) => {
     const key = String(input).trim().toLowerCase();
@@ -2131,16 +2129,7 @@ describe("a request link", () => {
   const paste = (form, text) => form.to.dispatchEvent(fakeEvent("paste", { clipboardData: { getData: () => text } }));
 
   // What Send says of a link or a paste it refuses: app-core's words for it, as read for this wallet's network.
-  const refusedAs = (text) => readPastedRequest(text, overview().nodeUrl)?.problem;
-  // A paste refused for what its message says against its link (readPastedRequest: app-core's reading, for all three
-  // wallets): that part, with the message's value and the link's each in its place; and the refusal Send says, with
-  // what the message says (`said`, written here as the words show it) after "message" and what its link has after
-  // "link", in app-core's words for it.
-  const disagreement = (text, disagrees, { said = [disagrees.message, disagrees.link], owners } = {}) => {
-    const read = readPastedRequest(text, overview().nodeUrl, owners ? { owners } : {});
-    expect(read?.disagrees, text).toEqual(disagrees);
-    return sides(["message", said[0]], ["link", said[1]], read.problem);
-  };
+  const refusedAs = (text) => readRequestLink(text, overview().nodeUrl)?.problem;
 
   it("fills Send in when it's pasted, the https link as the dusk: one, in the browser's separators", async () => {
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "nl-NL" });
@@ -2163,25 +2152,29 @@ describe("a request link", () => {
   });
 
   // Sofía's, Amélie's, Marek's, Nandini's and Lena's: the wallet's own share message pasted into To said "Not a valid
-  // address" in the extension and the app, where the web wallet reads it; copied from a chat page too, and on a phone,
-  // whose one-line field drops its line break ("… Factura 2026-151Pay here: https://…").
-  it("reads a shared request by its link, pasted or put in whole, its line break kept or dropped", async () => {
+  // address". Send reads a link alone, as the web wallet does (app-core's readPaymentLink): the whole message, pasted or
+  // put in whole, its line break kept or dropped, is refused with words to paste its link alone, whatever its line
+  // says, and nothing of it is filled in or looked up.
+  it("refuses a shared request's whole message, pasted or put in whole, saying to paste its link alone", async () => {
     const link = httpsLink(`to=${ALICE.account}&amount=0.01&memo=Factura+2026-151&network=testnet`);
     const message = `sofiadesign.dusk asks you to pay 0.01 DUSK on Testnet · Factura 2026-151\nPay here: ${link}`;
-    const filled = (form, state) => [form.to.value, form.amount.value, state.draft?.memo, visibleText(dom.document.body.querySelector(".send-filled-note"))];
-    const FILLED = [ALICE.account, "0.01", "Factura 2026-151", saying("Testnet")];
-    for (const text of [message, message.replace("\n", ""), message.replace("\n", " "), `You're asked to pay 0.01 DUSK on Testnet · Factura 2026-151\nPay here: ${link}`]) {
+    const shown = (form, state) => [refusal(), form.to.value, form.amount.value, state.draft?.memo ?? ""];
+    for (const text of [message, message.replace("\n", ""), message.replace("\n", " "), `You're asked to pay 0.15 DUSK on Testnet · Factura 2026-151\nPay here: ${link}`]) {
       // Pasted, as the clipboard has it.
       const { form, state } = await pastedRequest(text);
-      expect(filled(form, state)).toEqual(FILLED);
+      expect(shown(form, state), JSON.stringify(text)).toEqual([[LINK_ALONE], oneLine(text), "", ""]);
       // Put in whole, as a phone's keyboard puts the clipboard in, with no paste to read.
       const typedState = newState();
       const typed = mount(typedState);
       typed.to.value = text.replace("\n", "");
       typed.to.dispatchEvent(fakeEvent("input", { inputType: "insertFromPaste" }));
       await settle();
-      expect(filled(typed, typedState)).toEqual(FILLED);
+      expect(shown(typed, typedState), JSON.stringify(text)).toEqual([[LINK_ALONE], text.replace("\n", ""), "", ""]);
     }
+    expect(lookupDuskName).not.toHaveBeenCalled();
+    // Its link alone: filled in.
+    const { form, state } = await pastedRequest(link);
+    expect(shown(form, state)).toEqual([[], ALICE.account, "0.01", "Factura 2026-151"]);
   });
 
   // Marek's: the same refusals as the web wallet's for two links, and for words after the link.
@@ -2215,114 +2208,14 @@ describe("a request link", () => {
     }
   });
 
-  // Marek's: the wallet's own share message with only its link's amount changed (0.002 to 0.15) filled 0.15 without a
-  // word, and a first line naming someone else, another amount or another memo was let by.
-  // Then Amélie's, Sofía's, Lena's: it never said what didn't agree, and To emptied. It says what (app-core's words),
-  // and keeps what was pasted in To.
-  it("refuses a shared message whose line says another amount or memo than its link, says which, and fills in nothing", async () => {
-    const link = (amount) => httpsLink(`to=${ALICE.account}&amount=${amount}&memo=r35+marek+T2&network=testnet`);
-    for (const [text, disagrees] of [
-      [`You're asked to pay 0.002 DUSK on Testnet · r35 marek T2\nPay here: ${link("0.15")}`, { part: "amount", message: "0.002 DUSK", link: "0.15 DUSK" }],
-      [`Sofía asks you to pay 0.001 DUSK · coffee\nPay here: ${link("0.002")}`, { part: "amount", message: "0.001 DUSK", link: "0.002 DUSK" }],
-      [`You're asked to pay 0.002 DUSK on Testnet · r35 marek T3\nPay here: ${link("0.002")}`, { part: "memo", message: "r35 marek T3", link: "r35 marek T2" }],
-    ]) {
-      const said = disagreement(text, disagrees);
-      const { form, state } = await pastedRequest(text);
-      expect(refusal(), text).toEqual([said]);
-      expect([form.to.value, form.amount.value, state.draft?.memo ?? ""], text).toEqual([oneLine(text), "", ""]);
-      // Drawn again, as a redraw does: the same.
-      const again = mount(state);
-      expect([refusal(), again.to.value, again.amount.value], text).toEqual([[said], oneLine(text), ""]);
-    }
-    // The message as the wallet wrote it: read, and filled in.
-    const { form, state } = await pastedRequest(`You're asked to pay 0.002 DUSK on Testnet · r35 marek T2\nPay here: ${link("0.002")}`);
-    expect([refusal(), form.to.value, form.amount.value, state.draft?.memo]).toEqual([[], ALICE.account, "0.002", "r35 marek T2"]);
-  });
-
-  // R02. Marek's: one invisible or look-alike character in the wallet's own line, or "You are asked", switched the check
-  // off and the link's 0.15 filled in under a line saying 0.002; and the extension read only the line right before the
-  // link, so a "Thanks!" or "Pay me here:" between them let it by. Both wallets read the whole message now (app-core).
-  it("reads the whole pasted message, through what can't be seen and look-alike letters, and refuses one that says another amount", async () => {
-    // The message's 0.002 DUSK, against its link's 0.15 DUSK.
-    const DISAGREES = { part: "amount", message: "0.002 DUSK", link: "0.15 DUSK" };
-    const link = (amount) => httpsLink(`to=${ALICE.account}&amount=${amount}&memo=r37+marek+T2&network=testnet`);
-    const line = "You're asked to pay 0.002 DUSK on Testnet · r37 marek T2";
-    for (const text of [
-      `You\u200b're asked to pay 0.002 DUSK on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
-      `You're asked t\u043e pay 0.002 DUSK on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
-      `You're asked to pay 0.002 DUS\u041a on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
-      `You are asked to pay 0.002 DUSK on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
-      `${line}\nThanks!\nPay here: ${link("0.15")}`,
-      `${line}\nPay me here: ${link("0.15")}`,
-      `${line}\nPay here 👉 ${link("0.15")}`,
-      `${line}\nYou're asked to pay 0.15 DUSK on Testnet · r37 marek T2\nPay here: ${link("0.15")}`,
-    ]) {
-      const { form, state } = await pastedRequest(text);
-      expect(refusal(), JSON.stringify(text)).toEqual([disagreement(text, DISAGREES)]);
-      expect([form.to.value, form.amount.value, state.draft?.memo ?? ""], JSON.stringify(text)).toEqual([oneLine(text), "", ""]);
-    }
-    // Words that state nothing else may be around its link: filled in.
-    for (const text of [`${line}\nThanks!\nPay here: ${link("0.002")}`, `Hi Marek,\nPay me here: ${link("0.002")}`]) {
-      const { form, state } = await pastedRequest(text);
-      expect([refusal(), form.to.value, form.amount.value, state.draft?.memo], JSON.stringify(text)).toEqual([[], ALICE.account, "0.002", "r37 marek T2"]);
-    }
-  });
-
-  // R02, Nandini's: "You're asked to pay 0.012 DUSK to alice.dusk on Testnet…" over a link to Amélie's account filled
-  // Amélie in, and never said alice.dusk; "alice·dusk" too. A name anywhere in the message is the link's, or refused.
-  it("looks up a .dusk name anywhere in a pasted message, and refuses one that isn't the link's recipient", async () => {
-    // The name the message says, whose account is Bob's, against the account its link pays.
-    const DISAGREES = { part: "name", message: "alice.dusk", link: ALICE.account };
-    duskNamesOwners.mockImplementation(async (names) => new Map(names.map((name) => [name, { account: BOB.account }])));
-    for (const name of ["alice.dusk", "alice\u00b7dusk"]) {
-      const state = newState();
-      const form = mount(state);
-      const text = `You're asked to pay 0.012 DUSK to ${name} on Testnet · Invoice NOV-17c r37\nPay here: ${httpsLink(`to=${ALICE.account}&amount=0.012&memo=Invoice+NOV-17c+r37&network=testnet`)}`;
-      paste(form, text);
-      await settle();
-      expect(duskNamesOwners.mock.lastCall?.[0], name).toEqual(["alice.dusk"]);
-      const said = disagreement(text, DISAGREES, { said: ["alice.dusk", short(ALICE.account)], owners: new Map([["alice.dusk", { account: BOB.account }]]) });
-      expect([refusal(), form.to.value, form.amount.value], name).toEqual([[said], oneLine(text), ""]);
-    }
-    // Without the name: filled in.
-    const { form } = await pastedRequest(`You're asked to pay 0.012 DUSK on Testnet · Invoice NOV-17c r37\nPay here: ${httpsLink(`to=${ALICE.account}&amount=0.012&memo=Invoice+NOV-17c+r37&network=testnet`)}`);
-    expect([refusal(), form.to.value, form.amount.value]).toEqual([[], ALICE.account, "0.012"]);
-  });
-
-  // Marek's, round 39, exact: a request line naming the payee with a spaced dot over a link to someone else; "Total
-  // 0.15" with no unit over a 0.02 link; and someone else's raw address in the text. All filled in. Refused, saying
-  // what disagrees, the paste kept in To.
-  it("refuses Marek's pastes that say another amount, name or address than their link, saying what disagrees", async () => {
-    const MAREK = "26dtBf5Lj7C6GccJMeU17JrSEhAarDB6Fvs3MBkCeKVrUXnzXR71MBBvZqih3SB5cwv8t76TWTi7AUMUWL8sBFEGkLabyF2VmALNuf1YYAiaiLitUcKdT4Hwg64pSzxSS93z";
-    const SOFIA = "sEeMSo7oiV2rxo6aZD3H75XGFZD95BtrmgFD3AezyUkC5W9bUyRwqFr6VuybvuvmvX5kTRt4STaSKbE6FEeMGoPDZNaX1LL82rGzN6BDbajY8qJcweu1mp7m1budNv9kgd7";
-    const toMarek = "https://apps.testnet.dusk.network/wallet/dashboard/send?to=" + MAREK + "&amount=0.02&memo=marek-r10-req&network=testnet";
-    const own = `You're asked to pay 0.02 DUSK on Testnet · marek-r10-req\nPay here: ${toMarek}`;
-    duskNamesOwners.mockImplementation(async (names) => new Map(names.filter((name) => name === "sofiadesign.dusk").map((name) => [name, { account: SOFIA }])));
-    // Each as its words show it: an amount as written, an address or the account a name has cut short.
-    for (const [text, disagrees, shown] of [
-      [`Total 0.15\n${own}`, { part: "amount", message: "0.15", link: "0.02 DUSK" }, ["0.15", "0.02 DUSK"]],
-      [`Pay to ${SOFIA}\n${own}`, { part: "address", message: SOFIA, link: MAREK }, [short(SOFIA), short(MAREK)]],
-      [own.replace("You're asked", "sofiadesign . dusk asks you"), { part: "name", message: "sofiadesign.dusk", link: MAREK }, ["sofiadesign.dusk", short(MAREK)]],
-    ]) {
-      const said = disagreement(text, disagrees, { said: shown, owners: new Map([["sofiadesign.dusk", { account: SOFIA }]]) });
-      const { form, state } = await pastedRequest(text);
-      expect([refusal(), form.to.value, form.amount.value, state.draft?.memo ?? ""], text).toEqual([[said], oneLine(text), "", ""]);
-    }
-    // His own message as the wallet wrote it: filled in.
-    const { form, state } = await pastedRequest(own);
-    expect([refusal(), form.to.value, form.amount.value, state.draft?.memo]).toEqual([[], MAREK, "0.02", "marek-r10-req"]);
-  });
-
   // Round 40's review: a paste refused stayed in To on its one line, and leaving To or pressing Review read it again
   // so, its lines run together: a memo on two lines then read as its link's, and filled in the payment just refused.
   it("keeps a refused paste refused as To is left, on Review, drawn again and kept, till To is edited", async () => {
     const text = `You're asked to pay 0.002 DUSK on Testnet · r35 marek T2\nThanks!\nPay here: ${httpsLink(`to=${ALICE.account}&amount=0.002&memo=r35+marek+T2+Thanks!&network=testnet`)}`;
-    // The message's memo, against its link's, with the line after it.
-    const SAID = disagreement(text, { part: "memo", message: "r35 marek T2", link: "r35 marek T2 Thanks!" });
     let state = newState();
     let form = mount(state);
     const shown = () => [refusal(), form.to.value, form.amount.value, state.draft?.memo ?? "", state.route];
-    const REFUSED = [[SAID], oneLine(text), "", "", "send"];
+    const REFUSED = [[LINK_ALONE], oneLine(text), "", "", "send"];
     paste(form, text);
     await settle();
     expect(shown()).toEqual(REFUSED);
@@ -2348,94 +2241,6 @@ describe("a request link", () => {
     form.to.dispatchEvent(fakeEvent("blur"));
     await settle();
     expect(shown()).toEqual([[], ALICE.account, "", "", "send"]);
-  });
-
-  // Sofía's, as Marek tried it: "sofiadesign.dusk asks you…" over someone else's link filled in their account.
-  describe("whose .dusk name a shared request's line says it's from", () => {
-    // The name the line says, whose account is Bob's, against the account its link pays.
-    const said = () => disagreement(message(ALICE.account), { part: "name", message: "sofiadesign.dusk", link: ALICE.account }, { said: ["sofiadesign.dusk", short(ALICE.account)], owners: sofias });
-    const LOOKING_UP = [saying("sofiadesign.dusk")];
-    const message = (to) =>
-      `sofiadesign.dusk asks you to pay 0.002 DUSK on Testnet · F-2026-102\nPay here: ${httpsLink(`to=${to}&amount=0.002&memo=F-2026-102&network=testnet`)}`;
-    const sofias = new Map([["sofiadesign.dusk", { account: BOB.account }]]);
-    const lookingUp = () => dom.document.body.querySelectorAll(".name-box [role=status]").filter((el) => isShown(el)).map((el) => el.textContent);
-    const values = (form, state) => [form.to.value, form.amount.value, state.draft?.memo ?? ""];
-
-    it("is looked up on the wallet's network before anything's filled in, and refused over another account's link", async () => {
-      const answer = Promise.withResolvers();
-      duskNamesOwners.mockImplementation(() => answer.promise);
-      const { form, state } = await pastedRequest(message(ALICE.account));
-      expect(duskNamesOwners.mock.calls).toEqual([[["sofiadesign.dusk"], { nodeUrl: "https://testnet.nodes.dusk.network" }]]);
-      // Nothing filled in, nor said wrong, meanwhile; Review waits.
-      expect([...values(form, state), refusal(), lookingUp(), form.review.disabled]).toEqual(["", "", "", [], LOOKING_UP, true]);
-      answer.resolve(sofias);
-      await settle();
-      expect([...values(form, state), refusal(), lookingUp(), form.review.disabled]).toEqual([oneLine(message(ALICE.account)), "", "", [said()], [], false]);
-
-      // Over the name's own account's link: filled in.
-      duskNamesOwners.mockImplementation(async () => sofias);
-      const own = newState();
-      const ownForm = mount(own);
-      paste(ownForm, message(BOB.account));
-      await settle();
-      expect([...values(ownForm, own), refusal()]).toEqual([BOB.account, "0.002", "F-2026-102", []]);
-    });
-
-    it("says nothing of a name whose lookup failed: the request's filled in", async () => {
-      duskNamesOwners.mockImplementation(async () => new Map());
-      const { form, state } = await pastedRequest(message(ALICE.account));
-      expect([...values(form, state), refusal()]).toEqual([ALICE.account, "0.002", "F-2026-102", []]);
-    });
-
-    it("fills in nothing once To, Amount or Memo changes as it's looked up: what's typed comes first", async () => {
-      for (const change of ["to", "amount", "memo"]) {
-        const answer = Promise.withResolvers();
-        duskNamesOwners.mockImplementation(() => answer.promise);
-        const { form } = await pastedRequest(message(ALICE.account));
-        const field = change === "to" ? form.to : change === "amount" ? form.amount : form.memo;
-        await type(field, change === "amount" ? "0.5" : change === "to" ? "a" : "lunch");
-        expect(lookingUp(), change).toEqual([]);
-        answer.resolve(sofias);
-        await settle();
-        expect([refusal(), field.value], change).toEqual([[], change === "amount" ? "0.5" : change === "to" ? "a" : "lunch"]);
-      }
-    });
-
-    it("is read still where Send is drawn again meanwhile, and not in a Send opened afresh", async () => {
-      const answer = Promise.withResolvers();
-      duskNamesOwners.mockImplementation(() => answer.promise);
-      const state = newState();
-      paste(mount(state), message(ALICE.account));
-      await settle();
-      // A refresh draws Send again from its draft.
-      const again = mount(state);
-      expect(lookingUp()).toEqual(LOOKING_UP);
-      answer.resolve(sofias);
-      await settle();
-      expect([refusal(), again.to.value]).toEqual([[said()], oneLine(message(ALICE.account))]);
-
-      // Left for Home and opened again: nothing of it.
-      const later = Promise.withResolvers();
-      duskNamesOwners.mockImplementation(() => later.promise);
-      const left = newState();
-      paste(mount(left), message(ALICE.account));
-      await settle();
-      left.draft = null;
-      const fresh = mount(left);
-      later.resolve(sofias);
-      await settle();
-      expect([refusal(), lookingUp(), fresh.to.value, fresh.review.disabled]).toEqual([[], [], "", false]);
-    });
-
-    it("isn't looked up for a request paid on another network, which says so", async () => {
-      const state = newState();
-      const form = mount(state, overview({ nodeUrl: "https://nodes.dusk.network" }));
-      paste(form, message(ALICE.account));
-      await settle();
-      expect(duskNamesOwners).not.toHaveBeenCalled();
-      expect(refusal()).toHaveLength(1);
-      expect(form.to.value).toBe(oneLine(message(ALICE.account)));
-    });
   });
 
   // Nandini's and Chen's: a link's amount=2.125 was filled in as 2.1250 without a question, where typing 2.125 asks.

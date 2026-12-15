@@ -18,6 +18,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Updated to `@dusk-network/networks` 0.5.0 and `@dusk-network/app-core` 0.21.0, taking accounts, formats, gas, Sozu and DuskEVM helpers from `app-core`.
 - Moved Testnet's bridge from the paused Sepolia route to the BSC test chain, with its 0.1 DUSK fee, as `@dusk-network/networks` lists it.
 - Refused payment links whose shielded address isn't a valid key, as public accounts' already were.
+- Moved to the TypeScript core packages (`@dusk-network/primitives`, `provider-wire`, `contracts`, `protocols`, `networks` 0.6.0) for the Connect wire, Dusk names, Sozu reads and payment links.
+- Read a payment link pasted in Send only on its own: a shared request's whole message is refused with "Paste the payment link alone".
 
 ### Security
 

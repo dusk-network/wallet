@@ -1,5 +1,5 @@
 import { memoryStorage } from "../../../shared/fixtures/memoryStorage.js";
-import { poolSnapshot, u64 } from "../../test-helpers/sozu.js";
+import { accountKey, poolSnapshot, u64 } from "../../test-helpers/sozu.js";
 import { expectReviewPrices, mountView } from "../../test-helpers/view.js";
 import { ACCOUNT, SECOND as OTHER, dusk } from "../../test-helpers/wallet.js";
 import { click, exactly, flush, freezeDate, messages } from "../../test-helpers/dom.js";
@@ -942,7 +942,7 @@ describe("a stake with Sozu in figures", () => {
   describe("Sozu's part of each year, as app-core works it out", () => {
     // What the pool's events and the token's burn hold, as the archive lists a
     // block's transactions: u64s little-endian, the account a key's tag and 193 bytes.
-    const key = `01${"ab".repeat(193)}`;
+    const key = accountKey();
     const poolEvent = (topic, figures, pool = PILOT) => ({ target: pool, topic, data: `${figures.map(u64).join("")}${key}${"00".repeat(6)}` });
     const burn = (lux) => ({ target: ST_DUSK, topic: "transfer", data: `${u64(lux)}${key}${"00".repeat(33)}${"00".repeat(161)}${"00".repeat(4)}` });
     const move = (hash, fnName, lux, blockHeight, timestamp, pool = PILOT) =>
