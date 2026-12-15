@@ -26,26 +26,45 @@ function isTransientMessageError(error) {
   );
 }
 
-export function createEngineBridge({ ensureHost, noResponseMessage }) {
+/**
+ * @param {{
+ *   ensureHost: (method: string) => Promise<number | void>,
+ *   engineInstanceId: () => string | null,
+ *   noResponseMessage: string,
+ * }} host - `engineInstanceId`: the engine `ensureHost` bound, the one engine
+ *   page that runs each call (engine/runtime.js): any other copy ignores it
+ */
+export function createEngineBridge({ ensureHost, engineInstanceId, noResponseMessage }) {
   let lastConfig = null;
   let messageSequence = 0;
 
-  async function callReadyEngine(method, params, options = {}) {
-    const payload = {
-      type: "DUSK_ENGINE_CALL",
-      id: `${Date.now()}_${++messageSequence}`,
-      method,
-      params,
-    };
+  async function ensureConfiguredHost(method) {
+    const hostGeneration = await ensureHost(method);
+    if (method !== "engine_config" && lastConfig && lastConfig.hostGeneration !== hostGeneration) {
+      return configureReadyEngine(hostGeneration);
+    }
+    return hostGeneration;
+  }
+
+  async function callReadyEngine(method, params, options = {}, initialHostGeneration) {
+    const id = `${Date.now()}_${++messageSequence}`;
     const timeoutMs = Number(options?.timeoutMs || 0);
     let lastError = null;
+    let hostGeneration = initialHostGeneration;
 
     for (let attempt = 0; attempt < 5; attempt++) {
+      const payload = {
+        type: "DUSK_ENGINE_CALL",
+        id,
+        engineInstanceId: engineInstanceId(),
+        method,
+        params,
+      };
       try {
         const response = await withTimeout(runtimeSendMessage(payload), timeoutMs);
         if (!response) throw new Error(noResponseMessage);
         if (response.error) throw response.error;
-        return response.result;
+        return { result: response.result, hostGeneration };
       } catch (error) {
         lastError = error;
         const canRetry =
@@ -54,6 +73,7 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
           canAutoRetryEngineMethod(method);
         if (!canRetry) throw error;
         await delay(50 * (attempt + 1));
+        hostGeneration = await ensureConfiguredHost(method);
       }
     }
 
@@ -66,7 +86,7 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
 
   async function configureReadyEngine(hostGeneration) {
     const settings = await getSettings();
-    if (!settings?.nodeUrl) return;
+    if (!settings?.nodeUrl) return hostGeneration;
 
     const next = {
       nodeUrl: settings.nodeUrl,
@@ -81,18 +101,18 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
       !lastConfig ||
       lastConfig.hostGeneration !== hostGeneration ||
       Object.keys(next).some((key) => lastConfig.settings[key] !== next[key]);
-    if (!changed) return;
+    if (!changed) return hostGeneration;
 
-    await callReadyEngine("engine_config", next);
-    lastConfig = { hostGeneration, settings: next };
+    const { hostGeneration: actualGeneration } = await callReadyEngine("engine_config", next, {}, hostGeneration);
+    const configuredGeneration = actualGeneration ?? hostGeneration;
+    lastConfig = { hostGeneration: configuredGeneration, settings: next };
+    return configuredGeneration;
   }
 
   async function engineCall(method, params, options = {}) {
-    const hostGeneration = await ensureHost(method);
-    if (lastConfig && lastConfig.hostGeneration !== hostGeneration) {
-      await configureReadyEngine(hostGeneration);
-    }
-    return callReadyEngine(method, params, options);
+    const hostGeneration = await ensureConfiguredHost(method);
+    const { result } = await callReadyEngine(method, params, options, hostGeneration);
+    return result;
   }
 
   async function ensureEngineConfigured() {
@@ -101,11 +121,8 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
   }
 
   async function getEngineStatusStrict() {
-    const hostGeneration = await ensureHost("engine_status");
-    if (lastConfig && lastConfig.hostGeneration !== hostGeneration) {
-      await configureReadyEngine(hostGeneration);
-    }
-    const status = await callReadyEngine("engine_status");
+    const initialGeneration = await ensureConfiguredHost("engine_status");
+    const { result: status, hostGeneration } = await callReadyEngine("engine_status", undefined, {}, initialGeneration);
     return {
       isUnlocked: Boolean(status?.isUnlocked),
       accounts: Array.isArray(status?.accounts) ? status.accounts : [],

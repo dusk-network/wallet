@@ -852,7 +852,6 @@ const DRIVER_KEYS = Object.freeze({
   DRC20: "drc20",
   DRC20_STANDARD: "drc20_standard",
   DRC721: "drc721",
-  SOZU_POOL: "sozu_pool",
   SOZU_STAKED_DUSK: "sozu_staked_dusk",
 });
 
@@ -879,7 +878,6 @@ function ensureDriverRegistry() {
   reg.register(DRIVER_KEYS.DRC20_STANDARD, assetUrl("drivers/drc20_standard_data_driver.wasm"));
   reg.register(DRIVER_KEYS.DRC721, assetUrl("drivers/drc721_data_driver.wasm"));
   reg.register(STAKE, assetUrl("drivers/stake_data_driver.wasm"));
-  reg.register(DRIVER_KEYS.SOZU_POOL, assetUrl("drivers/sozu_pool_data_driver.wasm"));
   reg.register(DRIVER_KEYS.SOZU_STAKED_DUSK, assetUrl("drivers/sozu_staked_dusk_data_driver.wasm"));
 
   state.drivers.registry = reg;
@@ -2432,14 +2430,6 @@ function readSozu(contractId, fnName, args) {
   });
 }
 
-// The account as Sozu's pool takes it in `balance_of`, encoded by the pool's
-// data driver. Its stDUSK token takes the same (dataDrivers.conformance.test.js).
-async function sozuAccountArgs(network, poolId, profile) {
-  const driver = await getDriver(DRIVER_KEYS.SOZU_POOL);
-  const pool = new Contract({ contractId: toContractIdBytes(poolId), driver, network });
-  return await pool.encode("balance_of", profile.account.toString());
-}
-
 const ratioJson = (rate) => ({ numerator: rate.numerator.toString(), denominator: rate.denominator.toString() });
 
 /**
@@ -2450,11 +2440,11 @@ const ratioJson = (rate) => ({ numerator: rate.numerator.toString(), denominator
  */
 export async function getSozuStatus(params = {}) {
   if (!state.unlocked) throw new Error("Wallet locked");
-  const network = await ensureNetwork();
+  await ensureNetwork();
   const idx = resolveProfileIndex(params?.profileIndex);
   const profile = await ensureProfileIndex(idx);
   const fresh = Boolean(params?.fresh);
-  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(network, idx, profile, { fresh }), {
+  return await sharedRead(`sozu|${idx}|${profile.account}`, () => readSozuOf(idx, profile, { fresh }), {
     fresh,
     // Only cache configured Sozu status when every live field succeeded cleanly,
     // so partial/failed reads never block immediate retries after recovery.
@@ -2471,7 +2461,7 @@ export async function getSozuStatus(params = {}) {
 
 // What getSozuStatus reads for one profile: the pool, its position and fees,
 // and the profile's public balance.
-async function readSozuOf(network, idx, profile, { fresh = false } = {}) {
+async function readSozuOf(idx, profile, { fresh = false } = {}) {
   const chainId = nodeChainId();
   const networkKey = networkKeyOf(chainId, engineConfig.nodeUrl);
   const sozu = networkOf(chainId)?.sozu ?? null;
@@ -2492,8 +2482,9 @@ async function readSozuOf(network, idx, profile, { fresh = false } = {}) {
   let read = null;
   let reason = "";
   try {
-    const account = await sozuAccountArgs(network, poolId, profile);
-    read = await readSozuStatus({ read: readSozu, contracts: sozu, account });
+    // The pool and its stDUSK token take the account alike in `balance_of`:
+    // app-core's codec writes it once for both (dataDrivers.conformance.test.js).
+    read = await readSozuStatus({ read: readSozu, contracts: sozu, account: profile.account.toString() });
     reason = read.error;
   } catch (e) {
     reason = e?.message || String(e || "Failed to read Sozu");

@@ -12,6 +12,8 @@ export const getEngineStatus = (...args) => host.getEngineStatus(...args);
 export const getEngineStatusStrict = (...args) => host.getEngineStatusStrict(...args);
 export const invalidateEngineConfig = (...args) =>
   host.invalidateEngineConfig(...args);
+// The engine page the calls are bound to, by the ID it gave (engine/runtime.js).
+export const engineInstanceId = () => host.currentEngineInstanceId();
 export const handleEngineReady = (...args) =>
   typeof host.handleEngineReady === "function"
     ? host.handleEngineReady(...args)

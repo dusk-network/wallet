@@ -28,7 +28,7 @@ import {
   popupOriginPolicy,
   randomHex16,
   toPlainJson,
-} from "./connectProtocol.js";
+} from "@dusk-network/provider-wire";
 import {
   RECEIPT_METHODS,
   attachConnectReceiptHash,
@@ -580,7 +580,7 @@ export function startConnectResponder({
     if (!isAllowedPopupOrigin(event.origin, policy)) return;
     const parsed = parsePopupEnvelope(event.data);
     if (!parsed.ok) {
-      if (typeof event.data === "string" && /^Disallowed or unknown REQ\.method/.test(parsed.reason)) unsupportedRead(event.data, event.origin);
+      if (parsed.reasonCode === "unsupported_method") unsupportedRead(event.data, event.origin);
       return;
     }
     const msg = parsed.msg;

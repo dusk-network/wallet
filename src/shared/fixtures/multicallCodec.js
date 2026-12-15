@@ -4,7 +4,7 @@
 const text = new TextDecoder();
 const hex = (bytes) => Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join("");
 
-/** The calls of an `aggregate` envelope: contract, function and argument of each, as text. */
+/** The calls of an `aggregate` envelope: contract, function and argument of each, as text, and the argument in hex. */
 export function envelopeCalls(body) {
   const b = new Uint8Array(body);
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -16,11 +16,13 @@ export function envelopeCalls(body) {
     const last = b[slot + 39];
     const at = slot + 32 + v.getInt32(slot + 36, true);
     const name = (last & 0x80) === 0 ? b.subarray(slot + 32, slot + 32 + last) : b.subarray(at, at + v.getUint32(slot + 32, true));
-    const args = slot + 40 + v.getInt32(slot + 40, true);
+    const at40 = slot + 40 + v.getInt32(slot + 40, true);
+    const args = b.subarray(at40, at40 + v.getUint32(slot + 44, true));
     calls.push({
       contract: hex(b.subarray(slot, slot + 32)),
       fnName: text.decode(name),
-      args: text.decode(b.subarray(args, args + v.getUint32(slot + 44, true))),
+      args: text.decode(args),
+      argsHex: hex(args),
     });
   }
   return calls;

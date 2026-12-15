@@ -84,6 +84,8 @@ export async function getTxEpoch() {
  * @property {string=} blockTimestamp
  * @property {number=} finalizedAt
  * @property {boolean=} settled Kept only for what the chain's row of it lacks (settleSends).
+ * @property {string=} prePropagateAttemptId The site's send attempt that kept it before its hand-over
+ *   (dappRpc.js), the only one that may drop it (dropUnclearTxMeta); gone once it's known the node had it.
  */
 
 // A record forgotten once the chain's history said all of it (forgetTxs)
@@ -119,17 +121,56 @@ function prune(store, protectedHash = "", limit = 50) {
   return Object.fromEntries(kept);
 }
 
+// Records a site's send in this process kept before its hand-over and hasn't
+// written the outcome of yet (dappRpc.js), by hash: a look-up meanwhile writes
+// nothing short of an outcome on them (txReconcile.js). In memory alone, so a
+// crash or a restart, which ends the send too, never leaves one marked.
+const prePropagating = new Map();
+
+/**
+ * Marks `hash` as a send in this process is about to hand it over, till the
+ * returned release is called, once its outcome is written.
+ * @param {string} hash
+ * @returns {() => void}
+ */
+export function markPrePropagateInFlight(hash) {
+  const key = String(hash ?? "");
+  prePropagating.set(key, (prePropagating.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (prePropagating.get(key) ?? 1) - 1;
+    if (left > 0) prePropagating.set(key, left);
+    else prePropagating.delete(key);
+  };
+}
+
+/** Whether a send in this process is handing `hash` over now. */
+export function isPrePropagateInFlight(hash) {
+  return prePropagating.has(String(hash ?? ""));
+}
+
 /**
  * Add submission metadata without overwriting an earlier lifecycle observation.
  * @param {string} hash
  * @param {TxMeta} meta
- * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
+ * @param {{ epoch?: number, attemptId?: string }} [opts] - `epoch`: getTxEpoch when the work began;
+ *   `attemptId`: the site's send attempt keeping a pre-propagate record before hand-over, creating a
+ *   brand-new record only when none exists yet (an existing unresolved, submitted, or terminal record
+ *   is left untouched).
  */
-export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFence = true } = {}) {
+export async function putTxMeta(hash, meta, { epoch, fence, lock, useDefaultFence = true, attemptId } = {}) {
   if (!hash) return false;
   return guardedMutate({ epoch, fence, lock, useDefaultFence, fallback: false }, async (current) => {
     if (isForgotten(current[hash])) return true;
-    const next = { ...meta, ...current[hash] };
+    // A speculative pre-propagate write (identified by attemptId) only creates
+    // a new record; never merge unknown/signedTx fields onto an existing
+    // unresolved, submitted, or terminal record.
+    if (attemptId && current[hash]) return true;
+    const { prePropagateAttemptId: _owner, ...fields } = meta ?? {};
+    const next = { ...fields, ...current[hash] };
+    if (!current[hash] && attemptId) next.prePropagateAttemptId = String(attemptId);
     const terminal = next.status === "executed" || next.status === "failed";
     const shielded = next.privacy === "shielded" ||
       (Array.isArray(next.pendingNullifiers) && next.pendingNullifiers.length > 0);
@@ -161,15 +202,19 @@ export function onTxSettled(fn) {
  * Patch tx metadata.
  * @param {string} hash
  * @param {Partial<TxMeta>} patch
- * @param {{ epoch?: number }} [opts] - `epoch`: getTxEpoch when the work began
+ * @param {{ epoch?: number, existingOnly?: boolean, onlyIf?: (stored: TxMeta) => boolean }} [opts] -
+ *   `epoch`: getTxEpoch when the work began; `existingOnly`: never makes a record, as for one dropped
+ *   since it was read; `onlyIf`: written only where the record as it stands now, as the write comes, passes
  * @returns {Promise<TxMeta | null | undefined>} the record as written; nothing where nothing was
  */
-export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, useDefaultFence = true } = {}) {
+export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, useDefaultFence = true, existingOnly = false, onlyIf } = {}) {
   if (!hash) return;
   let settled = null;
   let written = null;
   await guardedMutate({ epoch, fence, lock: writeLock, useDefaultFence }, async (current) => {
     if (isForgotten(current[hash])) return;
+    if (existingOnly && !current[hash]) return;
+    if (typeof onlyIf === "function" && !onlyIf(current[hash] ?? {})) return;
     const prev = current[hash] ?? {};
     const terminal = prev.status === "executed" || prev.status === "failed";
     const weaker = patch.status && patch.status !== "executed" && patch.status !== "failed";
@@ -183,7 +228,23 @@ export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, 
     current[hash] = terminal && weaker
       ? { ...prev, lastCheckedAt: patch.lastCheckedAt ?? prev.lastCheckedAt }
       : { ...prev, ...nextPatch };
-    if (current[hash].signedTx && !["unknown", "unsent"].includes(current[hash].status)) delete current[hash].signedTx;
+    // Derive terminal shielded reservation state from the live stored record
+    // under the lock so a concurrent putTxMeta and reconciliation lookup never
+    // erase reservationStatus: "spent".
+    const nextRecord = current[hash];
+    const nextTerminal = nextRecord.status === "executed" || nextRecord.status === "failed";
+    const nextShielded = nextRecord.privacy === "shielded" ||
+      (Array.isArray(nextRecord.pendingNullifiers) && nextRecord.pendingNullifiers.length > 0);
+    if (nextTerminal && nextShielded) {
+      nextRecord.reservationStatus = "spent";
+      nextRecord.reservationUpdatedAt = nextRecord.reservationUpdatedAt ?? nextRecord.executedAt ?? Date.now();
+    }
+    // Its signed bytes, and the claim of the attempt that kept it before its
+    // hand-over, last only while nothing says the node had it.
+    if (!["unknown", "unsent"].includes(current[hash].status)) {
+      delete current[hash].signedTx;
+      delete current[hash].prePropagateAttemptId;
+    }
     const settles = !terminal && (current[hash].status === "executed" || current[hash].status === "failed");
     if (settles && current[hash].dontSendAt) {
       delete current[hash].dontSendAt;
@@ -205,15 +266,19 @@ export async function patchTxMeta(hash, patch, { epoch, fence, lock: writeLock, 
 }
 
 /**
- * Remove a pre-recorded "unknown" entry after the node explicitly refused it
- * before acceptance (`sent === false`). Never deletes submitted/confirmed txs.
+ * Remove the record a site's send attempt kept before its hand-over, once the
+ * engine said it never went (`sent === false`): that attempt's own alone, and
+ * only while nothing says the node had it ("unknown", or "unsent" as a look-up
+ * found it absent meanwhile). Never one an earlier attempt with the same signed
+ * bytes kept, nor one submitted, in the mempool, or settled.
  * @param {string} hash
- * @param {{ epoch?: number, fence?: () => boolean, lock?: any, useDefaultFence?: boolean }} [opts]
+ * @param {{ epoch?: number, attemptId?: string, fence?: () => boolean, lock?: any, useDefaultFence?: boolean }} [opts]
  */
-export async function dropUnclearTxMeta(hash, { epoch, fence, lock: writeLock, useDefaultFence = true } = {}) {
-  if (!hash) return false;
+export async function dropUnclearTxMeta(hash, { epoch, attemptId, fence, lock: writeLock, useDefaultFence = true } = {}) {
+  if (!hash || !attemptId) return false;
   return guardedMutate({ epoch, fence, lock: writeLock, useDefaultFence, fallback: false }, async (current) => {
-    if (current[hash]?.status !== "unknown") return false;
+    const meta = current[hash];
+    if (meta?.prePropagateAttemptId !== String(attemptId) || !["unknown", "unsent"].includes(meta.status)) return false;
     delete current[hash];
     await setAll(current);
     return true;

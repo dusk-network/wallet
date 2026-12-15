@@ -17,6 +17,30 @@ import {
 import { createEngineBridge, withTimeout } from "./engineBridge.js";
 
 const ENGINE_PAGE_PATH = "engine.html";
+const ENGINE_TAB_SESSION_KEY = "dusk_engine_tab_id";
+
+async function readStoredEngineTabId() {
+  try {
+    const store = ext?.storage?.session;
+    if (!store?.get) return null;
+    const res = await store.get(ENGINE_TAB_SESSION_KEY);
+    const id = res?.[ENGINE_TAB_SESSION_KEY];
+    return typeof id === "number" ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredEngineTabId(tabId) {
+  try {
+    const store = ext?.storage?.session;
+    if (!store?.set) return;
+    if (tabId == null) store.remove?.(ENGINE_TAB_SESSION_KEY)?.catch?.(() => {});
+    else store.set({ [ENGINE_TAB_SESSION_KEY]: tabId })?.catch?.(() => {});
+  } catch {
+    // Best-effort session persistence; in-memory binding remains authoritative.
+  }
+}
 
 /**
  * Prevent multiple concurrent engine page creations.
@@ -31,6 +55,10 @@ let engineReady = false;
 let engineReadyPromise = null;
 let engineReadyResolve = null;
 let engineReadyError = null;
+// The engine calls go to: the one in the engine tab, by the ID it gave
+// (engine/runtime.js). Another engine.html tab, as one restored or opened by
+// hand, never answers for it. Learned again whenever the tab is.
+let engineInstanceId = null;
 
 async function hideEngineTab(tabId) {
   if (tabId == null) return;
@@ -48,7 +76,14 @@ async function findExistingEngineTab() {
   if (!url) return null;
   try {
     const tabs = await tabsQuery({ url: [url] });
-    if (Array.isArray(tabs) && tabs.length) return tabs[0];
+    if (Array.isArray(tabs) && tabs.length) {
+      const remembered = await readStoredEngineTabId();
+      if (remembered != null) {
+        const match = tabs.find((tab) => tab?.id === remembered);
+        if (match) return match;
+      }
+      return tabs[0];
+    }
   } catch {
     // ignore
   }
@@ -61,6 +96,7 @@ async function ensureEnginePage(transportOnly = false) {
       await tabsGet(engineTabId);
     } catch {
       engineTabId = null;
+      engineInstanceId = null;
     }
   }
 
@@ -77,7 +113,9 @@ async function ensureEnginePage(transportOnly = false) {
         const tab = await tabsCreate({ url, active: false });
         engineTabId = tab?.id ?? null;
       }
+      writeStoredEngineTabId(engineTabId);
 
+      engineInstanceId = null;
       engineReady = false;
       engineReadyError = null;
       engineReadyPromise = null;
@@ -94,7 +132,8 @@ async function ensureEnginePage(transportOnly = false) {
     }
   }
 
-  await (transportOnly ? waitForEngineTransport() : waitForEngineReady());
+  if (transportOnly || !engineInstanceId) await waitForEngineTransport();
+  if (!transportOnly) await waitForEngineReady();
   return engineHostGeneration;
 }
 
@@ -114,6 +153,8 @@ if (ext?.tabs?.onRemoved) {
     ext.tabs.onRemoved.addListener((tabId) => {
       if (tabId === engineTabId) {
         engineTabId = null;
+        writeStoredEngineTabId(null);
+        engineInstanceId = null;
         engineReady = false;
         engineReadyError = null;
         engineReadyPromise = null;
@@ -134,14 +175,22 @@ if (ext?.tabs?.onRemoved) {
   }
 }
 
+// The engine in the engine tab, asked by that tab: whichever answered, bound.
+// One that isn't the engine bound before is a new engine.
+function pingEngineTab(timeoutMs) {
+  const tabId = engineTabId;
+  return withTimeout(runtimeSendMessage({ type: "DUSK_ENGINE_PING", tabId }), timeoutMs).then((response) => {
+    if (!response?.ok || !response.engineInstanceId || tabId == null || response.tabId !== tabId || tabId !== engineTabId) return null;
+    if (engineInstanceId && engineInstanceId !== response.engineInstanceId) engineHostGeneration += 1;
+    engineInstanceId = String(response.engineInstanceId);
+    return response;
+  });
+}
+
 async function waitForEngineTransport() {
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
-      const response = await withTimeout(
-        runtimeSendMessage({ type: "DUSK_ENGINE_PING" }),
-        1000
-      );
-      if (response?.ok) return;
+      if (await pingEngineTab(1000)) return;
     } catch {
       // The tab may still be loading.
     }
@@ -160,10 +209,10 @@ function waitForEngineReady(timeoutMs = 120_000) {
   }
 
   if (engineTabId != null) {
-    withTimeout(runtimeSendMessage({ type: "DUSK_ENGINE_PING" }), 2000).then(
+    pingEngineTab(2000).then(
       (resp) => {
         if (resp?.ready || resp?.error) {
-          handleEngineReady({
+          markEngineReady({
             type: "DUSK_ENGINE_READY",
             ok: Boolean(resp.ready) && !resp.error,
             error: resp.error ?? "",
@@ -186,7 +235,19 @@ function waitForEngineReady(timeoutMs = 120_000) {
   ]);
 }
 
-export function handleEngineReady(message) {
+/**
+ * The engine's word that its page loaded: the engine tab's alone (another
+ * engine.html tab's is a copy's), a new engine, bound from here on.
+ * @param {{ type?: string, ok?: boolean, error?: string, engineInstanceId?: string }} message
+ * @param {{ tab?: { id?: number } }} [sender]
+ */
+export function handleEngineReady(message, sender) {
+  if (engineTabId == null || sender?.tab?.id !== engineTabId) return;
+  markEngineReady(message);
+  engineInstanceId = message?.engineInstanceId ? String(message.engineInstanceId) : null;
+}
+
+function markEngineReady(message) {
   if (message?.type === "DUSK_ENGINE_READY" && engineReady) {
     engineHostGeneration += 1;
   }
@@ -209,8 +270,11 @@ const bridge = createEngineBridge({
     if (engineReadyError && !transportOnly) throw engineReadyError;
     return hostGeneration;
   },
+  engineInstanceId: () => engineInstanceId,
   noResponseMessage: "No response from engine page",
 });
+
+export const currentEngineInstanceId = () => engineInstanceId;
 
 export const {
   engineCall,

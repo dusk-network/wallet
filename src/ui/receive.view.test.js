@@ -2,7 +2,7 @@ import { coingecko } from "./test-helpers/prices.js";
 import { ACCOUNT, SECOND as SENDER } from "./test-helpers/wallet.js";
 import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
-import { requestMessage } from "@dusk-network/app-core/payment-links";
+import { readPaymentLink, requestMessage } from "@dusk-network/app-core/payment-links";
 import { inCurrency } from "@dusk-network/app-core/prices";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -90,6 +90,7 @@ async function copiedBy(button) {
 // The buttons by what they do, not their words: Request payment's copy, the one copy in its form; by the
 // address, Share in the app (its first button that isn't a copy), and the QR's download, last.
 const requestCopy = () => dom.document.body.querySelector(".receive-request button[data-label]");
+const requestLinkCopy = () => dom.document.body.querySelectorAll(".receive-request button[data-label]")[1];
 const addressShare = () => dom.document.body.querySelectorAll(".receive-address-actions button").find((b) => !b.hasAttribute("data-label"));
 const qrDownload = () => dom.document.body.querySelectorAll(".receive-address-actions button").at(-1);
 
@@ -199,6 +200,25 @@ describe("receive", () => {
     await receive("public", { state, ov: { ...overview, nodeUrl: "https://node.example", chainId: 42 } });
     await click(requestCopy());
     expectRequest(dom.clipboard.writeText.mock.calls.at(-1)[0], { memo: "Factura 33", link: `dusk:public-${ACCOUNT}@dusk:42?memo=Factura+33` });
+  });
+
+  it("copies a bare canonical payment link on the form that Send accepts directly, for public and shielded requests", async () => {
+    const publicState = { receive: { tab: "public", requestOpen: true, amountDusk: "1.5", memo: "Factura 33" } };
+    await receive("public", { state: publicState });
+    expect(requestLinkCopy().disabled).toBe(false);
+    const copiedPublic = await copiedBy(requestLinkCopy());
+    expect(copiedPublic).toBe(`https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ACCOUNT}&amount=1.5&memo=Factura+33&network=testnet`);
+    expect(readPaymentLink(copiedPublic, { network: "dusk:2" })).toMatchObject({
+      link: { to: ACCOUNT, lux: 1_500_000_000n, memo: "Factura 33", chainId: "dusk:2" },
+    });
+
+    const shieldedState = { receive: { tab: "shielded", requestOpen: true, amountDusk: "0.25", memo: "Private note" } };
+    await receive("shielded", { state: shieldedState });
+    const copiedShielded = await copiedBy(requestLinkCopy());
+    expect(copiedShielded).toBe(`https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ADDRESS}&amount=0.25&memo=Private+note&network=testnet`);
+    expect(readPaymentLink(copiedShielded, { network: "dusk:2" })).toMatchObject({
+      link: { to: ADDRESS, lux: 250_000_000n, memo: "Private note", chainId: "dusk:2" },
+    });
   });
 
   // Chen's: the request says who asks by the name given the profile here, where it has no .dusk name.
@@ -512,6 +532,7 @@ describe("the requests made here", () => {
   };
   // A card's buttons by what they are: its copy, Share in the app (the one before Remove), and Remove, last.
   const copyOf = (row) => row.querySelector(".request-row__actions button[data-label]");
+  const linkCopyOf = (row) => row.querySelectorAll(".request-row__actions button[data-label]")[1];
   const actionsOf = (row) => row.querySelectorAll(".request-row__actions button");
   // The question before a request paid already goes out again, where it shows, and its first button: Copy, Share or
   // Download anyway.
@@ -592,6 +613,91 @@ describe("the requests made here", () => {
     dom.clipboard.writeText.mockClear();
     await click(copyOf(rows()[0]));
     expect(dom.clipboard.writeText.mock.calls).toEqual([[fromForm]]);
+    // Saved requests also expose a bare canonical link copy that Send accepts directly.
+    const fromSavedLink = await copiedBy(linkCopyOf(rows()[0]));
+    expect(fromSavedLink).toBe(link("1.25", "Factura 33"));
+    expect(readPaymentLink(fromSavedLink, { network: "dusk:2" })).toMatchObject({
+      link: { to: ACCOUNT, lux: 1_250_000_000n, memo: "Factura 33", chainId: "dusk:2" },
+    });
+  });
+
+  it("persists requests when copied via Copy payment link and copies canonical shielded links from saved cards", async () => {
+    const state = { receive: { tab: "shielded", requestOpen: true, amountDusk: "0.75", memo: "Shielded invoice" } };
+    await draw(state);
+    expect(shown()).toEqual([]);
+
+    const expectedShielded = `https://apps.testnet.dusk.network/wallet/dashboard/send?to=${ADDRESS}&amount=0.75&memo=Shielded+invoice&network=testnet`;
+    const copied = await copiedBy(requestLinkCopy());
+    expect(copied).toBe(expectedShielded);
+    await vi.waitFor(() => expect(shown()).toHaveLength(1));
+    expect(items[KEY][ACCOUNT]).toEqual([expect.objectContaining({ lux: "750000000", memo: "Shielded invoice", network: "testnet", to: ADDRESS })]);
+
+    const fromSavedCard = await copiedBy(linkCopyOf(rows()[0]));
+    expect(fromSavedCard).toBe(expectedShielded);
+    expect(readPaymentLink(fromSavedCard, { network: "dusk:2" })).toMatchObject({
+      link: { to: ADDRESS, lux: 750_000_000n, memo: "Shielded invoice", chainId: "dusk:2" },
+    });
+  });
+
+  it("binds copying, confirmation, and storage to the same live validated request across debounce and async clipboard writes", async () => {
+    items[KEY] = { [ACCOUNT]: [kept({ id: "paid-a", lux: "10000000", memo: "Paid A" })] };
+    const entries = [paidIn("a1".repeat(32), "10000000", "Paid A", T0 + HOUR)];
+    const state = {
+      receive: { tab: "public", requestOpen: true, amountDusk: "0.01", memo: "Paid A" },
+      activity: { key: activityKey(unlocked), entries, names: new Map() },
+    };
+    await draw(state);
+    await vi.waitFor(() => expect(shown().map((row) => row.state)).toEqual(["Paid"]));
+    const form = () => dom.document.body.querySelector(".receive-request");
+    const fields = () => form().querySelectorAll(".advanced-body input");
+
+    // 1. Paid-request confirmation for A binds to A's snapshot even if inputs mutate without an input event,
+    // and closes as soon as the user edits to B via input.
+    await click(requestLinkCopy());
+    expectAskedPaid(askedIn(form()));
+    fields()[0].value = "7.7";
+    fields()[1].value = "Mutated";
+    form().querySelector(".request-paid-ask button").click();
+    await settle();
+    expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(link("0.01", "Paid A"));
+    expect(items[KEY][ACCOUNT]).toHaveLength(1);
+    fields()[0].value = "0.01";
+    fields()[1].value = "Paid A";
+    dom.clipboard.writeText.mockClear();
+
+    await click(requestLinkCopy());
+    expectAskedPaid(askedIn(form()));
+    typeInto(fields()[0], "2.5");
+    typeInto(fields()[1], "Fresh B");
+    expect(askedIn(form())).toBe("");
+
+    // 2. Clicking Copy payment link immediately during the 100ms debounce uses the new edited values (2.5 / Fresh B), never stale 0.01 / Paid A.
+    // 3. Editing the form and letting its debounce commit while copyToClipboard is awaiting still persists Fresh B (matching clipboard), never Later C.
+    let resolveClipboard;
+    dom.clipboard.writeText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClipboard = resolve;
+        })
+    );
+    requestLinkCopy().click();
+    expect(dom.clipboard.writeText).toHaveBeenCalledTimes(1);
+    expect(dom.clipboard.writeText.mock.lastCall[0]).toBe(link("2.5", "Fresh B"));
+
+    typeInto(fields()[0], "9.9");
+    typeInto(fields()[1], "Later C");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    resolveClipboard();
+    await vi.waitFor(() => expect(items[KEY][ACCOUNT]).toHaveLength(2));
+    expect(items[KEY][ACCOUNT].map(({ lux, memo }) => ({ lux, memo }))).toContainEqual({ lux: "2500000000", memo: "Fresh B" });
+    expect(items[KEY][ACCOUNT].map(({ memo }) => memo)).not.toContain("Later C");
+
+    // 4. Editing to an invalid amount and clicking immediately during the 100ms debounce copies and persists nothing.
+    dom.clipboard.writeText.mockClear();
+    typeInto(fields()[0], "not-a-number");
+    await click(requestLinkCopy());
+    expect(dom.clipboard.writeText).not.toHaveBeenCalled();
+    expect(items[KEY][ACCOUNT]).toHaveLength(2);
   });
 
   // Sofía's, in the app: Copy request on an invoice paid already, the form still filled in, made a second
@@ -627,6 +733,15 @@ describe("the requests made here", () => {
     expect(askedIn(form())).toBe("");
     expect(items[KEY][ACCOUNT].map((r) => r.id)).toEqual(["a"]);
     expect(shown().map((row) => row.state)).toEqual(["Paid"]);
+    // Copy payment link on the form asks before copying a paid request again too.
+    dom.clipboard.writeText.mockClear();
+    await click(requestLinkCopy());
+    expectAskedPaid(askedIn(form()));
+    expect(dom.clipboard.writeText).not.toHaveBeenCalled();
+    answer(0);
+    await settle();
+    expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(link("0.01", "Factura 2026-151"));
+    expect(askedIn(form())).toBe("");
     // Its QR too: asked first.
     await click(qrDownload());
     const asks = dom.document.body.querySelectorAll(".request-paid-ask").filter(isShown);
@@ -666,6 +781,13 @@ describe("the requests made here", () => {
     // Sofía's and Chen's: Copy link gave the bare link, Share the whole message. Copy request gives what Share gives.
     expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(shared.text);
     expectRequest(shared.text, { amount: "0.016 DUSK", lux: 16_000_000n, memo: "Factura 117", link: link("0.016", "Factura 117") });
+    // Copy payment link on a paid card also asks before copying.
+    dom.clipboard.writeText.mockClear();
+    await click(linkCopyOf(rows()[0]));
+    expect(dom.clipboard.writeText).not.toHaveBeenCalled();
+    expectAskedPaid(askedIn(rows()[0]));
+    await click(anywayIn(rows()[0]));
+    expect(dom.clipboard.writeText).toHaveBeenLastCalledWith(link("0.016", "Factura 117"));
     // One not paid gives its request at once.
     await click(copyOf(rows()[1]));
     expectRequest(dom.clipboard.writeText.mock.lastCall?.[0], { amount: "0.02 DUSK", lux: 20_000_000n, memo: "Factura 118", link: link("0.02", "Factura 118") });

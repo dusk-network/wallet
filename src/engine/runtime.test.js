@@ -6,16 +6,20 @@ import { toBytes } from "../shared/bytes.js";
 const mocks = vi.hoisted(() => ({
   addListener: vi.fn(),
   runtimeSendMessage: vi.fn(async () => undefined),
+  // Chrome's offscreen document has no tabs API, so no tab of its own.
+  tabsGetCurrent: vi.fn(async () => undefined),
   sendTransaction: vi.fn(async () => ({ hash: "0xsent" })),
   waitTxExecuted: vi.fn(async () => ({ payload: {} })),
   lookupPrimaryName: vi.fn(async () => "alice.dusk"),
   lookupRecipientName: vi.fn(async () => "carol.dusk"),
+  lock: vi.fn(),
   unlocked: true,
 }));
 
 vi.mock("../platform/extensionApi.js", () => ({
   getExtensionApi: () => ({ runtime: { onMessage: { addListener: mocks.addListener } } }),
   runtimeSendMessage: mocks.runtimeSendMessage,
+  tabsGetCurrent: mocks.tabsGetCurrent,
 }));
 
 vi.mock("../shared/walletEngine.js", async (importOriginal) => ({
@@ -24,6 +28,7 @@ vi.mock("../shared/walletEngine.js", async (importOriginal) => ({
   encodeDrc721Input: vi.fn(async () => new Uint8Array([0, 255])),
   preloadProtocolDriver: vi.fn(async () => undefined),
   isUnlocked: vi.fn(() => mocks.unlocked),
+  lock: mocks.lock,
   getAccounts: vi.fn(() => ["own0", "own1"]),
   sendTransaction: mocks.sendTransaction,
   waitTxExecuted: mocks.waitTxExecuted,
@@ -43,10 +48,23 @@ vi.mock("../shared/duskNames.js", async (importOriginal) => ({
 
 await import("./runtime.js");
 const listener = mocks.addListener.mock.calls[0][0];
+// Its word that it loaded, with the ID the background binds its calls to.
+await vi.waitFor(() => expect(mocks.runtimeSendMessage.mock.calls.some(([message]) => message?.type === "DUSK_ENGINE_READY")).toBe(true));
+const [ready] = mocks.runtimeSendMessage.mock.calls.find(([message]) => message?.type === "DUSK_ENGINE_READY");
+
+// An engine page's answer to a ping, if it gives one: an engine that stays silent never does.
+function ping(engine, message) {
+  return new Promise((resolve) => {
+    expect(engine(message, null, resolve)).toBe(true);
+    setTimeout(() => resolve("silent"), 20);
+  });
+}
+
+const { engineInstanceId } = await ping(listener, { type: "DUSK_ENGINE_PING", tabId: null });
 
 function engineCall(method, params) {
   return new Promise((resolve) => {
-    listener({ type: "DUSK_ENGINE_CALL", id: method, method, params }, null, resolve);
+    listener({ type: "DUSK_ENGINE_CALL", id: method, engineInstanceId, method, params }, null, resolve);
   });
 }
 
@@ -170,3 +188,117 @@ describe("a send's watcher", () => {
     );
   });
 });
+
+// The background keeps a site's send before it's handed to the node (rpc.js): a function can't cross extension
+// messaging, so its call carries a one-off ID, and the engine asks the background by it, waiting for its word.
+describe("a site's send, kept by the background before it's handed over", () => {
+  const SIGNED = { hash: "ab".repeat(32), hex: "c0ffee", nonce: "5", account: "own0", profileIndex: 0 };
+
+  async function hookOf(params) {
+    let given = null;
+    mocks.sendTransaction.mockImplementationOnce(async (p) => {
+      given = p;
+      return { hash: SIGNED.hash };
+    });
+    await expect(engineCall("dusk_sendTransaction", params)).resolves.toMatchObject({ result: { hash: SIGNED.hash } });
+    return given;
+  }
+
+  it("hands the engine a hook for the call's ID, the ID and the store count kept out of the send", async () => {
+    const given = await hookOf({ kind: "transfer", amount: "1", txEpoch: 4, _prePropagateId: "call-1" });
+    expect(Object.keys(given).sort()).toEqual(["_onBeforePropagate", "amount", "kind"]);
+    expect(given._onBeforePropagate).toBeTypeOf("function");
+
+    mocks.runtimeSendMessage.mockClear();
+    mocks.runtimeSendMessage.mockResolvedValueOnce({ ok: true });
+    await expect(given._onBeforePropagate(SIGNED)).resolves.toBeUndefined();
+    // Asked as the engine the call was bound to: an ask from another is refused.
+    expect(mocks.runtimeSendMessage).toHaveBeenCalledWith({ type: "DUSK_ENGINE_PRE_PROPAGATE", id: "call-1", engineInstanceId, ...SIGNED });
+  });
+
+  it.each([
+    ["refuses it", { ok: false }],
+    ["says nothing", undefined],
+    ["answers with an error, as for a page that isn't the wallet's", { error: { message: "Only the wallet can do that" } }],
+    ["answers truthy but not ok: true", { ok: "yes" }],
+  ])("lets nothing be handed over where the background %s", async (_scenario, answer) => {
+    const given = await hookOf({ kind: "transfer", _prePropagateId: "call-2" });
+    mocks.runtimeSendMessage.mockResolvedValueOnce(answer);
+    await expect(given._onBeforePropagate(SIGNED)).rejects.toThrow("Not kept");
+  });
+
+  it("lets nothing be handed over where the background can't be reached", async () => {
+    const given = await hookOf({ kind: "transfer", _prePropagateId: "call-3" });
+    mocks.runtimeSendMessage.mockRejectedValueOnce(new Error("Could not establish connection. Receiving end does not exist."));
+    await expect(given._onBeforePropagate(SIGNED)).rejects.toThrow("Receiving end does not exist");
+  });
+
+  it("hands no hook to a call that carries no ID, as the wallet's own Send's", async () => {
+    const given = await hookOf({ kind: "transfer", sendId: "send-1", txEpoch: 4 });
+    expect(given).toEqual({ kind: "transfer", sendId: "send-1" });
+  });
+});
+
+// The background binds each call to one engine (engineBridge.js): another copy of its page (a second engine tab on
+// Firefox, offscreen.html opened in a tab) hears every call go by, but runs none, nor answers for the engine that does,
+// so a site's send is never run twice nor its outcome said by the engine that didn't run it.
+describe("an engine page and a copy of it", () => {
+  it("says its ID as it loads and to a ping asked of its own tab, and the copy says its own, to its own tab's alone", async () => {
+    expect(engineInstanceId).toEqual(expect.any(String));
+    expect(ready).toEqual({ type: "DUSK_ENGINE_READY", ok: true, error: "", engineInstanceId });
+    await expect(ping(listener, { type: "DUSK_ENGINE_PING", tabId: null })).resolves.toEqual({ ok: true, ready: true, error: "", engineInstanceId, tabId: null });
+
+    const { copy } = await copyInTab(9);
+    await expect(ping(copy, { type: "DUSK_ENGINE_PING", tabId: null })).resolves.toBe("silent");
+    await expect(ping(listener, { type: "DUSK_ENGINE_PING", tabId: 9 })).resolves.toBe("silent");
+    const theCopys = await ping(copy, { type: "DUSK_ENGINE_PING", tabId: 9 });
+    expect(theCopys).toMatchObject({ ok: true, tabId: 9, engineInstanceId: expect.any(String) });
+    expect(theCopys.engineInstanceId).not.toBe(engineInstanceId);
+  });
+
+  it("runs a call bound to it alone, the copy silent; one bound to no engine, or another, runs nowhere", async () => {
+    const { copy } = await copyInTab(9);
+    mocks.sendTransaction.mockClear();
+    const call = (id) => ({ type: "DUSK_ENGINE_CALL", id: "send", engineInstanceId: id, method: "dusk_sendTransaction", params: { kind: "transfer" } });
+    const heard = (engine, message) => new Promise((resolve) => {
+      const kept = engine(message, null, resolve);
+      if (kept !== true) resolve({ silent: kept });
+    });
+
+    // As the bus has it: both hear the call, the bound one answers.
+    const [bound, copysAnswer] = await Promise.all([heard(listener, call(engineInstanceId)), heard(copy, call(engineInstanceId))]);
+    expect(bound).toMatchObject({ id: "send", result: { hash: "0xsent" } });
+    expect(copysAnswer).toEqual({ silent: undefined });
+    expect(mocks.sendTransaction).toHaveBeenCalledTimes(1);
+
+    for (const id of [undefined, "", "made-up"]) {
+      await expect(heard(listener, call(id))).resolves.toEqual({ silent: undefined });
+      await expect(heard(copy, call(id))).resolves.toEqual({ silent: undefined });
+    }
+    expect(mocks.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks every surviving engine copy silently when engine_lock targets another instance", async () => {
+    const { copy } = await copyInTab(9);
+    mocks.lock.mockClear();
+    const lockMsg = { type: "DUSK_ENGINE_CALL", id: "lock-1", engineInstanceId, method: "engine_lock", params: {} };
+    const heard = (engine, message) => new Promise((resolve) => {
+      const kept = engine(message, null, resolve);
+      if (kept !== true) resolve({ silent: kept });
+    });
+
+    const [bound, copysAnswer] = await Promise.all([heard(listener, lockMsg), heard(copy, lockMsg)]);
+    expect(bound).toEqual({ id: "lock-1", result: true });
+    expect(copysAnswer).toEqual({ silent: undefined });
+    await vi.waitFor(() => expect(mocks.lock).toHaveBeenCalledTimes(2));
+  });
+});
+
+// The same page loaded again, in tab `tabId`, as a second engine.
+async function copyInTab(tabId) {
+  const before = mocks.addListener.mock.calls.length;
+  mocks.tabsGetCurrent.mockResolvedValueOnce({ id: tabId });
+  vi.resetModules();
+  await import("./runtime.js");
+  return { copy: mocks.addListener.mock.calls[before][0] };
+}

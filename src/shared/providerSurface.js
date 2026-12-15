@@ -1,3 +1,4 @@
+import { RPC_LIMITS } from "@dusk-network/provider-wire";
 import { TX_KIND } from "./constants.js";
 
 // Canonical dApp/provider surface area for the discovered Dusk provider.
@@ -44,11 +45,6 @@ export const DAPP_TOMBSTONED_METHODS = Object.freeze(["dusk_getAddresses"]);
 
 export const DAPP_TX_KINDS = Object.freeze([TX_KIND.TRANSFER, TX_KIND.CONTRACT_CALL]);
 
-export const DAPP_LIMITS = Object.freeze({
-  // Protocol / node enforced.
-  maxFnArgsBytes: 64 * 1024,
-  // Wallet enforced (UX + predictable signing / display).
-  maxFnNameChars: 64,
-  // Protocol enforced for memo payloads (TransactionData::Memo).
-  maxMemoBytes: 512,
-});
+// The node's bounds on call arguments and memos, and the wallet's on function names: the
+// same limits the web wallet's popup advertises.
+export const DAPP_LIMITS = RPC_LIMITS;

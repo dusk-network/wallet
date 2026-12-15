@@ -31,6 +31,8 @@ const MISTYPED_ADDRESS =
 const OTHER_ACCOUNT =
   "26JfWKvhYdVY71bdSPVLNJ51Buy4GjimCT7zcsoxNQtydDbdoH2AwZaH8W7rjcAc9riAu39Vw9Lx1w7yrkBgotSjWmUdkSyQuaTKDZWVCKp9g1GxiEnnksv3W3onToB5NsNi";
 const OTHER_ADDRESS = "3rTbMbu2ffd3kuUiq766HJBh3eYHpKbwZFZtXLFtadRMFw6dLqxAUr1n5PtAXfb3xnBhGssELCC64cxd4dSYyjEj";
+const THIRD_ACCOUNT =
+  "26brdzqNXEG1jTzCubJAPhks18bSSDY4n21ZW6VLYkCv6bBUdBAZZAbn1Coz1LPBYc4uEekBbzFnZvhL9untGCqRamhZS2cBV51fdZog3qkP3NbMEaqgNMcKEahAFV8t2Cke";
 const RECORD_KEYS = ["moonlight_address", "phoenix_payment_endpoint"];
 // A contract read as the lens reader sends one.
 const OCTETS = { "Content-Type": "application/octet-stream", Accept: "application/octet-stream" };
@@ -257,7 +259,6 @@ describe("resolveDuskName", () => {
     failures.push(
       () => Promise.reject(new Error("Invalid label")),
       async () => answer("Unknown", [moonlight(ACCOUNT), null]),
-      async () => ({ status: "Active", height: 1n }),
       async () => null
     );
     for (const failure of failures) {
@@ -269,6 +270,15 @@ describe("resolveDuskName", () => {
       });
     }
     expect(reader.resolve).toHaveBeenCalledTimes(failures.length);
+
+    // An active name whose answer lists no records points nowhere (app-core's recordsOf); the SDK's
+    // reader checks each answer's records before it gives one.
+    reader.resolve.mockResolvedValueOnce({ status: "Active", height: 1n });
+    await expect(names.resolveDuskName("alice.dusk", { nodeUrl: TESTNET })).resolves.toEqual({
+      ok: false,
+      name: "alice.dusk",
+      reason: "no_account",
+    });
   });
 
   it("reuses one reader per network and node", async () => {
@@ -520,6 +530,13 @@ describe("duskNamesOwners", () => {
     // Off Mainnet and Testnet, none.
     await expect(names.duskNamesOwners(["sofia.dusk"], { nodeUrl: "http://127.0.0.1:8080" })).resolves.toEqual(new Map());
   });
+
+  it("returns an empty map without building a lens reader when there are no .dusk names to look up", async () => {
+    useReader();
+    await expect(names.duskNamesOwners([], { nodeUrl: TESTNET })).resolves.toEqual(new Map());
+    await expect(names.duskNameOwners("Savings", { nodeUrl: TESTNET })).resolves.toEqual(new Map());
+    expect(lens.createLensReader).not.toHaveBeenCalled();
+  });
 });
 
 describe("lookupDuskName", () => {
@@ -575,7 +592,7 @@ describe("duskNameRecipient", () => {
 });
 
 describe("resolvePrimaryName", () => {
-  it("verifies the account's primary name, passing its 96-byte key as plain numbers", async () => {
+  it("verifies the account's primary name, passing its 96-byte key", async () => {
     const reader = useReader({ verifyPrimary: async () => primary("domains.dusk") });
 
     await expect(names.resolvePrimaryName(ACCOUNT, { nodeUrl: TESTNET })).resolves.toEqual({
@@ -586,9 +603,9 @@ describe("resolvePrimaryName", () => {
       releases.testnet,
       expect.objectContaining({ nodeUrl: TESTNET, artifactBaseUrl: "https://testnet.dusk.domains/" })
     );
+    // The reader reads the key's bytes from any list of them.
     const [endpoint] = reader.verifyPrimary.mock.calls[0];
-    expect(Array.isArray(endpoint)).toBe(true);
-    expect(endpoint).toEqual(Array.from(decodeBase58(ACCOUNT)));
+    expect(Array.from(endpoint)).toEqual(Array.from(decodeBase58(ACCOUNT)));
     expect(reader.resolve).not.toHaveBeenCalled();
   });
 
@@ -820,7 +837,7 @@ describe("lookupRecipientName", () => {
   it("gives the recipient's verified primary name, read as a profile's is, and keeps nothing", async () => {
     const reader = useReader({ verifyPrimary: async () => primary("carol.dusk") });
     await expect(lookup(` ${ACCOUNT} `)).resolves.toBe("carol.dusk");
-    expect(reader.verifyPrimary).toHaveBeenCalledWith(Array.from(decodeBase58(ACCOUNT)));
+    expect(reader.verifyPrimary.mock.calls.map(([endpoint]) => Array.from(endpoint))).toEqual([Array.from(decodeBase58(ACCOUNT))]);
     expect(kept.rememberVerifiedName).not.toHaveBeenCalled();
   });
 
@@ -918,14 +935,53 @@ describe("lookupRecipientNames", () => {
     expect(direct.verifyPrimary).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves out an account whose lookup failed, and names the reader's checks refused", async () => {
+  it("serializes direct retries when a batch of lookups is refused for want of gas", async () => {
+    const refused = new lens.LensReaderError("refused", "Lens reverse refused: GasBudget", {
+      refusal: { code: "GasBudget", contract: null, cause: null, height: 1n },
+    });
+    const accounts = [ACCOUNT, OTHER_ACCOUNT, THIRD_ACCOUNT];
+    const ends = (account) => (key) => key[95] === decodeBase58(account)[95];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const batched = { resolve: vi.fn(), verifyPrimary: vi.fn(async () => Promise.reject(refused)) };
+    const direct = {
+      resolve: vi.fn(),
+      verifyPrimary: vi.fn(async (key) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (ends(ACCOUNT)(key)) return primary("alice.dusk");
+          if (ends(OTHER_ACCOUNT)(key)) throw new lens.LensReaderError("timeout", "lens timeout");
+          return primary("carol.dusk");
+        } finally {
+          inFlight -= 1;
+        }
+      }),
+    };
+    lens.createLensReader.mockResolvedValueOnce(batched).mockResolvedValueOnce(direct);
+    await expect(lookup(accounts)).resolves.toEqual(
+      new Map([
+        [ACCOUNT, "alice.dusk"],
+        [THIRD_ACCOUNT, "carol.dusk"],
+      ])
+    );
+    expect(batched.verifyPrimary).toHaveBeenCalledTimes(3);
+    expect(direct.verifyPrimary).toHaveBeenCalledTimes(3);
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("leaves out an account whose lookup failed or whose primary isn't canonical, and names it can't show", async () => {
+    const ends = (account) => (key) => key[95] === decodeBase58(account)[95];
     useReader({
       verifyPrimary: async (key) => {
-        if (key[95] === decodeBase58(ACCOUNT)[95]) throw new lens.LensReaderError("evidence", "Lens primary does not match its endpoint");
-        return primary("Carol.dusk");
+        if (ends(ACCOUNT)(key)) throw new lens.LensReaderError("evidence", "Lens primary does not match its endpoint");
+        // A spelling that isn't canonical is a reply not to trust: looked up again next time.
+        if (ends(OTHER_ACCOUNT)(key)) return primary("Carol.dusk");
+        return primary("0xdeadbeef.dusk");
       },
     });
-    await expect(lookup([ACCOUNT, OTHER_ACCOUNT])).resolves.toEqual(new Map([[OTHER_ACCOUNT, null]]));
+    await expect(lookup([ACCOUNT, OTHER_ACCOUNT, THIRD_ACCOUNT])).resolves.toEqual(new Map([[THIRD_ACCOUNT, null]]));
   });
 
   it("looks up nothing off Mainnet and Testnet, or without accounts", async () => {
@@ -938,8 +994,6 @@ describe("lookupRecipientNames", () => {
 
 describe("names looked up together", () => {
   const LENS = releases.testnet.lens.contractId;
-  const THIRD_ACCOUNT =
-    "26brdzqNXEG1jTzCubJAPhks18bSSDY4n21ZW6VLYkCv6bBUdBAZZAbn1Coz1LPBYc4uEekBbzFnZvhL9untGCqRamhZS2cBV51fdZog3qkP3NbMEaqgNMcKEahAFV8t2Cke";
   const spelled = new Map([[ACCOUNT, "alice.dusk"], [OTHER_ACCOUNT, "bob.dusk"]]);
   // The queries the node is asked, each as the functions it carries, and
   // the browser's session storage.
@@ -1073,11 +1127,12 @@ describe("bundled data drivers", () => {
 describe("bundle boundary", () => {
   const read = (...parts) => readFile(path.resolve(process.cwd(), "src", ...parts), "utf8");
   // The SDK's root, its reader and its account check, which carries the curve's
-  // code; its name rules, call facts and releases are light.
+  // code; its name rules, call facts and releases are light. The wallet checks
+  // accounts with app-core's own (@dusk-network/protocols/domains).
   const heavySdk = /(?:from\s*|import\(\s*)["'](?:@duskdomains\/sdk(?:\/lens-reader|\/accounts)?|[^"']*duskNamesSdk\.js)["']/;
   const namesCode = /(?:from\s*|import\(\s*)["'][^"']*\/duskNames\.js["']/;
 
-  it("loads the SDK's reader and account check only on lookup", async () => {
+  it("loads the SDK's reader only on lookup, and never its account check", async () => {
     const module = await read("shared", "duskNames.js");
     const shim = await read("shared", "duskNamesSdk.js");
     const users = [
@@ -1091,8 +1146,8 @@ describe("bundle boundary", () => {
 
     expect(module).toContain('import("./duskNamesSdk.js")');
     expect(module.replace('import("./duskNamesSdk.js")', "")).not.toMatch(heavySdk);
-    expect(shim).toContain('export { createLensReader, decodeBase58 } from "@duskdomains/sdk/lens-reader";');
-    expect(shim).toContain('export { resolveAccounts } from "@duskdomains/sdk/accounts";');
+    expect(shim).toContain('export { createLensReader } from "@duskdomains/sdk/lens-reader";');
+    expect(shim).not.toMatch(/@duskdomains\/sdk\/accounts/);
     for (const parts of users) {
       expect(await read(...parts), parts.join("/")).not.toMatch(heavySdk);
     }

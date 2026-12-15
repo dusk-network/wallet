@@ -2,7 +2,7 @@ import { memoryStorage } from "../shared/fixtures/memoryStorage.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ERROR_CODES } from "../shared/errors.js";
-import { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, randomHex16 } from "./connectProtocol.js";
+import { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, randomHex16 } from "@dusk-network/provider-wire";
 import { CONNECT_TEXT, DISCONNECTED, startConnectResponder } from "./connectResponder.js";
 
 const APP = "https://app.example";

@@ -95,8 +95,8 @@ const lessMotion = () => Boolean(globalThis.window?.matchMedia?.("(prefers-reduc
  * (`holder.asking`), left where it is.
  * @param {object} holder - where the question asked is kept: state.requests, or Receive's form
  * @param {string} key - whose question: a request's ID, or the form's
- * @param {Record<string, { verb: string, go: () => void }>} acts - what each button gives out, by name
- * @returns {{ el: HTMLElement, open: (act: string, at: number) => void }}
+ * @param {Record<string, { verb: string, go: (payload?: unknown) => void }>} acts - what each button gives out, by name
+ * @returns {{ close: () => void, el: HTMLElement, open: (act: string, at: number, payload?: unknown) => void }}
  */
 export function paidAsk(holder, key, acts) {
   const el = h("div", { class: "callout warn request-paid-ask", role: "alert", hidden: true });
@@ -106,10 +106,10 @@ export function paidAsk(holder, key, acts) {
     el.replaceChildren();
   };
   // The question for `act`, open; false where there's none to ask.
-  const show = (act, at) => {
+  const show = (act, at, payload) => {
     const { verb, go } = acts[act] ?? {};
     if (!go || !Number.isFinite(at)) return false;
-    if (holder) holder.asking = { key, act, at };
+    if (holder) holder.asking = { key, act, at, payload };
     el.replaceChildren(
       h("p", { class: "request-paid-ask__text", text: paidAlreadyText(at) }),
       h("div", { class: "request-paid-ask__actions" }, [
@@ -119,7 +119,7 @@ export function paidAsk(holder, key, acts) {
           text: `${verb} anyway`,
           onclick: () => {
             close();
-            go();
+            go(payload);
           },
         }),
         h("button", { class: "btn-outline", type: "button", text: "Cancel", onclick: close }),
@@ -130,11 +130,11 @@ export function paidAsk(holder, key, acts) {
   };
   // Scrolled the least that shows it all: smoothly, as Request payment comes
   // into view, but at once where less motion is asked for.
-  const open = (act, at) => {
-    if (show(act, at)) el.scrollIntoView?.({ block: "nearest", behavior: lessMotion() ? "auto" : "smooth" });
+  const open = (act, at, payload) => {
+    if (show(act, at, payload)) el.scrollIntoView?.({ block: "nearest", behavior: lessMotion() ? "auto" : "smooth" });
   };
-  if (holder?.asking?.key === key) show(holder.asking.act, holder.asking.at);
-  return { el, open };
+  if (holder?.asking?.key === key) show(holder.asking.act, holder.asking.at, holder.asking.payload);
+  return { close, el, open };
 }
 
 // Reads the history again in 30 seconds, while Receive still shows: the sync's
@@ -323,7 +323,8 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
   // Its words and its link, as its Share gives them and the form's Copy
   // request does (Sofía's and Chen's: Copy link gave the bare link, and Share
   // the whole message).
-  const copyRequest = message && linkOf(request)
+  const link = linkOf(request);
+  const copyRequest = message && link
     ? copyButton({
         value: () => message(request),
         label: `Copy the request for ${what}`,
@@ -338,8 +339,24 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
         },
       })
     : null;
+  const copyLink = link
+    ? copyButton({
+        value: () => link,
+        label: `Copy the payment link for ${what}`,
+        text: "Copy payment link",
+        className: "text-btn",
+        failText: "Copy failed",
+        onFail: actions?.showToast,
+        hold: () => {
+          if (paidAt === null) return false;
+          ask.open("link", paidAt);
+          return true;
+        },
+      })
+    : null;
   const ask = paidAsk(state.requests, request.id, {
     copy: { verb: "Copy", go: () => copyRequest?.pressAnyway() },
+    link: { verb: "Copy", go: () => copyLink?.pressAnyway() },
     share: { verb: "Share", go: () => share?.(request) },
   });
   return h("li", { class: "request-row" }, [
@@ -357,10 +374,11 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
     h("div", { class: "request-row__actions" }, [
       ...payments.map(({ at, hash }) => h("button", { class: "text-btn chain-link", type: "button", text: "See payment", onclick: () => open(hash, at) })),
       paidAt === null ? null : h("span", { class: "request-row__paid", text: `${again.length ? "Paid twice, first" : "Paid"} ${whenAtText(paidAt)}` }),
-      // The request to copy again, as the web wallet's list has it.
+      // The request and its bare canonical link to copy again.
       copyRequest,
+      copyLink,
       // In the app, its own Share beside it: its words, its link and its QR code, as it was asked.
-      share && linkOf(request)
+      share && link
         ? h("button", {
             class: "text-btn",
             type: "button",

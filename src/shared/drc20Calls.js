@@ -13,7 +13,8 @@
 // A reading counts only when it encodes back to exactly the call's bytes, so
 // it says all the call says, and a call shows only when exactly one driver
 // reads it so. The standard's driver writes a u64 as a bare JSON integer,
-// which JSON.parse rounds above 2^53: that amount is read from the bytes.
+// which JSON.parse rounds above 2^53: that amount is read from the bytes,
+// where each of its calls holds it first, little-endian, before its parties.
 
 const U64_MAX = 18446744073709551615n;
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]+$/;
@@ -117,9 +118,9 @@ function readCall(key, driver, fn, decoded, bytes) {
     return known(parties, u64Text(decoded[field]), () => encodesTo(driver, fn, JSON.stringify(decoded), bytes));
   }
   // The standard's amount came as a JSON number, which may be rounded: read it from the bytes.
-  if (typeof decoded[field] !== "number" || !parties.every(([, party]) => party)) return null;
-  const amount = u64At(driver, fn, decoded, field, bytes);
-  return known(parties, amount?.toString() ?? null, () => encodesTo(driver, fn, integerJson({ ...decoded, [field]: amount }), bytes));
+  if (typeof decoded[field] !== "number" || bytes.length < 8 || !parties.every(([, party]) => party)) return null;
+  const amount = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+  return known(parties, amount.toString(), () => encodesTo(driver, fn, integerJson({ ...decoded, [field]: amount }), bytes));
 }
 
 /**
@@ -190,19 +191,6 @@ function principal(value, kinds) {
 
 function u64Text(value) {
   return typeof value === "string" && /^\d{1,20}$/.test(value) && BigInt(value) <= U64_MAX ? BigInt(value).toString() : null;
-}
-
-// The u64 the driver writes for `field`: at the 8 bytes that differ between
-// the call encoded with 0 there and with the largest u64, read as the
-// driver writes it, little-endian. Null without such 8 bytes.
-function u64At(driver, fn, decoded, field, bytes) {
-  const at = (value) => driver.encodeInputFn(fn, integerJson({ ...decoded, [field]: value }));
-  const low = at(0n);
-  const high = at(U64_MAX);
-  if (low.length !== bytes.length || high.length !== bytes.length) return null;
-  const differ = [...low.keys()].filter((i) => low[i] !== high[i]);
-  if (differ.length !== 8 || differ[7] - differ[0] !== 7) return null;
-  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(differ[0], true);
 }
 
 // JSON with a bigint written as a bare integer, exactly, as the standard's
