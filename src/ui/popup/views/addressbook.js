@@ -2,7 +2,7 @@ import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskNa
 import { searchKey } from "@dusk-network/app-core/text";
 import { isAccount, isAddress } from "@dusk-network/app-core/account";
 import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
-import { isDuskName } from "@duskdomains/sdk/names";
+import { isDuskName } from "@dusk-network/protocols/domains";
 import { explorerAccountUrl } from "../../../shared/explorer.js";
 import { duskNameErrorText, duskNameRecipient, duskNamesNetwork, lookupDuskName } from "../../../shared/duskNames.js";
 import { nameCheckNote } from "../../../shared/nodeNetwork.js";

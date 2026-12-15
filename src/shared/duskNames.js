@@ -3,14 +3,14 @@
 //
 // A name resolves to the public account in its `moonlight_address` record and
 // the shielded address in its `phoenix_payment_endpoint` record, and a public
-// account to its verified primary name, read through the SDK's lens reader and
-// the wallet's own node. The reader and its account check are loaded on the
-// first lookup only, so they stay out of the popup bundle. The lens data
-// driver ships with the extension in public/drivers/dusk-domains, and the SDK
-// checks it against the sha256 of its pinned release. Nothing else is fetched.
+// account to its verified primary name, as app-core's lookups read them
+// (@dusk-network/protocols/domains) through the SDK's lens reader and the
+// wallet's own node. The reader is loaded on the first lookup only, so it
+// stays out of the popup bundle. The lens data driver ships with the extension
+// in public/drivers/dusk-domains, and the SDK checks it against the sha256 of
+// its pinned release. Nothing else is fetched.
 
-import { isAddress } from "@dusk-network/app-core/account";
-import { nameToShow, toDuskName } from "@duskdomains/sdk/names";
+import { createDuskNames, lensReadGas, nameToShow, normalizeDuskName } from "@dusk-network/protocols/domains";
 import { nameDuskNames } from "@dusk-network/app-core/names";
 import { PINNED_RELEASES } from "@duskdomains/sdk/releases";
 import { createMulticallFetch } from "@hdauven/dusk-multicall";
@@ -191,7 +191,7 @@ function failed(release, error, reader) {
   forgetReplies(release).catch(() => {});
 }
 
-// The SDK's reader and account check, loaded on the first lookup.
+// The SDK's reader, loaded on the first lookup.
 const loadSdk = () => import("./duskNamesSdk.js");
 
 // The SDK's own spelling of the node URL, which its reads start with.
@@ -201,15 +201,6 @@ const nodeHref = (nodeUrl) => new URL(String(nodeUrl)).href.replace(/\/$/, "");
 // reads go through Multicall for Dusk (lookupRecipientNames).
 const readers = new Map();
 const batchedReaders = new Map();
-
-// The gas a lens read takes inside a multicall, as the SDK's client gives it
-// (client.ts, LENS_READS and lensGas): the lens shares its gas among every
-// read it may make and refuses (GasBudget) when a share is short.
-const LENS_READS = { resolve: 90, reverse: 203 };
-const lensGas = (release) => (contractId, fnName) =>
-  contractId === release.lens.contractId && LENS_READS[fnName]
-    ? BigInt(LENS_READS[fnName]) * 4_000_000n + 30_000_000n
-    : 0n;
 
 function readerFor(createLensReader, network, nodeUrl, { batched = false } = {}) {
   const cache = batched ? batchedReaders : readers;
@@ -223,7 +214,14 @@ function readerFor(createLensReader, network, nodeUrl, { batched = false } = {})
   const session = lensSession(
     release,
     nodeUrl,
-    batched ? createMulticallFetch({ nodeUrl, multicallId, fetch: direct, gasFor: lensGas(release) }) : direct
+    batched
+      ? createMulticallFetch({
+          nodeUrl,
+          multicallId,
+          fetch: direct,
+          gasFor: (contractId, fnName) => (contractId === release.lens.contractId ? lensReadGas(fnName) : 0n),
+        })
+      : direct
   );
   const promise = createLensReader(release, {
     nodeUrl,
@@ -242,12 +240,59 @@ function readerFor(createLensReader, network, nodeUrl, { batched = false } = {})
   return promise;
 }
 
+// A reader as app-core's lookups use it, each read reported to the reader's
+// session: one that answered keeps the lens's replies it checked (`took`), one
+// that failed may forget them (`failed`).
+function reported(release, reader) {
+  const report = (read) =>
+    read.then(
+      (value) => {
+        took(reader);
+        return value;
+      },
+      (error) => {
+        failed(release, error, reader);
+        throw error;
+      }
+    );
+  return {
+    resolve: (...args) => report(reader.resolve(...args)),
+    verifyPrimary: (...args) => report(reader.verifyPrimary(...args)),
+  };
+}
+
+// Lookups through a network's reader (app-core's createDuskNames). With
+// `batched`, its reads go through Multicall for Dusk, and a read the lens
+// refused for want of gas in the batch is made again through the reader that
+// reads alone. Nothing is kept here: lookupDuskName and lookupPrimaryName keep
+// their answers. Rejects when the reader can't be built.
+async function namesFor(network, nodeUrl, { batched = false } = {}) {
+  const release = PINNED_RELEASES[network];
+  const { createLensReader } = await loadSdk();
+  const lens = (opts) =>
+    readerFor(createLensReader, network, nodeHref(nodeUrl), opts).then(
+      (reader) => reported(release, reader),
+      (error) => {
+        failed(release, error);
+        throw error;
+      }
+    );
+  const reader = await lens({ batched });
+  const alone = batched
+    ? {
+        resolve: async (...args) => (await lens()).resolve(...args),
+        verifyPrimary: async (...args) => (await lens()).verifyPrimary(...args),
+      }
+    : undefined;
+  return createDuskNames({ reader, alone, ttlMs: 0 });
+}
+
 /**
  * Resolve a .dusk name to what it can be sent to: the public account in its
  * `moonlight_address` record and the shielded address in its
- * `phoenix_payment_endpoint` record, read in one lens query. Only an active
- * name with at least one valid address resolves; everything else is a failure
- * with a reason. Never throws.
+ * `phoenix_payment_endpoint` record, read in one lens query, each only when
+ * it is a valid key. Only an active name with at least one resolves;
+ * everything else is a failure with a reason. Never throws.
  *
  * @param {string} input - recipient field text
  * @param {{ nodeUrl?: string }} [opts] - the wallet's node for the active network
@@ -260,49 +305,29 @@ export async function resolveDuskName(input, { nodeUrl } = {}) {
   const typed = String(input ?? "").trim();
   const network = duskNamesNetwork(nodeUrl);
   if (!network) return { ok: false, name: typed, reason: "unsupported_network" };
-  const name = toDuskName(typed);
+  const name = normalizeDuskName(typed);
   if (!name) return { ok: false, name: typed, reason: "invalid_name" };
-  const fail = (reason) => ({ ok: false, name, reason });
-
-  // The reader bounds its own build and reads; any LensReaderError is a failed lookup.
-  let reader;
-  try {
-    const sdk = await loadSdk();
-    reader = await readerFor(sdk.createLensReader, network, nodeHref(nodeUrl));
-    // The SDK validates moonlight_address keys; validate phoenix_payment_endpoint with isAddress.
-    const { status, account, address } = await sdk.resolveAccounts(reader, name);
-    took(reader);
-    if (status === "Absent" || status === "Released") return fail("not_registered");
-    if (status === "Grace" || status === "Expired") return fail("expired");
-    if (status !== "Active") return fail("lookup_failed");
-    const validAddress = address && isAddress(address) ? address : undefined;
-    if (!account && !validAddress) return fail("no_account");
-    return { ok: true, name, ...(account ? { account } : {}), ...(validAddress ? { address: validAddress } : {}) };
-  } catch (error) {
-    failed(PINNED_RELEASES[network], error, reader);
-    return fail("lookup_failed");
-  }
+  const names = await namesFor(network, nodeUrl).catch(() => null);
+  if (!names) return { ok: false, name, reason: "lookup_failed" };
+  const { rawStatus: _status, ...result } = await names.resolveName(name);
+  return result;
 }
 
 /**
  * Whose each .dusk name given is, as the name service says it on the
  * wallet's network, for app-core's checks that take `owners`
- * (profileNameCheck, and readPastedLink for a pasted request's line): its
- * account and address where it's registered, null where it isn't or has
- * expired. One the lookup couldn't say, as where it failed, is left out:
- * nothing's said of it. Each is looked up once. Never throws.
+ * (profileNameCheck): its account and address where it's registered, null
+ * where it isn't or has expired. One the lookup couldn't say, as where it
+ * failed, is left out: nothing's said of it. Each is looked up once. Never
+ * throws.
  * @param {string[]} names - .dusk names, as the name service writes them
  * @param {{ nodeUrl?: string }} [opts]
  * @returns {Promise<Map<string, { account?: string, address?: string } | null>>}
  */
 export async function duskNamesOwners(names, { nodeUrl } = {}) {
-  const found = await Promise.all([...new Set(names)].map(async (dusk) => [dusk, await resolveDuskName(dusk, { nodeUrl }).catch(() => null)]));
-  const owners = new Map();
-  for (const [dusk, result] of found) {
-    if (result?.ok && (result.account || result.address)) owners.set(dusk, { account: result.account, address: result.address });
-    else if (result?.reason === "not_registered" || result?.reason === "expired") owners.set(dusk, null);
-  }
-  return owners;
+  const network = duskNamesNetwork(nodeUrl);
+  const lookups = network ? await namesFor(network, nodeUrl).catch(() => null) : null;
+  return lookups ? lookups.owners(names) : new Map();
 }
 
 /**
@@ -319,7 +344,8 @@ export const duskNameOwners = (name, { nodeUrl } = {}) => duskNamesOwners(nameDu
 /**
  * The verified primary .dusk name of a public account, read with the lens
  * reader's `verifyPrimary` through the wallet's node; `name` is null when the
- * account has none. Never throws.
+ * account has none. A name that isn't canonical is a failed lookup. Never
+ * throws.
  *
  * With `batched`, the reads of the lookup go through Multicall for Dusk as one
  * query, and a lookup the lens refused for want of gas in it is made again on
@@ -334,20 +360,9 @@ export async function resolvePrimaryName(account, { nodeUrl, batched = false } =
   if (!network) return { ok: false, reason: "unsupported_network" };
   // Only a public account, a Moonlight key, can have a primary name.
   if (classifyDuskIdentifier(account) !== "account") return { ok: true, name: null };
-  let reader;
-  try {
-    const sdk = await loadSdk();
-    reader = await readerFor(sdk.createLensReader, network, nodeHref(nodeUrl), { batched });
-    // The reader takes the 96-byte key as plain numbers.
-    const verified = await reader.verifyPrimary(Array.from(sdk.decodeBase58(account)));
-    took(reader);
-    const name = verified === null ? null : verified.primary.spelling;
-    return name === null || typeof name === "string" ? { ok: true, name } : { ok: false, reason: "lookup_failed" };
-  } catch (error) {
-    if (batched && shortOfGas(error)) return resolvePrimaryName(account, { nodeUrl });
-    failed(PINNED_RELEASES[network], error, reader);
-    return { ok: false, reason: "lookup_failed" };
-  }
+  const names = await namesFor(network, nodeUrl, { batched }).catch(() => null);
+  const result = names ? await names.primaryName(account) : { ok: false };
+  return result.ok ? result : { ok: false, reason: "lookup_failed" };
 }
 
 /**
@@ -466,18 +481,13 @@ export async function lookupShieldedName(account, address, { nodeUrl } = {}) {
   return result.ok && result.address === address ? name : null;
 }
 
-// The longest name an approval shows for a recipient, ".dusk" included, so it
-// fits on its line beside "name set by the recipient". A longer name is left
-// out rather than cut short (nameToShow): the part cut off could give it away.
-const RECIPIENT_NAME_MAX = 24;
-
 /**
  * The primary .dusk name of the recipient of a site's request to send, for
  * its approval: that of a public account, once the lens reader's
  * `verifyPrimary` checked that the name's `moonlight_address` record is that
- * account. It is given only as a canonical name of at most RECIPIENT_NAME_MAX
- * characters, none of whose labels reads like an account, an address or a
- * contract ID; null otherwise. Unlike a profile's name it isn't kept: the
+ * account. It is given only as a canonical name of at most 24 characters, so
+ * it fits beside "name set by the recipient", none of whose labels reads like
+ * an account, an address or a contract ID (nameToShow); null otherwise. Unlike a profile's name it isn't kept: the
  * names kept are the wallet's own. Never throws.
  *
  * @param {string} recipient
@@ -486,14 +496,8 @@ const RECIPIENT_NAME_MAX = 24;
  */
 export async function lookupRecipientName(recipient, { nodeUrl } = {}) {
   const result = await resolvePrimaryName(String(recipient ?? "").trim(), { nodeUrl });
-  return result.ok ? nameToShow(result.name, RECIPIENT_NAME_MAX) : null;
+  return result.ok ? nameToShow(result.name) : null;
 }
-
-// A lens refusal for want of gas, which a multicall's share of gas can cause
-// and a query of its own does not (the SDK's client reads those again alone).
-const shortOfGas = (error) =>
-  error?.reason === "refused" &&
-  (error.refusal?.code === "GasBudget" || error.refusal?.code === "ReadFailed" || error.refusal?.cause === "GasBudget");
 
 /**
  * `lookupRecipientName` for many accounts at once, as Activity names its
@@ -508,41 +512,15 @@ const shortOfGas = (error) =>
  * @returns {Promise<Map<string, string|null>>} the name of each account looked up, null for none
  */
 export async function lookupRecipientNames(accounts, { nodeUrl } = {}) {
-  const out = new Map();
   const network = duskNamesNetwork(nodeUrl);
   const list = [...new Set((accounts ?? []).map((a) => String(a ?? "").trim()))].filter(
     (a) => classifyDuskIdentifier(a) === "account"
   );
-  if (!network || !list.length) return out;
-  let sdk;
-  let reader;
-  try {
-    sdk = await loadSdk();
-    reader = await readerFor(sdk.createLensReader, network, nodeHref(nodeUrl), { batched: true });
-  } catch (error) {
-    failed(PINNED_RELEASES[network], error);
-    return out;
-  }
+  const names = network && list.length ? await namesFor(network, nodeUrl, { batched: true }).catch(() => null) : null;
+  if (!names) return new Map();
   // Started in one task, so one aggregate takes them.
-  const results = await Promise.allSettled(list.map((a) => reader.verifyPrimary(Array.from(sdk.decodeBase58(a)))));
-  const again = [];
-  if (results.some((result) => result.status === "fulfilled")) took(reader);
-  results.forEach((result, i) => {
-    if (result.status === "fulfilled") {
-      const name = result.value === null ? null : result.value?.primary?.spelling;
-      if (name === null || typeof name === "string") out.set(list[i], name);
-    } else if (shortOfGas(result.reason)) {
-      again.push(list[i]);
-    } else {
-      failed(PINNED_RELEASES[network], result.reason, reader);
-    }
-  });
-  for (const account of again) {
-    const result = await resolvePrimaryName(account, { nodeUrl });
-    if (result.ok) out.set(account, result.name);
-  }
-  for (const [account, name] of out) out.set(account, nameToShow(name, RECIPIENT_NAME_MAX));
-  return out;
+  const results = await Promise.all(list.map((account) => names.primaryName(account)));
+  return new Map(list.flatMap((account, i) => (results[i].ok ? [[account, nameToShow(results[i].name)]] : [])));
 }
 
 /**
