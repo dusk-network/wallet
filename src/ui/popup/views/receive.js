@@ -254,6 +254,17 @@ export function receiveView(ov, { state, actions } = {}) {
     hold: () => askFirst(formAsk, "copy"),
     attrs: { "data-next": "" },
   });
+  // Bare canonical payment link for pasting directly into Send's To field.
+  const copyLinkBtn = copyButton({
+    value: () => (wantRequest ? curLink : ""),
+    label: "Copy payment link",
+    text: "Copy payment link",
+    className: "btn-outline",
+    failText: "Copy failed",
+    onFail: actions?.showToast,
+    onCopied: keepRequest,
+    hold: () => askFirst(formAsk, "link"),
+  });
   // In the app, the request's own Share, beside its Copy (Chen's and Sofía's:
   // Share sat up by the address, half under the header once the memo was typed).
   const shareTheRequest = async () => {
@@ -270,10 +281,11 @@ export function receiveView(ov, { state, actions } = {}) {
         },
       })
     : null;
-  const requestActions = shareRequestBtn ? h("div", { class: "btnrow receive-request__actions" }, [copyRequestBtn, shareRequestBtn]) : copyRequestBtn;
+  const requestActions = h("div", { class: "btnrow receive-request__actions" }, [copyRequestBtn, copyLinkBtn, shareRequestBtn].filter(Boolean));
   // The form's question, and the one for the buttons by the address, kept with the form through a redraw.
   const formAsk = paidAsk(r, "form", {
     copy: { verb: "Copy", go: () => copyRequestBtn.pressAnyway() },
+    link: { verb: "Copy", go: () => copyLinkBtn.pressAnyway() },
     share: { verb: "Share", go: () => shareTheRequest() },
   });
 
@@ -570,7 +582,10 @@ export function receiveView(ov, { state, actions } = {}) {
     // Where the network has no web wallet, the one link there is.
     curLink = made.https ?? made.dusk;
     // Copied was about the link before.
-    if (curLink !== asked) resetCopied(copyRequestBtn);
+    if (curLink !== asked) {
+      resetCopied(copyRequestBtn);
+      resetCopied(copyLinkBtn);
+    }
 
     wantRequest = !!(requestDetails.open && valid && hasReq && curUri);
 
@@ -583,6 +598,7 @@ export function receiveView(ov, { state, actions } = {}) {
     // The fields copy the name and the address; the request is copied here,
     // its Copy and Share the ones that lead while it's made.
     copyRequestBtn.disabled = !wantRequest;
+    copyLinkBtn.disabled = !wantRequest;
     if (shareRequestBtn) shareRequestBtn.disabled = !wantRequest;
     for (const button of [copyRequestBtn, shareRequestBtn].filter(Boolean)) button.className = wantRequest ? "btn-primary" : "btn-outline";
     summaryMeta.textContent = !wantRequest && hasReq && valid ? "Configured" : "";

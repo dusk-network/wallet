@@ -323,7 +323,8 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
   // Its words and its link, as its Share gives them and the form's Copy
   // request does (Sofía's and Chen's: Copy link gave the bare link, and Share
   // the whole message).
-  const copyRequest = message && linkOf(request)
+  const link = linkOf(request);
+  const copyRequest = message && link
     ? copyButton({
         value: () => message(request),
         label: `Copy the request for ${what}`,
@@ -338,8 +339,24 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
         },
       })
     : null;
+  const copyLink = link
+    ? copyButton({
+        value: () => link,
+        label: `Copy the payment link for ${what}`,
+        text: "Copy payment link",
+        className: "text-btn",
+        failText: "Copy failed",
+        onFail: actions?.showToast,
+        hold: () => {
+          if (paidAt === null) return false;
+          ask.open("link", paidAt);
+          return true;
+        },
+      })
+    : null;
   const ask = paidAsk(state.requests, request.id, {
     copy: { verb: "Copy", go: () => copyRequest?.pressAnyway() },
+    link: { verb: "Copy", go: () => copyLink?.pressAnyway() },
     share: { verb: "Share", go: () => share?.(request) },
   });
   return h("li", { class: "request-row" }, [
@@ -357,10 +374,11 @@ function requestRow(request, match, { ov, hidden, address, state, actions, walle
     h("div", { class: "request-row__actions" }, [
       ...payments.map(({ at, hash }) => h("button", { class: "text-btn chain-link", type: "button", text: "See payment", onclick: () => open(hash, at) })),
       paidAt === null ? null : h("span", { class: "request-row__paid", text: `${again.length ? "Paid twice, first" : "Paid"} ${whenAtText(paidAt)}` }),
-      // The request to copy again, as the web wallet's list has it.
+      // The request and its bare canonical link to copy again.
       copyRequest,
+      copyLink,
       // In the app, its own Share beside it: its words, its link and its QR code, as it was asked.
-      share && linkOf(request)
+      share && link
         ? h("button", {
             class: "text-btn",
             type: "button",

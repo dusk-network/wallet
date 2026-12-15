@@ -530,6 +530,13 @@ describe("duskNamesOwners", () => {
     // Off Mainnet and Testnet, none.
     await expect(names.duskNamesOwners(["sofia.dusk"], { nodeUrl: "http://127.0.0.1:8080" })).resolves.toEqual(new Map());
   });
+
+  it("returns an empty map without building a lens reader when there are no .dusk names to look up", async () => {
+    useReader();
+    await expect(names.duskNamesOwners([], { nodeUrl: TESTNET })).resolves.toEqual(new Map());
+    await expect(names.duskNameOwners("Savings", { nodeUrl: TESTNET })).resolves.toEqual(new Map());
+    expect(lens.createLensReader).not.toHaveBeenCalled();
+  });
 });
 
 describe("lookupDuskName", () => {
@@ -926,6 +933,42 @@ describe("lookupRecipientNames", () => {
     lens.createLensReader.mockResolvedValueOnce(batched).mockResolvedValueOnce(direct);
     await expect(lookup([ACCOUNT])).resolves.toEqual(new Map([[ACCOUNT, "carol.dusk"]]));
     expect(direct.verifyPrimary).toHaveBeenCalledTimes(1);
+  });
+
+  it("serializes direct retries when a batch of lookups is refused for want of gas", async () => {
+    const refused = new lens.LensReaderError("refused", "Lens reverse refused: GasBudget", {
+      refusal: { code: "GasBudget", contract: null, cause: null, height: 1n },
+    });
+    const accounts = [ACCOUNT, OTHER_ACCOUNT, THIRD_ACCOUNT];
+    const ends = (account) => (key) => key[95] === decodeBase58(account)[95];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const batched = { resolve: vi.fn(), verifyPrimary: vi.fn(async () => Promise.reject(refused)) };
+    const direct = {
+      resolve: vi.fn(),
+      verifyPrimary: vi.fn(async (key) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (ends(ACCOUNT)(key)) return primary("alice.dusk");
+          if (ends(OTHER_ACCOUNT)(key)) throw new lens.LensReaderError("timeout", "lens timeout");
+          return primary("carol.dusk");
+        } finally {
+          inFlight -= 1;
+        }
+      }),
+    };
+    lens.createLensReader.mockResolvedValueOnce(batched).mockResolvedValueOnce(direct);
+    await expect(lookup(accounts)).resolves.toEqual(
+      new Map([
+        [ACCOUNT, "alice.dusk"],
+        [THIRD_ACCOUNT, "carol.dusk"],
+      ])
+    );
+    expect(batched.verifyPrimary).toHaveBeenCalledTimes(3);
+    expect(direct.verifyPrimary).toHaveBeenCalledTimes(3);
+    expect(maxInFlight).toBe(1);
   });
 
   it("leaves out an account whose lookup failed or whose primary isn't canonical, and names it can't show", async () => {

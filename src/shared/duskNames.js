@@ -278,10 +278,22 @@ async function namesFor(network, nodeUrl, { batched = false } = {}) {
       }
     );
   const reader = await lens({ batched });
+  // Keep direct gas-refusal retries serialized (1 in flight at a time) so a
+  // large batch of history lookups never fans out into dozens of concurrent
+  // direct node reads if Multicall refuses for gas.
+  let directTail = Promise.resolve();
+  const serialDirect = (run) => {
+    const next = directTail.then(run, run);
+    directTail = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
   const alone = batched
     ? {
-        resolve: async (...args) => (await lens()).resolve(...args),
-        verifyPrimary: async (...args) => (await lens()).verifyPrimary(...args),
+        resolve: (...args) => serialDirect(async () => (await lens()).resolve(...args)),
+        verifyPrimary: (...args) => serialDirect(async () => (await lens()).verifyPrimary(...args)),
       }
     : undefined;
   return createDuskNames({ reader, alone, ttlMs: 0 });
@@ -325,9 +337,11 @@ export async function resolveDuskName(input, { nodeUrl } = {}) {
  * @returns {Promise<Map<string, { account?: string, address?: string } | null>>}
  */
 export async function duskNamesOwners(names, { nodeUrl } = {}) {
+  const list = [...new Set(names ?? [])];
+  if (!list.length) return new Map();
   const network = duskNamesNetwork(nodeUrl);
   const lookups = network ? await namesFor(network, nodeUrl).catch(() => null) : null;
-  return lookups ? lookups.owners(names) : new Map();
+  return lookups ? lookups.owners(list) : new Map();
 }
 
 /**
