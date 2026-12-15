@@ -37,7 +37,7 @@ describe("engine bridge", () => {
   it("starts the host and caches engine configuration", async () => {
     const ensureHost = vi.fn(async () => 1);
     mocks.runtimeSendMessage.mockResolvedValue({ result: true });
-    const bridge = createEngineBridge({ ensureHost, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
 
     await bridge.ensureEngineConfigured();
     await bridge.ensureEngineConfigured();
@@ -53,7 +53,7 @@ describe("engine bridge", () => {
 
   it("hands the engine the node's chain ID, and again once a status check reads one it couldn't before", async () => {
     mocks.runtimeSendMessage.mockResolvedValue({ result: true });
-    const bridge = createEngineBridge({ ensureHost: async () => 1, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost: async () => 1, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
     mocks.settings = { ...mocks.settings, nodeUrl: "https://my-node.example", chainId: null };
 
     await bridge.ensureEngineConfigured();
@@ -66,7 +66,7 @@ describe("engine bridge", () => {
 
   it("retries configuration after a failed delivery", async () => {
     const ensureHost = vi.fn(async () => 1);
-    const bridge = createEngineBridge({ ensureHost, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
     mocks.runtimeSendMessage
       .mockRejectedValueOnce(new Error("configuration rejected"))
       .mockResolvedValueOnce({ result: true });
@@ -82,7 +82,7 @@ describe("engine bridge", () => {
     let hostGeneration = 1;
     const ensureHost = vi.fn(async () => hostGeneration);
     mocks.runtimeSendMessage.mockResolvedValue({ result: true });
-    const bridge = createEngineBridge({ ensureHost, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
 
     await bridge.ensureEngineConfigured();
     hostGeneration += 1;
@@ -100,7 +100,7 @@ describe("engine bridge", () => {
     let hostGeneration = 1;
     const ensureHost = vi.fn(async () => hostGeneration);
     mocks.runtimeSendMessage.mockResolvedValue({ result: true });
-    const bridge = createEngineBridge({ ensureHost, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
 
     await bridge.ensureEngineConfigured();
     hostGeneration += 1;
@@ -114,7 +114,7 @@ describe("engine bridge", () => {
   });
 
   it("retries allowlisted idempotent calls and fails closed on non-retryable or unknown methods", async () => {
-    const bridge = createEngineBridge({ ensureHost: async () => {}, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost: async () => {}, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
     for (const method of ["engine_status", "engine_lock", "dusk_getPublicBalance"]) {
       mocks.runtimeSendMessage.mockReset();
       mocks.runtimeSendMessage
@@ -151,7 +151,7 @@ describe("engine bridge", () => {
   });
 
   it("normalizes engine status, preserves unlock/host generations, and falls back to locked", async () => {
-    const bridge = createEngineBridge({ ensureHost: async () => 3, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost: async () => 3, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
     mocks.runtimeSendMessage.mockResolvedValueOnce({
       result: {
         isUnlocked: 1,
@@ -189,10 +189,32 @@ describe("engine bridge", () => {
     await expect(bridge.getEngineStatusStrict()).rejects.toThrow("offline");
   });
 
+  // Another copy of the engine's page (a second engine tab on Firefox, offscreen.html opened in a tab) hears each call
+  // go by: each is bound to the one engine the host bound, as it is when the call goes, and no other runs it.
+  it("binds each call to the engine the host bound, as it is when the call goes", async () => {
+    let bound = "engine-1";
+    const ensureHost = vi.fn(async () => {
+      bound = ensureHost.mock.calls.length > 2 ? "engine-2" : bound;
+      return 1;
+    });
+    mocks.runtimeSendMessage.mockResolvedValue({ result: true });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => bound, noResponseMessage: "No engine" });
+
+    await bridge.engineCall("engine_status");
+    await bridge.engineCall("dusk_sendTransaction", { kind: "transfer" });
+    await bridge.engineCall("dusk_sendTransaction", { kind: "transfer" });
+
+    expect(mocks.runtimeSendMessage.mock.calls.map(([message]) => [message.method, message.engineInstanceId])).toEqual([
+      ["engine_status", "engine-1"],
+      ["dusk_sendTransaction", "engine-1"],
+      ["dusk_sendTransaction", "engine-2"],
+    ]);
+  });
+
   it("tells the host which method needs transport", async () => {
     const ensureHost = vi.fn(async () => 1);
     mocks.runtimeSendMessage.mockResolvedValue({ result: true });
-    const bridge = createEngineBridge({ ensureHost, noResponseMessage: "No engine" });
+    const bridge = createEngineBridge({ ensureHost, engineInstanceId: () => "engine-1", noResponseMessage: "No engine" });
 
     await bridge.engineCall("engine_lock");
 

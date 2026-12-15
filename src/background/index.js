@@ -31,7 +31,7 @@ import {
   handleEngineReady,
   onEngineClosed,
 } from "./engineHost.js";
-import { handleRpc } from "./rpc.js";
+import { handleRpc, keepBeforePropagate } from "./rpc.js";
 import { offersRequestLink, openRequestLink } from "./requestLinks.js";
 import { approvalShown, askKeptAgain, bindPendingWallet, cancelPendingApprovals, checkResume, closeSaidApproval, decideKept, getPending, keptApproval, requestKey, resolvePendingDecision } from "./pending.js";
 import { approvalRecipientName, keepEngineNameCheck, siteNames } from "./siteNames.js";
@@ -632,7 +632,7 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   if (message?.type === "DUSK_ENGINE_READY") {
     if (!fromEnginePage(sender)) return false;
-    handleEngineReady?.(message);
+    handleEngineReady?.(message, sender);
     sendResponse({ ok: true });
     return false;
   }
@@ -734,6 +734,18 @@ ext?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
           return;
         }
         sendResponse({ ok: await noteHandingOver(String(message.sendId ?? ""), { hash: String(message.hash ?? ""), nonce: String(message.nonce ?? "") }, waitingHost).catch(() => false) });
+        return;
+      }
+
+      // A site's send, about to be handed to the node: kept in Activity with
+      // its transaction's ID and signed bytes first, by the ID its call gave,
+      // the engine waiting for the word (rpc.js).
+      if (message?.type === "DUSK_ENGINE_PRE_PROPAGATE") {
+        if (!fromEnginePage(sender)) {
+          sendResponse({ ok: false });
+          return;
+        }
+        sendResponse({ ok: await keepBeforePropagate(message).catch(() => false) });
         return;
       }
 

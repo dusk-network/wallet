@@ -650,7 +650,7 @@ describe("a public payment handed to the node without a clear answer", () => {
   it("keeps a resend unclear when the engine propagated it but its reply port closed", async () => {
     const api = await import("../platform/extensionApi.js");
     const { createEngineBridge } = await import("../background/engineBridge.js");
-    const bridge = createEngineBridge({ ensureHost: async () => 1 });
+    const bridge = createEngineBridge({ ensureHost: async () => 1, engineInstanceId: () => "engine-1" });
     const port = vi.spyOn(api, "runtimeSendMessage")
       .mockRejectedValueOnce(new Error("The message port closed before a response was received."))
       // The engine dropped the signed bytes on success. A repeat would find nothing.

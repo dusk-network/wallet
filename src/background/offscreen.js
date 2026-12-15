@@ -7,8 +7,9 @@ import {
   offscreenCreateDocument,
   runtimeGetContexts,
   runtimeGetURL,
+  runtimeSendMessage,
 } from "../platform/extensionApi.js";
-import { createEngineBridge } from "./engineBridge.js";
+import { createEngineBridge, withTimeout } from "./engineBridge.js";
 
 const OFFSCREEN_PATH = "offscreen.html";
 
@@ -18,6 +19,11 @@ const OFFSCREEN_PATH = "offscreen.html";
  */
 let offscreenCreating = null;
 let offscreenHostGeneration = 0;
+// The engine calls go to: the offscreen document's, by the ID it gave
+// (engine/runtime.js). A copy of offscreen.html opened in a tab has a tab, and
+// never answers for it. Learned again whenever the document is.
+let engineInstanceId = null;
+let binding = null;
 
 const ext = getExtensionApi();
 
@@ -48,6 +54,23 @@ async function hasOffscreenDocument() {
   }
 }
 
+// The offscreen document's engine, asked by none's tab, till it answers with its ID.
+async function bindOffscreenEngine() {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      const response = await withTimeout(runtimeSendMessage({ type: "DUSK_ENGINE_PING", tabId: null }), 1000);
+      if (response?.ok && response.engineInstanceId && response.tabId == null) {
+        engineInstanceId = String(response.engineInstanceId);
+        return;
+      }
+    } catch {
+      // The document may still be loading.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Offscreen engine did not start in time");
+}
+
 async function ensureOffscreenDocument() {
   if (!ext?.offscreen?.createDocument) {
     throw rpcError(
@@ -56,42 +79,54 @@ async function ensureOffscreenDocument() {
     );
   }
 
-  if (await hasOffscreenDocument()) return offscreenHostGeneration;
-
-  if (offscreenCreating) {
-    await offscreenCreating;
-    return offscreenHostGeneration;
+  if (!(await hasOffscreenDocument())) {
+    if (!offscreenCreating) {
+      offscreenCreating = (async () => {
+        await offscreenCreateDocument({
+          url: OFFSCREEN_PATH,
+          reasons: ["BLOBS"],
+          justification:
+            "Run Dusk wallet engine that requires Blob URLs (URL.createObjectURL) for sandbox worker.",
+        });
+        offscreenHostGeneration += 1;
+        engineInstanceId = null;
+      })();
+    }
+    try {
+      await offscreenCreating;
+    } finally {
+      offscreenCreating = null;
+    }
   }
 
-  offscreenCreating = (async () => {
-    await offscreenCreateDocument({
-      url: OFFSCREEN_PATH,
-      reasons: ["BLOBS"],
-      justification:
-        "Run Dusk wallet engine that requires Blob URLs (URL.createObjectURL) for sandbox worker.",
+  if (!engineInstanceId) {
+    binding ??= bindOffscreenEngine().finally(() => {
+      binding = null;
     });
-    offscreenHostGeneration += 1;
-  })();
-
-  try {
-    await offscreenCreating;
-  } finally {
-    offscreenCreating = null;
+    await binding;
   }
-
   return offscreenHostGeneration;
 }
 
-export function handleEngineReady(message) {
-  if (message?.type === "DUSK_ENGINE_READY") {
-    offscreenHostGeneration += 1;
-  }
+/**
+ * The engine's word that its page loaded: the offscreen document's alone (one
+ * with a tab is a copy of its page), a new engine, bound from here on.
+ * @param {{ type?: string, engineInstanceId?: string }} message
+ * @param {{ tab?: object }} [sender]
+ */
+export function handleEngineReady(message, sender) {
+  if (message?.type !== "DUSK_ENGINE_READY" || sender?.tab) return;
+  offscreenHostGeneration += 1;
+  engineInstanceId = message.engineInstanceId ? String(message.engineInstanceId) : null;
 }
 
 const bridge = createEngineBridge({
   ensureHost: ensureOffscreenDocument,
+  engineInstanceId: () => engineInstanceId,
   noResponseMessage: "No response from offscreen engine",
 });
+
+export const currentEngineInstanceId = () => engineInstanceId;
 
 export const {
   engineCall,

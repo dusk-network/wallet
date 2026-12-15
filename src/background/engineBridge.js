@@ -26,7 +26,15 @@ function isTransientMessageError(error) {
   );
 }
 
-export function createEngineBridge({ ensureHost, noResponseMessage }) {
+/**
+ * @param {{
+ *   ensureHost: (method: string) => Promise<number | void>,
+ *   engineInstanceId: () => string | null,
+ *   noResponseMessage: string,
+ * }} host - `engineInstanceId`: the engine `ensureHost` bound, the one engine
+ *   page that runs each call (engine/runtime.js): any other copy ignores it
+ */
+export function createEngineBridge({ ensureHost, engineInstanceId, noResponseMessage }) {
   let lastConfig = null;
   let messageSequence = 0;
 
@@ -34,6 +42,7 @@ export function createEngineBridge({ ensureHost, noResponseMessage }) {
     const payload = {
       type: "DUSK_ENGINE_CALL",
       id: `${Date.now()}_${++messageSequence}`,
+      engineInstanceId: engineInstanceId(),
       method,
       params,
     };

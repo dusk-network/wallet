@@ -1737,3 +1737,74 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     }
   });
 });
+
+// The extension's engine page (runtime.js, Chrome's offscreen document or Firefox's engine tab), with the real
+// engine: a site's send asks the background, by the one-off ID its call carries, to keep it as signed before it's
+// handed to the node, and nothing's handed over without the background's word that it's kept (rpc.js keeps it).
+describe("a site's send from the extension's engine page", () => {
+  let propagated;
+
+  beforeEach(async () => {
+    await unlockOn(TESTNET);
+    propagated = [];
+    const answers = node.fetch;
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/on/transactions/propagate")) propagated.push(new Uint8Array(init.body));
+      return answers(input, init);
+    });
+  });
+
+  afterEach(() => {
+    vi.doUnmock("../platform/extensionApi.js");
+  });
+
+  // The engine page as the extension loads it, the background answering its asks as `answer` does.
+  async function enginePage(answer) {
+    const asked = [];
+    const addListener = vi.fn();
+    vi.doMock("../platform/extensionApi.js", () => ({
+      getExtensionApi: () => ({ runtime: { onMessage: { addListener } } }),
+      runtimeSendMessage: vi.fn(async (message) => {
+        if (message?.type !== "DUSK_ENGINE_PRE_PROPAGATE") return undefined;
+        asked.push({ ...message, handedOverBefore: propagated.length });
+        return answer(message);
+      }),
+      tabsGetCurrent: vi.fn(async () => undefined),
+    }));
+    await import("../engine/runtime.js");
+    const listener = addListener.mock.calls[0][0];
+    // The engine the background binds its calls to, by the ID it says.
+    const { engineInstanceId } = await new Promise((resolve) => listener({ type: "DUSK_ENGINE_PING", tabId: null }, {}, resolve));
+    const send = (params) =>
+      new Promise((resolve) => listener({ type: "DUSK_ENGINE_CALL", id: "send", engineInstanceId, method: "dusk_sendTransaction", params }, {}, resolve));
+    return { asked, send, engineInstanceId };
+  }
+
+  it("is handed to the node only once the background said it's kept, by its call's ID, as it was signed", async () => {
+    const { bytesToHex } = await import("./bytes.js");
+    const { asked, send, engineInstanceId } = await enginePage(() => ({ ok: true }));
+
+    const response = await send({ ...KINDS["a public transfer"](), txEpoch: 3, _prePropagateId: "call-1" });
+    expect(response.error).toBeUndefined();
+    const { hash, nonce } = response.result;
+    expect(asked).toEqual([
+      { type: "DUSK_ENGINE_PRE_PROPAGATE", id: "call-1", engineInstanceId, hash, hex: expect.stringMatching(/^[0-9a-f]+$/), nonce, account: engine.getAccounts()[0], profileIndex: 0, handedOverBefore: 0 },
+    ]);
+    // What the background kept is what the node got.
+    expect(propagated).toHaveLength(1);
+    expect(asked[0].hex).toBe(bytesToHex(propagated[0]));
+  });
+
+  it.each([
+    ["refuses it", () => ({ ok: false })],
+    ["says nothing", () => undefined],
+    ["can't be reached", () => { throw new Error("Could not establish connection. Receiving end does not exist."); }],
+  ])("hands nothing to the node where the background %s, and says nothing went", async (_scenario, answer) => {
+    const { asked, send } = await enginePage(answer);
+
+    const response = await send({ ...KINDS["a public transfer"](), txEpoch: 3, _prePropagateId: "call-2" });
+    expect(response.error).toMatchObject({ data: { sent: false } });
+    expect(asked).toHaveLength(1);
+    expect(propagated).toEqual([]);
+  });
+});

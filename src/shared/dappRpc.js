@@ -1109,7 +1109,9 @@ function submitSend(ctx, { kind, approvalContext, shown, paramsAnswered, overrid
         if (hash) {
           const submitted = submittedTxMeta(
             finalParams,
-            { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx, nullifiers: result?.nullifiers },
+            // Its nonce, as the wallet's own Send keeps it (sendCommands.js): kept
+            // on the record made before the hand-over, it isn't lost here.
+            { walletId: executionContext.walletId, origin, nodeUrl, profileIndex: idx, nullifiers: result?.nullifiers, nonce: result?.nonce },
             callExtras
           );
           if (preRecordedHash && preRecordedHash === hash && typeof patchTxMeta === "function") {

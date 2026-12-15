@@ -55,8 +55,10 @@ async function loadEngine() {
     verifyPrimary: async () => ({ store: "", primary: { spelling: "alice.dusk" }, height: 1n }),
   });
   await import("../engine/runtime.js");
+  // The engine the background binds its calls to, by the ID it says (no tab of its own: the offscreen document's).
+  const { engineInstanceId } = await new Promise((resolve) => listener({ type: "DUSK_ENGINE_PING", tabId: null }, null, resolve));
   const call = (method, params) =>
-    new Promise((resolve) => listener({ type: "DUSK_ENGINE_CALL", id: method, method, params }, null, resolve));
+    new Promise((resolve) => listener({ type: "DUSK_ENGINE_CALL", id: method, engineInstanceId, method, params }, null, resolve));
   return { sent, call };
 }
 

@@ -1,5 +1,5 @@
 import { connected, holdStorageLock, settle } from "../shared/fixtures/host.js";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 
 import { sha256Hex } from "../shared/bytes.js";
 import { ERROR_CODES } from "../shared/errors.js";
@@ -121,10 +121,15 @@ const ensureEngineConfigured = vi.fn(async () => true);
 const getEngineStatus = vi.fn(async () => engineStatus);
 const getEngineStatusStrict = vi.fn(async () => engineStatus);
 const invalidateEngineConfig = vi.fn(() => {});
+// The engine page the calls are bound to (engineHost.js); a copy of that page asks as another.
+let boundEngine = "engine-1";
+const engineInstanceId = vi.fn(() => boundEngine);
 
 const requestUserApproval = vi.fn(async () => null);
 const notifyTxSubmitted = vi.fn(async () => true);
 const putTxMeta = vi.fn(async () => {});
+const patchTxMeta = vi.fn(async () => {});
+const dropUnclearTxMeta = vi.fn(async () => true);
 const broadcastChainChangedAll = vi.fn(async () => {});
 const watchToken = vi.fn(async () => true);
 const watchNft = vi.fn(async () => true);
@@ -155,6 +160,7 @@ const readChainId = vi.fn(async () => 2);
 vi.mock("../shared/networkStatus.js", async (importOriginal) => ({ ...(await importOriginal()), readChainId }));
 vi.mock("./engineHost.js", () => ({
   engineCall,
+  engineInstanceId,
   ensureEngineConfigured,
   getEngineStatus,
   getEngineStatusStrict,
@@ -169,7 +175,7 @@ vi.mock("./pending.js", () => ({
 }));
 vi.mock("./txNotify.js", () => ({ notifyTxSubmitted }));
 // The transaction store's reset count when a send begins.
-vi.mock("../shared/txStore.js", () => ({ putTxMeta, getTxEpoch: async () => 7 }));
+vi.mock("../shared/txStore.js", () => ({ putTxMeta, patchTxMeta, dropUnclearTxMeta, getTxEpoch: async () => 7 }));
 vi.mock("../shared/assetsStore.js", () => ({
   normalizeContractId,
   watchToken,
@@ -206,7 +212,7 @@ function connectDefaultAccountWithVault() {
 }
 
 describe("background rpc handler", () => {
-  let handleRpc;
+  let handleRpc, keepBeforePropagate;
   const askDapp = (method, params) => handleRpc(DAPP, { method, params });
 
   beforeEach(async () => {
@@ -220,10 +226,11 @@ describe("background rpc handler", () => {
     engineStatus = { isUnlocked: true, accounts: ["acct0", "acct1"], addresses: ["addr0", "addr1"], selectedAccountIndex: 0 };
     gasPriceStats = { average: "1", max: "1", median: "1", min: "1" };
     verifiedNames = {};
+    boundEngine = "engine-1";
 
     vi.clearAllMocks();
     vi.resetModules();
-    ({ handleRpc } = await import("./rpc.js"));
+    ({ handleRpc, keepBeforePropagate } = await import("./rpc.js"));
   });
 
   it("dusk_getCapabilities is public, and says the wallet's version and network only to a connected site", async () => {
@@ -1506,6 +1513,174 @@ describe("background rpc handler", () => {
     engineStatus = { isUnlocked: true, accounts: ["acct0"], addresses: ["addr0"] };
     await send(register, { deposit: "10000000000" });
     expect(putTxMeta.mock.lastCall[1].reservation).toBeUndefined();
+  });
+
+  // The engine runs in another page (offscreen.html, or engine.html on Firefox): a site's send is kept in
+  // Activity before it's handed to the node, as on the web, by the background's word across extension messaging.
+  describe("a site's send, kept before the engine hands it to the node", () => {
+    const HASH = "ab".repeat(32);
+    // Asked by the engine page the calls are bound to.
+    const SIGNED = { engineInstanceId: "engine-1", hash: HASH, hex: "c0ffee", nonce: "5", account: "acct0", profileIndex: 0 };
+    const send = (extra = {}) => askDapp("dusk_sendTransaction", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", ...extra });
+    const wentNowhere = () => Object.assign(new Error("Insufficient balance"), { data: { sent: false } });
+    // The engine's side of a send, as runtime.js and walletEngine.js's submit run it: the background's word
+    // asked by its call's ID before the hand-over, then what came of it.
+    const engineSends = (handOver) => {
+      engineCall.mockImplementation(async (method, params) => {
+        if (method === "dusk_getCachedGasPrice") return gasPriceStats;
+        if (method !== "dusk_sendTransaction") throw new Error(`Unexpected engineCall(${method}) in test`);
+        return handOver(params);
+      });
+    };
+    const unclearRecord = expect.objectContaining({
+      status: "unknown", recoveryReason: "handover_unclear", walletId: "acct0", origin: DAPP,
+      nodeUrl: "https://testnet.nodes.dusk.network", kind: "transfer", to: PUBLIC_ACCOUNT, amount: "1",
+      account: "acct0", nonce: "5", signedTx: "c0ffee",
+    });
+
+    const usualEngine = engineCall.getMockImplementation();
+
+    beforeEach(() => {
+      connectDefaultAccountWithVault();
+    });
+
+    afterEach(() => {
+      engineCall.mockImplementation(usualEngine);
+      // A write this file's other tests would find waiting, where a test's engine never asked by its ID.
+      putTxMeta.mockReset();
+    });
+
+    it("crosses to the engine as a one-off ID, never a function, and keeps it signed before the hand-over, then as sent", async () => {
+      const order = [];
+      let given = "";
+      engineSends(async (params) => {
+        given = params._prePropagateId;
+        expect(params._onBeforePropagate).toBeUndefined();
+        expect(params._prePropagateId).toEqual(expect.any(String));
+        // What extension messaging carries: Chrome's JSON, Firefox's structured clone.
+        expect(JSON.parse(JSON.stringify(params))).toEqual(params);
+        expect(() => structuredClone(params)).not.toThrow();
+        await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED })).resolves.toBe(true);
+        order.push(putTxMeta.mock.calls.length ? "kept" : "not kept");
+        // Asked by once: never again.
+        await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED })).resolves.toBe(false);
+        order.push("handed over");
+        return { hash: HASH, nonce: "5" };
+      });
+
+      await expect(send()).resolves.toEqual({ hash: HASH, nonce: "5" });
+      expect(order).toEqual(["kept", "handed over"]);
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
+      expect(patchTxMeta).toHaveBeenCalledTimes(1);
+      expect(patchTxMeta).toHaveBeenCalledWith(HASH, expect.objectContaining({ status: "submitted", origin: DAPP, walletId: "acct0", nonce: "5" }), { epoch: 7 });
+      expect(dropUnclearTxMeta).not.toHaveBeenCalled();
+      // Its call over, its ID keeps nothing.
+      await expect(keepBeforePropagate({ id: given, ...SIGNED })).resolves.toBe(false);
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses the engine's ask where it can't be kept, as after a reset since the send began, and keeps nothing", async () => {
+      putTxMeta.mockResolvedValueOnce(false);
+      engineSends(async (params) => {
+        await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED })).rejects.toThrow("Could not persist transaction before broadcast");
+        // walletEngine.js: not kept, not sent.
+        throw Object.assign(new Error("The payment couldn't be kept on this device before it went out, so nothing was sent."), { data: { sent: false } });
+      });
+
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+      expect(patchTxMeta).not.toHaveBeenCalled();
+      expect(dropUnclearTxMeta).not.toHaveBeenCalled();
+    });
+
+    it("drops what it kept where the engine then says nothing went out", async () => {
+      engineSends(async (params) => {
+        await keepBeforePropagate({ id: params._prePropagateId, ...SIGNED });
+        throw wentNowhere();
+      });
+
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
+      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7 });
+      expect(patchTxMeta).not.toHaveBeenCalled();
+    });
+
+    it("drops it where the engine says nothing went out while it was still being kept", async () => {
+      const writing = Promise.withResolvers();
+      putTxMeta.mockImplementationOnce(() => writing.promise);
+      engineSends(async (params) => {
+        keepBeforePropagate({ id: params._prePropagateId, ...SIGNED }).catch(() => {});
+        setTimeout(() => writing.resolve(true), 5);
+        throw wentNowhere();
+      });
+
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+      expect(dropUnclearTxMeta).toHaveBeenCalledWith(HASH, { epoch: 7 });
+    });
+
+    it.each([
+      ["its answer never comes, as the engine's page closes after the hand-over", () => new Error("The message port closed before a response was received.")],
+      ["it may have gone", () => Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash: HASH } })],
+    ])("keeps it as signed where %s", async (_scenario, failure) => {
+      engineSends(async (params) => {
+        await keepBeforePropagate({ id: params._prePropagateId, ...SIGNED });
+        throw failure();
+      });
+
+      await expect(send()).rejects.toThrow();
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, unclearRecord, { epoch: 7 });
+      expect(dropUnclearTxMeta).not.toHaveBeenCalled();
+      expect(patchTxMeta).not.toHaveBeenCalled();
+    });
+
+    it("keeps nothing by the ID of a call that's over, as an engine's late ask after its answer came", async () => {
+      let given = "";
+      engineSends(async (params) => {
+        given = params._prePropagateId;
+        // Refused before it got as far as the hand-over: never asked by.
+        throw wentNowhere();
+      });
+
+      await expect(send()).rejects.toMatchObject({ data: { sent: false } });
+      await expect(keepBeforePropagate({ id: given, ...SIGNED })).resolves.toBe(false);
+      expect(putTxMeta).not.toHaveBeenCalled();
+    });
+
+    // A copy of the engine's page (a second engine tab on Firefox, offscreen.html in a tab) hears the call go by, ID and
+    // all, but the calls aren't bound to it: its ask keeps nothing, and leaves the ID for the engine that runs the call.
+    it("keeps nothing at the ask of an engine page the calls aren't bound to, its ID still the bound engine's", async () => {
+      engineSends(async (params) => {
+        for (const engineInstanceId of ["engine-copy", "", undefined]) {
+          await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED, engineInstanceId })).resolves.toBe(false);
+        }
+        boundEngine = null;
+        await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED })).resolves.toBe(false);
+        expect(putTxMeta).not.toHaveBeenCalled();
+        boundEngine = "engine-1";
+        await expect(keepBeforePropagate({ id: params._prePropagateId, ...SIGNED })).resolves.toBe(true);
+        return { hash: HASH, nonce: "5" };
+      });
+
+      await expect(send()).resolves.toEqual({ hash: HASH, nonce: "5" });
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+      expect(patchTxMeta).toHaveBeenCalledWith(HASH, expect.objectContaining({ status: "submitted" }), { epoch: 7 });
+    });
+
+    it("keeps nothing for an ID it never gave, nor one a site planted in its request", async () => {
+      await expect(keepBeforePropagate({ id: "made-up", ...SIGNED })).resolves.toBe(false);
+      await expect(keepBeforePropagate()).resolves.toBe(false);
+      engineSends(async (params) => {
+        expect(params._prePropagateId).not.toBe("planted");
+        await expect(keepBeforePropagate({ id: "planted", ...SIGNED })).resolves.toBe(false);
+        return { hash: HASH, nonce: "5" };
+      });
+
+      await send({ _prePropagateId: "planted", _onBeforePropagate: "planted" });
+      expect(putTxMeta).toHaveBeenCalledTimes(1);
+      expect(putTxMeta).toHaveBeenCalledWith(HASH, expect.objectContaining({ status: "submitted" }), { epoch: 7 });
+    });
   });
 
   it.each([
