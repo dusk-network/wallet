@@ -57,8 +57,7 @@ import {
   warning,
 } from "./parts.js";
 import { bridgeCallOf, callArgs, requestSummary, withdrawalAmount, withdrawalCost } from "./summary.js";
-import { sentOf } from "../../shared/sendOutcome.js";
-import { reasonText } from "../popup/views/sent.js";
+import { reasonText, sentOf } from "../../shared/sendOutcome.js";
 import { getExtensionApi, runtimeGetURL, runtimeSendMessage, tabsCreate } from "../../platform/extensionApi.js";
 
 const app = document.getElementById("app");

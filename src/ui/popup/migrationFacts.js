@@ -7,7 +7,7 @@
 // `migrationChainCache`, which Export reads with too, and doesn't read again;
 // the rest is read again a minute on.
 
-import { migrationFacts, migrationsOf } from "@dusk-network/app-core/bridge";
+import { migrationFacts, migrationsOf } from "@dusk-network/protocols/bridge";
 
 import { networkForNode } from "../../shared/nodeNetwork.js";
 

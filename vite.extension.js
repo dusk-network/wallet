@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defineConfig, transformWithEsbuild } from "vite";
+import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
 
@@ -58,6 +59,7 @@ export const extensionConfig = ({ target, engineHost, outDir, plugins = [], defi
           notification: "src/notification.js",
         },
         output: {
+          ...walletChunks,
           entryFileNames: "[name].js",
           chunkFileNames: "chunks/[name].js",
           assetFileNames: "assets/[name][extname]",

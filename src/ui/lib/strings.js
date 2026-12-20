@@ -1,10 +1,10 @@
-import { formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/app-core/format";
+import { formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/primitives";
 
 import { amountLocale } from "../../shared/amount.js";
 
 /**
  * A Dusk account, address, contract ID or hash as every Dusk app shortens it
- * (@dusk-network/app-core/format): its first and last six characters around
+ * (@dusk-network/primitives): its first and last six characters around
  * "…". Short input comes back as it is.
  * @param {string} address
  * @returns {string}
@@ -70,7 +70,7 @@ export function siteName(origin) {
 export const ratePercent = (rate) => new Intl.NumberFormat(amountLocale(), { maximumFractionDigits: 0, style: "percent" }).format(rate);
 
 /**
- * A Dusk contract ID as every Dusk app writes it (@dusk-network/app-core/format):
+ * A Dusk contract ID as every Dusk app writes it (@dusk-network/primitives):
  * lower-case hex without 0x, or with `short` 6 characters at each end.
  * Anything that isn't one, as it is.
  * @param {unknown} id

@@ -1,5 +1,4 @@
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
-import { wordlist } from "@scure/bip39/wordlists/english";
 import {
   Bookkeeper,
   Bookmark,
@@ -13,8 +12,8 @@ import {
   useAsProtocolDriver,
 } from "@dusk/w3sper";
 import { networks } from "@dusk-network/networks";
-import { isAccount, isAddress } from "@dusk-network/app-core/account";
-import { readSozuStatus } from "@dusk-network/app-core/sozu";
+import { isAccount, isAddress } from "@dusk-network/primitives";
+import { readSozuStatus } from "@dusk-network/protocols/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import { signProfileTypedDataDigest } from "./blsDigest.js";
@@ -64,7 +63,7 @@ import {
   putShieldedHistoryRecord,
   updateShieldedHistoryRecord,
 } from "./activityStore.js";
-import { createLeafHeightTap, shieldedHistory } from "@dusk-network/app-core/shielded";
+import { createLeafHeightTap, shieldedHistory } from "@dusk-network/protocols/shielded";
 
 const phoenixSpendLocks = new Map();
 const transactionLocks = new Map();
@@ -1046,6 +1045,7 @@ export async function sealContactsRecord(text) {
  */
 export async function walletIdOf(mnemonic) {
   const phrase = String(mnemonic ?? "").trim().replace(/\s+/g, " ");
+  const { wordlist } = await import("@scure/bip39/wordlists/english");
   if (!validateMnemonic(phrase, wordlist)) throw new Error("That isn't a valid recovery phrase.");
   await withTimeout(ensureProtocolDriverLoaded(), 120_000, "Timed out loading protocol driver");
   const seed = mnemonicToSeedSync(phrase);
@@ -3199,7 +3199,7 @@ async function forgetShieldedActivity(nodeUrl) {
 }
 
 /**
- * The selected profile's shielded history (@dusk-network/app-core/shielded),
+ * The selected profile's shielded history (@dusk-network/protocols/shielded),
  * worked out once its shielded notes are synced and kept from then on. A
  * profile without shielded notes reads nothing. One read at a time per
  * profile.

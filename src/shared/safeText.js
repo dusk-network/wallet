@@ -1,12 +1,12 @@
 // Text someone else chose, as the wallet shows it: a sign request, a memo, a
 // site's words. Bytes that change how text reads (a right-to-left override
 // that shows 0001 as 1000) never reach the screen as they are, and what was
-// changed is flagged (@dusk-network/app-core/text). Right-to-left words and
+// changed is flagged (@dusk-network/primitives). Right-to-left words and
 // their digits are set apart, so what's around them reads in the order of the
 // bytes: "Pay א 10 א 1000" never shows as "Pay א 1000 א 10". Display only:
 // what's signed or sent stays the original.
 
-import { displayText } from "@dusk-network/app-core/text";
+import { displayText } from "@dusk-network/primitives";
 
 /**
  * Text bounded for a preview, by characters of its source and never through

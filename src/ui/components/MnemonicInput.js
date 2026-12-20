@@ -1,4 +1,4 @@
-import { isRecoveryWord, wordSuggestions } from "@dusk-network/app-core/recovery-words";
+import { isRecoveryWord, wordSuggestions } from "@dusk-network/primitives";
 import { validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { h } from "../lib/dom.js";

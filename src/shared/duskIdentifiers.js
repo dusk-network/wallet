@@ -1,4 +1,4 @@
-import { decodeBase58 } from "@dusk-network/app-core/account";
+import { decodeBase58 } from "@dusk-network/primitives";
 
 const base58DecodedLength = (value) => decodeBase58(String(value ?? ""))?.length ?? 0;
 

@@ -15,7 +15,7 @@ export const MAX_REQUESTS = 50;
 /**
  * A request as it's kept: `lux` as a decimal string, null for any amount,
  * `network` the network key it's for, and `paid` the payment that paid it.
- * @typedef {import("@dusk-network/app-core/requests").KeptRequest & { network: string }} PaymentRequest
+ * @typedef {import("@dusk-network/protocols/requests").KeptRequest & { network: string }} PaymentRequest
  */
 
 const isRequest = (kept) =>
@@ -97,7 +97,7 @@ export const forgetRequest = (walletId, id) => change(walletId, (list) => (list.
  * for that to be said once the payment is too far back to read: also for one
  * kept paid before that was kept with it.
  * @param {string} walletId
- * @param {Map<string, import("@dusk-network/app-core/requests").RequestMatch>} matches
+ * @param {Map<string, import("@dusk-network/protocols/requests").RequestMatch>} matches
  */
 export function keepRequestsPaid(walletId, matches) {
   const paid = (kept) => {

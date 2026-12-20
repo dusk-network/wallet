@@ -7,7 +7,7 @@ import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { callEngine } from "../engine/methods.js";
 import { dropUnclearTxMeta, patchTxMeta, putTxMeta } from "../shared/txStore.js";
 import { handedOverTx } from "../shared/walletEngine.js";
-import { readPaymentLink } from "@dusk-network/app-core/payment-links";
+import { readPaymentLink } from "@dusk-network/protocols/payment-links";
 
 /**
  * @param {{

@@ -4,7 +4,7 @@
 // a network's own web wallet, and only as a form to fill in: nothing goes until
 // its Review and Confirm.
 
-import { makePaymentLink, readPaymentLink } from "@dusk-network/app-core/payment-links";
+import { makePaymentLink, readPaymentLink } from "@dusk-network/protocols/payment-links";
 
 import { openWalletTab } from "./walletTab.js";
 import { runtimeSendMessage } from "../platform/extensionApi.js";

@@ -398,7 +398,7 @@ describe("a payment from Send as it's confirmed", () => {
         const body = String(init?.body ?? "");
         const json = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
         if (String(url).endsWith("/on/account:chen-account/status")) return json({ balance: 1, nonce: 131 });
-        if (body.includes("mempoolTxs")) return json({ mempoolTxs: [] });
+        if (body.includes("mempoolTx(")) return json({ mempoolTx: null });
         if (body.includes("lastBlockPair")) return json({ pair: { json: { last_block: [4860000, "aa"], last_finalized_block: [4859998, "bb"] } } });
         if (body.includes("moonlightHistory(sender:")) return json({ h: node.listed ? { json: [{ block_height: 4859990, origin: NEXT, events: [] }] } : null });
         if (body.includes(`t0: tx(hash: "${NEXT}")`)) return json({ t0: { tx: { json: JSON.stringify({ type: "moonlight", sender: "chen-account", receiver: "lucas-account", value: 1, nonce: 131 }) } } });

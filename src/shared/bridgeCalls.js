@@ -1,5 +1,5 @@
 // What a call to the DuskEVM bridge's contracts on DuskDS does, read from its
-// arguments by @dusk-network/app-core/duskevm, so a site's request can show it
+// arguments by @dusk-network/protocols/duskevm, so a site's request can show it
 // instead of opaque bytes, and what a transfer to the bridge's account on Dusk
 // comes to.
 //
@@ -10,8 +10,8 @@
 // isn't known.
 
 import { routeForAccount } from "@dusk-network/networks";
-import { bridgeEnvelopeOk, decodeBridgeCall, isBridgeContract } from "@dusk-network/app-core/duskevm";
-import { formatEvmAddress } from "@dusk-network/app-core/format";
+import { bridgeEnvelopeOk, decodeBridgeCall, isBridgeContract } from "@dusk-network/protocols/duskevm";
+import { formatEvmAddress } from "@dusk-network/primitives";
 
 import { formatDuskExact, safeBigInt } from "./amount.js";
 import { toBytes } from "./bytes.js";
@@ -25,7 +25,7 @@ const WEI_PER_LUX = 1_000_000_000n;
  * arguments, in any encoding bytes.js reads, don't decode exactly as the
  * bridge encodes them.
  * @param {{ nodeUrl?: string, contractId?: string, fnName?: string, args?: unknown }} call
- * @returns {import("@dusk-network/app-core/duskevm").BridgeCall | null}
+ * @returns {import("@dusk-network/protocols/duskevm").BridgeCall | null}
  */
 export function bridgeCallFor({ nodeUrl, contractId, fnName, args } = {}) {
   const net = networkForNode(String(nodeUrl ?? ""));

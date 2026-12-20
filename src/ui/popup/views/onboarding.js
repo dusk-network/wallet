@@ -10,7 +10,7 @@ import { passwordRefusal } from "../../components/PasswordAction.js";
 import { createMnemonicInput } from "../../components/MnemonicInput.js";
 import { PHRASE_MATCHES_TEXT, createWordCheck, wordsMismatch } from "../../components/WordCheck.js";
 import { wordPlaces } from "../../../shared/recoveryWords.js";
-import { recoveryWordsMatch } from "@dusk-network/app-core/recovery-words";
+import { recoveryWordsMatch } from "@dusk-network/primitives";
 import { subnav } from "../../components/Subnav.js";
 import { listRow } from "../../components/ListRow.js";
 import { copyButton } from "../../components/CopyButton.js";
@@ -20,7 +20,7 @@ import { NETWORK_PRESETS } from "../../../shared/networkPresets.js";
 import { detectPresetId } from "../../../shared/network.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { openInPhoneBrowser } from "../../../platform/native.js";
-import { chainLabel, makePaymentLink } from "@dusk-network/app-core/payment-links";
+import { chainLabel, makePaymentLink } from "@dusk-network/protocols/payment-links";
 import { clockText } from "../../lib/time.js";
 import { readRequestLink } from "../../lib/requestLink.js";
 

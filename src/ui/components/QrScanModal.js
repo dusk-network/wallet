@@ -1,5 +1,5 @@
 import { h } from "../lib/dom.js";
-import { parsePaymentLink } from "@dusk-network/app-core/payment-links";
+import { parsePaymentLink } from "@dusk-network/protocols/payment-links";
 import { iconSvg } from "./ActionIcon.js";
 import { stepAway } from "../../platform/native.js";
 

@@ -1,4 +1,4 @@
-// Another chain for a test, as @dusk-network/app-core/bridge reads it: its
+// Another chain for a test, as @dusk-network/protocols/bridge reads it: its
 // JSON-RPC, and the logs a transfer's credit is among. Test-only: nothing in
 // the extension imports this.
 

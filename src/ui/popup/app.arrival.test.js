@@ -2,9 +2,9 @@ import { memoryStorage } from "../../shared/fixtures/memoryStorage.js";
 import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
 import { ACCOUNT, makeOverview } from "../test-helpers/wallet.js";
 import { flush as drain } from "../test-helpers/dom.js";
-import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
+import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/protocols/bridge";
 import { networks } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { evmAddressOf } from "@dusk-network/protocols/duskevm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";
@@ -116,6 +116,8 @@ async function popup(ov, route = "activity", { arrived = true } = {}) {
     initial: { route }, turns: 8,
     answer: async (message) => message.type === "DUSK_UI_OVERVIEW" ? structuredClone(ov) : {},
   });
+  // The first scheduled look loads the bridge reader on demand.
+  await vi.dynamicImportSettled();
   opened.push(state);
   const status = () => dom.document.body.querySelectorAll(".tx-row .tx-status").map(visibleText);
   // What the wallet tells this page, as the desktop app's does (and the extension's, with runtime messages).

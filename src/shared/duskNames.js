@@ -11,7 +11,7 @@
 // its pinned release. Nothing else is fetched.
 
 import { createDuskNames, lensReadGas, nameToShow, normalizeDuskName } from "@dusk-network/protocols/domains";
-import { nameDuskNames } from "@dusk-network/app-core/names";
+import { nameDuskNames } from "@dusk-network/protocols/names";
 import { PINNED_RELEASES } from "@duskdomains/sdk/releases";
 import { createMulticallFetch } from "@hdauven/dusk-multicall";
 

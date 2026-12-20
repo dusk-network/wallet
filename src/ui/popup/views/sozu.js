@@ -8,8 +8,8 @@ import {
   safeBigInt,
 } from "../../../shared/amount.js";
 import { chainIdForNode, networkKeyOf } from "../../../shared/nodeNetwork.js";
-import { FACTS_WAIT_MS } from "@dusk-network/app-core/export";
-import { POSITION_WORDS, SOZU_FN, feePercent, leastSozuStake, parsePool, sozuPosition, sozuRate, sozuRateLine, sozuStake, sozuUnstakeAllowed, sozuYear } from "@dusk-network/app-core/sozu";
+import { FACTS_WAIT_MS } from "@dusk-network/protocols/export";
+import { POSITION_WORDS, SOZU_FN, feePercent, leastSozuStake, parsePool, sozuPosition, sozuRate, sozuRateLine, sozuStake, sozuUnstakeAllowed, sozuYear } from "@dusk-network/protocols/sozu";
 
 import {
   buildSozuDepositTx,

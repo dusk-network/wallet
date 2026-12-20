@@ -1,4 +1,4 @@
-import { nameClash, nameStarts } from "@dusk-network/app-core/names";
+import { nameClash, nameStarts } from "@dusk-network/protocols/names";
 
 import { safeText } from "../../shared/safeText.js";
 import { profileLabelOf } from "../components/ProfileName.js";

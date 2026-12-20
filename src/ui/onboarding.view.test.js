@@ -1,7 +1,7 @@
 import { ANDROID_WEBVIEW, FIREFOX_ANDROID, click, exactly, mainButton, pageDepartures, restoreDom, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
+import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/primitives";
 import { accessibleName, fakeEvent, installFakeDom, isShown, settle, typeInto, typeKeys, visibleText } from "./testing/fakeDom.js";
 import { passwordManagerView } from "./testing/passwordManager.js";
 import {

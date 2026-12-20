@@ -412,7 +412,7 @@ describe("a request's Send", () => {
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, undefined, { history: (win) => (history = pageHistory(win)) });
     const field = (name) => sendField(t, name);
     const values = () => ["To", "Amount", "Memo"].map((name) => field(name).value);
-    const { makePaymentLink } = await import("@dusk-network/app-core/payment-links");
+    const { makePaymentLink } = await import("@dusk-network/protocols/payment-links");
     const pasteLink = async () => {
       field("To").value = makePaymentLink({ amount: "0.02", memo: "satay", network: "testnet", to: B }).dusk;
       field("To").dispatchEvent(fakeEvent("input", { inputType: "insertFromPaste" }));
@@ -526,7 +526,7 @@ function addressedHistory(win, first) {
 // the phone's Back kept the link in their address, and Done stepped back onto one.
 describe("a request link the extension's tab opened with", () => {
   const opened = async () => {
-    const { makePaymentLink } = await import("@dusk-network/app-core/payment-links");
+    const { makePaymentLink } = await import("@dusk-network/protocols/payment-links");
     const link = makePaymentLink({ amount: "0.02", memo: "Cadeau", network: "testnet", to: B }).https;
     let history;
     const t = await popupOn("send", { addressBook: { loaded: true, items: [] } }, undefined, {
@@ -1365,7 +1365,7 @@ describe("a payment link opened in the app while the wallet's locked", () => {
 // the phone's Back went to the page it showed before, Home, without a word.
 describe("a request link handed to the wallet's tab open already", () => {
   it("fills Send in on the page as it is, with a link for its own tab only", async () => {
-    const { makePaymentLink } = await import("@dusk-network/app-core/payment-links");
+    const { makePaymentLink } = await import("@dusk-network/protocols/payment-links");
     const link = makePaymentLink({ amount: "0.02", memo: "popiah", network: "testnet", to: B }).https;
     const t = await popupOn("home", { addressBook: { loaded: true, items: [] }, draft: null }, undefined, {
       // A page pressed in before, as a browser keeps it: no press now.
@@ -1396,7 +1396,7 @@ describe("a request link handed to the wallet's tab open already", () => {
 // or Firefox bringing the tab back, filled Send with that one.
 describe("a request link handed to a wallet tab opened with another", () => {
   it("takes the one the tab was opened with off its address, from every entry it comes back to", async () => {
-    const { makePaymentLink } = await import("@dusk-network/app-core/payment-links");
+    const { makePaymentLink } = await import("@dusk-network/protocols/payment-links");
     const before = makePaymentLink({ amount: "0.02", memo: "Cadeau", network: "testnet", to: B }).https;
     const handed = makePaymentLink({ amount: "0.05", memo: "Laksa", network: "testnet", to: B }).https;
     let history;

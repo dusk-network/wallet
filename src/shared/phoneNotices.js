@@ -22,7 +22,7 @@
 import { getSettings, setSettings } from "./settings.js";
 import { networkTextOf } from "./nodeNetwork.js";
 import { TX_KIND } from "./constants.js";
-import { displayText } from "@dusk-network/app-core/text";
+import { displayText } from "@dusk-network/primitives";
 
 const STATES = new Set(["asked", "on", "off", "off-said"]);
 

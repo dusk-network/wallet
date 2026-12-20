@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- Updated to `@dusk-network/networks` 0.5.0 and `@dusk-network/app-core` 0.21.0, taking accounts, formats, gas, Sozu and DuskEVM helpers from `app-core`.
+- Loaded the web wallet's local backend separately from the Connect window and deferred loading the bridge arrival code until a transfer needs it.
 - Moved Testnet's bridge from the paused Sepolia route to the BSC test chain, with its 0.1 DUSK fee, as `@dusk-network/networks` lists it.
 - Refused payment links whose shielded address isn't a valid key, as public accounts' already were.
 - Moved to the TypeScript core packages (`@dusk-network/primitives`, `provider-wire`, `contracts`, `protocols`, `networks` 0.6.0) for the Connect wire, Dusk names, Sozu reads and payment links.
@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- Removed the `@dusk-network/app-core` dependency. The wallet now imports directly from `@dusk-network/primitives` and `@dusk-network/protocols`.
 - Removed the wallet's own copy of the Connect wire protocol.
 - Removed the Sozu pool data driver.
 
@@ -41,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Kept a pending or queued transaction's nonce reserved and detected consecutive pending sends even beyond the first 100 mempool entries by querying `mempoolTx(hash)` directly and reading `next_nonce` from account status.
 - Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
 - Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
 

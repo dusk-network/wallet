@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The fake DOM goes before the views: it defines HTMLElement for the gas editor.
 import { accessibleName, fakeEvent, installFakeDom, isShown, pastClickGuard, press, screenReaderText, settle, typeInto, visibleText } from "../../testing/fakeDom.js";
 import { networks } from "@dusk-network/networks";
-import { REWARDS_COUNTED } from "@dusk-network/app-core/export";
+import { REWARDS_COUNTED } from "@dusk-network/protocols/export";
 import { entryOf } from "../../../shared/fixtures/rows.js";
 import { activityKey } from "../activity.js";
 import { lookupPrimaryName } from "../../../shared/duskNames.js";
@@ -34,7 +34,7 @@ vi.mock("../../../shared/activityHistory.js", async (importOriginal) => ({
 }));
 
 // What native staking paid lately, as app-core measures it from the chain: nothing read here.
-vi.mock("@dusk-network/app-core/sozu", async (importOriginal) => ({
+vi.mock("@dusk-network/protocols/sozu", async (importOriginal) => ({
   ...(await importOriginal()),
   nativeRewards: vi.fn(async () => null),
 }));

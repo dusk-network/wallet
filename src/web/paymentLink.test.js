@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LINK_UNREADABLE } from "@dusk-network/app-core/payment-links";
+import { LINK_UNREADABLE } from "@dusk-network/protocols/payment-links";
 import { SEND_DRAFT_KEY } from "../shared/sendDraftStore.js";
 import {
   WEB_LINK_INTENT_KEY,

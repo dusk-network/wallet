@@ -13,7 +13,7 @@
 // are one group, named as the page is, with no line of their own over them:
 // the page's title says it.
 
-import { RECOVERY_WORDS_MISMATCH, RECOVERY_WORDS_SHOW, isRecoveryWord } from "@dusk-network/app-core/recovery-words";
+import { RECOVERY_WORDS_MISMATCH, RECOVERY_WORDS_SHOW, isRecoveryWord } from "@dusk-network/primitives";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { h } from "../lib/dom.js";
 import { wordGrid } from "./WordGrid.js";

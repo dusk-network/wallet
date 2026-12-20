@@ -2,7 +2,7 @@ import { click, restoreDom, type } from "./test-helpers/dom.js";
 import { ACCOUNT, SECOND as OWN } from "./test-helpers/wallet.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NAME_HIDES } from "@dusk-network/app-core/names";
+import { NAME_HIDES } from "@dusk-network/protocols/names";
 import { listAddressBook, markAddressBookNameChecked, removeAddressBookEntry, upsertAddressBookEntry } from "../shared/addressBook.js";
 import { duskNameErrorText, lookupDuskName } from "../shared/duskNames.js";
 import { noteChainId } from "../shared/nodeNetwork.js";

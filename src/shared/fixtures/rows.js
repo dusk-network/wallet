@@ -1,9 +1,9 @@
 // Activity's rows for a test, as the popup makes them (activity.js
-// activityRows, through @dusk-network/app-core/activity): from the wallet's
+// activityRows, through @dusk-network/protocols/activity): from the wallet's
 // own records of its sends, as its transaction store keeps them, and the
 // chain's entries of the account's history, from the fields a test is about.
 
-import { historyEntry } from "@dusk-network/app-core/history";
+import { historyEntry } from "@dusk-network/protocols/history";
 
 import { activityKey, activityRows } from "../../ui/popup/activity.js";
 import { networkForNode } from "../nodeNetwork.js";

@@ -24,7 +24,7 @@ import { HIDDEN_BALANCE, balance } from "../../components/Balance.js";
 import { ownProfileName } from "../../components/ProfileName.js";
 import { contactAlikeOf, contactNameText } from "../../lib/contactNames.js";
 import { txStatusTone, txStatusWord } from "./txDisplay.js";
-import { sendersMemo } from "@dusk-network/app-core/activity";
+import { sendersMemo } from "@dusk-network/protocols/activity";
 
 export const MINUS = "−";
 
@@ -90,7 +90,7 @@ const NAME_CALLS = Object.freeze({
 /**
  * Everything a row says about a transaction.
  * @param {object} tx - an Activity row (activity.js activityRows): what the
- *   transaction did, as @dusk-network/app-core/activity says it
+ *   transaction did, as @dusk-network/protocols/activity says it
  * @param {{ contactName?: (address: string) => string, nodeUrl?: string }} [ctx] - `nodeUrl`:
  *   the overview's network
  * @returns {{

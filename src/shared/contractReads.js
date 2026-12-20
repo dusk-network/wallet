@@ -2,7 +2,7 @@
 // one task go as one `aggregate` query (@hdauven/dusk-multicall), and each
 // gets its own reply's bytes, as the node would have sent them. A read alone
 // in its task goes as it is. The caller encodes the argument and decodes the
-// reply, as Sozu's reads do (readSozuStatus, @dusk-network/app-core/sozu):
+// reply, as Sozu's reads do (readSozuStatus, @dusk-network/protocols/sozu):
 // only the transport changes. Not app-core's readContract: it asks a busy node
 // twice more and words a failure its own way, and the engine shows this error.
 

@@ -1,7 +1,7 @@
 import { ANDROID_WEBVIEW, FIREFOX_ANDROID, click, exactly, mainButton, visibility } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/app-core/recovery-words";
+import { RECOVERY_WORDS_MISMATCH } from "@dusk-network/primitives";
 import { setAccountName } from "../shared/accountNames.js";
 import { clearAddressBook, listAddressBook } from "../shared/addressBook.js";
 import { endpointProblem } from "../shared/securityPolicy.js";
@@ -244,7 +244,7 @@ describe("profile names", () => {
   it("refuse a .dusk name registered to another account, take this profile's own without asking, and refuse digit and v-for-y look-alikes", async () => {
     const SOFIA = "sEeMSo7oiV2rxo6aZD3H75XGFZD95BtrmgFD3AezyUkC5W9bUyRwqFr6VuybvuvmvX5kTRt4STaSKbE6FEeMGoPDZNaX1LL82rGzN6BDbajY8qJcweu1mp7m1budNv9kgd7";
     const { duskNameOwners } = await import("../shared/duskNames.js");
-    const { nameDuskNames } = await import("@dusk-network/app-core/names");
+    const { nameDuskNames } = await import("@dusk-network/protocols/names");
     // As the name service says, of the .dusk names a name holds, read as the wallet reads them.
     duskNameOwners.mockImplementation(async (typed) => {
       const said = new Map();

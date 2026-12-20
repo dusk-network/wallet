@@ -1,4 +1,4 @@
-import { NAME_SAVE_YES, profileNameCheck } from "@dusk-network/app-core/names";
+import { NAME_SAVE_YES, profileNameCheck } from "@dusk-network/protocols/names";
 import { networks } from "@dusk-network/networks";
 
 import { formatDuskExact, formatFee } from "../../../shared/amount.js";

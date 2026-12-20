@@ -152,7 +152,7 @@ export async function commitActivityStep(ownerKey, entries, update, epoch) {
  * @param {string} ownerKey
  * @param {Map<string, object>} details
  * @param {number} [epoch] - getActivityEpoch when the work began
- * @param {import("@dusk-network/app-core/history").StoreCheck} [check]
+ * @param {import("@dusk-network/protocols/history").StoreCheck} [check]
  */
 export async function patchActivityEntries(ownerKey, details, epoch, check) {
   if (!details?.size) return;
@@ -244,7 +244,7 @@ export async function activityOwnersOf(hash) {
  * new chain already, and what it read stays.
  * @param {string} ownerKey
  * @param {number} [epoch] - getActivityEpoch when the work began
- * @param {import("@dusk-network/app-core/history").StoreCheck} [check]
+ * @param {import("@dusk-network/protocols/history").StoreCheck} [check]
  */
 export async function clearActivity(ownerKey, epoch, check) {
   await guardedWrite([STORE_META, STORE_ENTRIES], epoch, (tx, refuse) =>

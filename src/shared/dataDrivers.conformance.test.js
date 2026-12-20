@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { dataDrivers } from "@dusk/w3sper";
 
-import { decodeU64, parseFeeRate, sozuCall } from "@dusk-network/app-core/sozu";
+import { decodeU64, parseFeeRate, sozuCall } from "@dusk-network/protocols/sozu";
 import { encodeSozuAccount } from "@dusk-network/contracts/codecs";
 
 async function loadDriverFromPublic(relPath) {
