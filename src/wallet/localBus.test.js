@@ -700,6 +700,7 @@ describe("a payment from Send in the app, as Android ends it or the signal goes 
       const body = String(init.body ?? "");
       const json = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
       if (url.endsWith("/on/graphql/query") && body.includes("tx(hash")) return json({ tx: node.has === "chain" ? { id: HASH, err: null, blockHeight: 4848915 } : null });
+      if (url.endsWith("/on/graphql/query") && body.includes("mempoolTx(")) return json({ mempoolTx: node.has === "mempool" ? { id: HASH } : null });
       if (url.endsWith("/on/graphql/query") && body.includes("mempoolTxs")) {
         const others = node.waiting.map((nonce) => ({ id: `${nonce}`.padStart(64, "e"), json: JSON.stringify({ type: "moonlight", sender: "account of wallet A", receiver: ACCOUNT, value: 10000000, nonce }) }));
         return json({ mempoolTxs: [...(node.has === "mempool" ? [{ id: HASH }] : []), ...others] });

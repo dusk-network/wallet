@@ -138,7 +138,8 @@ export async function startMockRuskServer({ port = 0, chainId = 2 } = {}) {
       const askedHash = hashMatch ? hashMatch[1] : "";
       const executed = askedHash ? state.executedTxs.get(askedHash) ?? null : null;
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-      res.end(JSON.stringify({ tx: executed, mempoolTx: null, mempoolTxs: state.mempoolTxs }));
+      const mempoolTx = state.mempoolTxs.find(tx => tx.id === askedHash) ?? null;
+      res.end(JSON.stringify({ tx: executed, mempoolTx, mempoolTxs: state.mempoolTxs.slice(0, 100) }));
       return;
     }
     res.writeHead(200, { ...cors, "Content-Type": "text/plain" });

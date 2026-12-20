@@ -1,10 +1,4 @@
-/**
- * Best-effort transaction lifecycle reconciliation against a Dusk node.
- *
- * `mempoolTxs` is exposed by the public Postman collection and current node
- * GraphQL surface, but is treated as best-effort because its detailed shape is
- * less stable than finalized `tx(hash)` lookups.
- */
+// Best-effort transaction lifecycle reconciliation against a Dusk node.
 
 import { parseHistoryEntry, parseJsonExact } from "@dusk-network/app-core/history";
 
@@ -23,16 +17,15 @@ async function postGraphql(nodeUrl, query) {
     body: query,
   }, 5_000);
 
-  if (!res.ok) {
-    throw new Error(`GraphQL request failed (${res.status})`);
-  }
-
+  // Rusk can return a GraphQL error array even with an HTTP error status.
   const json = parseJsonExact(await res.text());
-  if (Array.isArray(json?.errors) && json.errors.length) {
-    const msg = json.errors.map((e) => e?.message || String(e)).join("; ");
-    throw new Error(msg || "GraphQL returned errors");
+  const errors = Array.isArray(json) ? json : json?.errors;
+  if (errors != null && !Array.isArray(errors)) throw new Error("Invalid GraphQL errors");
+  if (errors?.length) {
+    throw new Error(errors.map(e => e?.message || String(e)).join("; "), { cause: errors });
   }
-  return json;
+  if (!res.ok) throw new Error(`GraphQL request failed (${res.status})`);
+  return json && Object.hasOwn(json, "data") ? json.data : json;
 }
 
 const MAX_U64 = (1n << 64n) - 1n;
@@ -86,7 +79,40 @@ export async function queryTxByHash(nodeUrl, hash) {
   if (!h) throw new Error("hash is required");
   const query = `query { tx(hash: ${JSON.stringify(h)}) { id err gasSpent blockHash blockHeight blockTimestamp tx { id gasLimit gasPrice txType isDeploy memo } } }`;
   const json = await postGraphql(nodeUrl, query);
-  return json?.tx ?? null;
+  return checkedTx(json?.tx, h);
+}
+
+// Only an explicit null is a miss. A missing field or wrong ID proves nothing.
+function checkedTx(tx, hash) {
+  if (tx !== null && tx?.id?.toLowerCase() !== hash.toLowerCase()) {
+    throw new Error("Invalid transaction lookup");
+  }
+  return tx;
+}
+
+const LEGACY_PAGE_SIZE = 100;
+const NO_MEMPOOL_TX = /^(?:Unknown field|Cannot query field) ["']mempoolTx["'](?: on type |[.?!]|$)/;
+
+async function queryMempoolTx(nodeUrl, hash) {
+  // Both pending and queued count. Older nodes don't expose state.
+  try {
+    const json = await postGraphql(nodeUrl, `query { mempoolTx(hash: ${JSON.stringify(hash)}) { id } }`);
+    return checkedTx(json?.mempoolTx, hash);
+  } catch (error) {
+    const errors = error.cause;
+    if (!Array.isArray(errors) || errors.length !== 1 || !NO_MEMPOOL_TX.test(errors[0]?.message)) throw error;
+  }
+
+  const { mempoolTxs } = await postGraphql(nodeUrl, "query { mempoolTxs { id } }");
+  if (!Array.isArray(mempoolTxs)) throw new Error("Invalid mempool list");
+  const id = hash.toLowerCase();
+  const found = mempoolTxs.find(tx => tx?.id?.toLowerCase() === id);
+  if (found) return found;
+  // A full first page can omit a live transaction. Never release its nonce.
+  if (mempoolTxs.length >= LEGACY_PAGE_SIZE || mempoolTxs.some(tx => !/^[0-9a-f]{64}$/i.test(tx?.id ?? ""))) {
+    throw new Error("Incomplete mempool list");
+  }
+  return null;
 }
 
 export async function queryMempoolTxs(nodeUrl) {
@@ -292,8 +318,7 @@ export async function classifyTxPresence(nodeUrl, hash) {
         : { state: "executed_success", tx };
     }
 
-    const mempool = await queryMempoolTxs(nodeUrl);
-    const found = mempool.find((t) => String(t?.id ?? "") === String(hash));
+    const found = await queryMempoolTx(nodeUrl, String(hash).trim());
     return found ? { state: "mempool", tx: found } : { state: "not_found" };
   } catch (e) {
     return { state: "unavailable", error: e?.message ?? String(e) };

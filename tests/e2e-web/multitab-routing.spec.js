@@ -441,7 +441,11 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
       // Reload #1 with Send #1 reported LIVE in mempool while chain nonce is still 0:
       // unlock-time seedPendingMoonlightNonces MUST preserve nonce 1 so Send #2 chooses nonce "2"
       // (removing unlock-time seeding causes Send #2 to collide on nonce "1" and fail this assertion!).
-      mock.state.mempoolTxs = [{ id: send1.hash }];
+      // Only the exact lookup can see it beyond Rusk's default page.
+      mock.state.mempoolTxs = [
+        ...Array.from({ length: 100 }, (_, i) => ({ id: i.toString(16).padStart(64, "0") })),
+        { id: send1.hash },
+      ];
       const dropsBeforeSend2 = mock.state.droppedPropagates;
       await page.reload();
       await unlockWallet(page);

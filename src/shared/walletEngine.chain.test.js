@@ -414,7 +414,7 @@ describe("a public transaction of a site's, or a contract call, handed over with
       const url = new URL(String(input), "https://wallet.invalid");
       const body = String(init.body ?? "");
       if (url.pathname === "/on/graphql/query" && body.includes("tx(hash")) return new Response(JSON.stringify({ tx: null }));
-      if (url.pathname === "/on/graphql/query" && body.includes("mempoolTxs")) return new Response(JSON.stringify({ mempoolTxs: asks.has ? [{ id: asks.has }] : [] }));
+      if (url.pathname === "/on/graphql/query" && body.includes("mempoolTx(")) return new Response(JSON.stringify({ mempoolTx: asks.has ? { id: asks.has } : null }));
       if (/\/on\/account:[^/]+\/status$/.test(url.pathname)) return new Response(JSON.stringify({ balance: 1, nonce: Number(node.balance.nonce), next_nonce: Number(node.balance.nonce) + 1 }));
       return fetch(input, init);
     });
@@ -457,7 +457,7 @@ describe("any other public transaction handed over without a clear answer, kept 
       const url = new URL(String(input), "https://wallet.invalid");
       const body = String(init.body ?? "");
       if (url.pathname === "/on/graphql/query" && body.includes("tx(hash")) return new Response(JSON.stringify({ tx: null }));
-      if (url.pathname === "/on/graphql/query" && body.includes("mempoolTxs")) return new Response(JSON.stringify({ mempoolTxs: mempool() }));
+      if (url.pathname === "/on/graphql/query" && body.includes("mempoolTx(")) return new Response(JSON.stringify({ mempoolTx: mempool().find(tx => body.includes(tx.id)) ?? null }));
       if (/\/on\/account:[^/]+\/status$/.test(url.pathname)) return new Response(JSON.stringify({ balance: 1, nonce: nonce(), next_nonce: nonce() + 1 }));
       return fetch(input, init);
     });
@@ -786,14 +786,19 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     const json = value => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
     vi.stubGlobal("fetch", async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/on/graphql/query")) return json(graphql());
+      if (url.endsWith("/on/graphql/query")) return json(graphql(String(init.body)));
       if (/\/on\/account:[^/]+\/status$/.test(url)) return json({ nonce: Number(node.balance.nonce) });
       return answers(input, init);
     });
   }
 
+  function presence(body, liveIds) {
+    const id = liveIds.find(hash => body.includes(JSON.stringify(hash)));
+    return { tx: null, mempoolTx: id ? { id } : null };
+  }
+
   function stubMempool(liveIds) {
-    stubPresence(() => ({ tx: null, mempoolTxs: liveIds.map(id => ({ id })) }));
+    stubPresence(body => presence(body, liveIds));
   }
 
   it("blocks before preverify and propagate when prePropagateFence returns false (zero signed bytes leave the wallet)", async () => {
@@ -815,10 +820,28 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     expect(seenUrls.some((u) => u.endsWith("/on/transactions/propagate"))).toBe(false);
   });
 
+  it("keeps a seeded nonce when a legacy node only returns the first 100 other transactions", async () => {
+    await unlockOn(HOSTILE, 2);
+    const hash = "ab".repeat(32);
+    engine.seedMoonlightNonces([
+      { hash, nodeUrl: HOSTILE, walletId: engine.getAccounts()[0], profileIndex: 0, privacy: "public", status: "unknown", nonce: "1" },
+    ]);
+    const queries = [];
+    stubPresence(body => {
+      queries.push(body);
+      if (body.includes("mempoolTx(")) return { errors: [{ message: 'Unknown field "mempoolTx" on type "Query".' }] };
+      if (body.includes("mempoolTxs")) return { mempoolTxs: Array.from({ length: 100 }, (_, i) => ({ id: i.toString(16).padStart(64, "0") })) };
+      return { tx: null };
+    });
+    const next = await engine.sendTransaction(KINDS["a public transfer"]());
+    expect(String(next.nonce)).toBe("2");
+    expect(queries).toEqual([expect.stringContaining("tx(hash:"), expect.stringContaining("mempoolTx(hash:"), expect.stringContaining("mempoolTxs")]);
+  });
+
   it("seedMoonlightNonces skips unsent records and registers unknown records in uncertainNonces so absent nonces settle free", async () => {
     await unlockOn(HOSTILE, 2);
     const walletId = engine.getAccounts()[0];
-    stubPresence(() => ({ tx: null, mempoolTx: null, mempoolTxs: [] }));
+    stubMempool([]);
 
     // An unsent record must NOT advance lastOwnNonce.
     engine.seedMoonlightNonces([
@@ -972,10 +995,10 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
       await engine.unlockWithMnemonic(MNEMONIC);
       const walletId = engine.getAccounts()[0];
       let graphqlCalls = 0;
-      stubPresence(() => {
+      stubPresence(body => {
         graphqlCalls += 1;
         const liveIds = variant === "unknown-only-empty-mempool" ? [] : ["0xlive_confirmed_1"];
-        return { tx: null, mempoolTxs: liveIds.map(id => ({ id })) };
+        return presence(body, liveIds);
       });
       const first = await engine.sendTransaction(KINDS["a public transfer"]());
       expect(String(first.nonce)).toBe("1");
@@ -1297,7 +1320,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
         if (failB && body.includes(hashB)) {
           return new Response("node blip", { status: 500 });
         }
-        return new Response(JSON.stringify({ tx: null, mempoolTxs: [] }), {
+        return new Response(JSON.stringify({ tx: null, mempoolTx: null }), {
           headers: { "Content-Type": "application/json" },
         });
       }
@@ -1364,7 +1387,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     const OTHER_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     await addNode(HOSTILE, 2);
     let liveMempool = [];
-    stubPresence(() => ({ tx: null, mempoolTxs: liveMempool.map((id) => ({ id })) }));
+    stubPresence(body => presence(body, liveMempool));
 
     const removeAndReaddW1 = async () => {
       await engine.switchWallet({ walletKey: "w2" });

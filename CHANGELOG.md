@@ -41,6 +41,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Kept a pending or queued transaction's nonce reserved even beyond the first 100 mempool entries. The wallet checks by hash and treats a full page from an older node as inconclusive when the transaction isn't listed.
 - Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
 - Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
 

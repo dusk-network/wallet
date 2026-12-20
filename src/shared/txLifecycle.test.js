@@ -40,23 +40,75 @@ describe("txLifecycle reconciliation", () => {
     });
   });
 
-  it("classifies mempool presence after tx lookup misses", async () => {
-    mockFetchJson({ tx: null }, { mempoolTxs: [{ id: "abc", txType: "Phoenix" }] });
-    const { classifyTxPresence } = await import("./txLifecycle.js");
+  const legacy = { errors: [{ message: 'Unknown field "mempoolTx" on type "Query". Did you mean "mempoolTxs"?' }] };
+  const full = Array.from({ length: 100 }, (_, i) => ({ id: i.toString(16).padStart(64, "0") }));
 
-    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({
-      state: "mempool",
-      tx: { id: "abc" },
-    });
+  it("finds a transaction past the first page by hash without requiring a state field", async () => {
+    const { classifyTxPresence } = await import("./txLifecycle.js");
+    const id = "ab".repeat(32);
+    const pool = [...full, { id }];
+    const fetch = mockFetchJson({ tx: null }, { mempoolTx: pool[100], mempoolTxs: pool.slice(0, 100) });
+    await expect(classifyTxPresence("https://node.example", id)).resolves.toEqual({ state: "mempool", tx: { id } });
+    expect(fetch.mock.calls[1][1].body).toBe(`query { mempoolTx(hash: "${id}") { id } }`);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("classifies not_found when chain and mempool miss", async () => {
-    mockFetchJson({ tx: null }, { mempoolTxs: [{ id: "other" }] });
+  it("uses a legacy list for positive matches, and for misses only below the page limit", async () => {
     const { classifyTxPresence } = await import("./txLifecycle.js");
+    const fetch = mockFetchJson({ tx: null }, legacy, { mempoolTxs: full });
+    await expect(classifyTxPresence("https://node.example", full[99].id)).resolves.toEqual({ state: "mempool", tx: full[99] });
+    expect(fetch.mock.calls[2][1].body).toContain("mempoolTxs");
+    mockFetchJson({ tx: null }, { errors: [{ message: 'Cannot query field "mempoolTx" on type "Query".' }] }, { mempoolTxs: full.slice(1) });
+    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toEqual({ state: "not_found" });
+  });
 
-    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({
-      state: "not_found",
-    });
+  it("recognizes a Rusk validation error array even on an HTTP error response", async () => {
+    const { classifyTxPresence } = await import("./txLifecycle.js");
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: { tx: null } }))
+      .mockResolvedValueOnce(Response.json(legacy.errors, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ mempoolTxs: [] }));
+    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toEqual({ state: "not_found" });
+  });
+
+  it.each([
+    { mempoolTxs: full },
+    { mempoolTxs: [...full, ...full] },
+    { mempoolTxs: null },
+    { mempoolTxs: [null] },
+    { mempoolTxs: [{}] },
+    { mempoolTxs: [{ id: "broken" }] },
+  ])("keeps a legacy miss uncertain on incomplete lists %#", async (reply) => {
+    const { handedOverState } = await import("./txLifecycle.js");
+    const fetch = mockFetchJson({ tx: null }, legacy, reply, { nonce: 0 });
+    await expect(handedOverState("https://node.example", { hash: "abc", account: "sender", nonce: 1n })).resolves.toEqual({ state: "unknown" });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    {}, { mempoolTx: {} }, { mempoolTx: { id: "other" } },
+    { errors: [{ message: 'Unknown field "mempoolTxs" on type "Query".' }] },
+    { errors: [{ message: "mempoolTx unavailable" }], mempoolTx: null },
+    { errors: [...legacy.errors, { message: "Request failed" }] },
+  ])("never falls back on a failed or malformed exact lookup %#", async (reply) => {
+    const { classifyTxPresence } = await import("./txLifecycle.js");
+    const fetch = mockFetchJson({ tx: null }, reply, { mempoolTxs: [] });
+    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({ state: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("never falls back on a transport failure mentioning the field", async () => {
+    const { classifyTxPresence } = await import("./txLifecycle.js");
+    const fetch = mockFetchJson({ tx: null }).mockRejectedValueOnce(new Error(legacy.errors[0].message));
+    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({ state: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires an explicit chain miss before checking the pool", async () => {
+    const { classifyTxPresence } = await import("./txLifecycle.js");
+    const fetch = mockFetchJson({}, { mempoolTx: null });
+    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({ state: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("preserves large GraphQL integers and derives actual fee", async () => {
@@ -107,12 +159,12 @@ describe("txLifecycle reconciliation", () => {
       mockFetchJson({ tx: { id: "abc", err: null } });
       const { handedOverState } = await import("./txLifecycle.js");
       await expect(handedOverState("https://node.example", tx)).resolves.toMatchObject({ state: "in" });
-      mockFetchJson({ tx: null }, { mempoolTxs: [{ id: "abc" }] });
+      mockFetchJson({ tx: null }, { mempoolTx: { id: "abc" } });
       await expect(handedOverState("https://node.example", tx)).resolves.toMatchObject({ state: "in" });
     });
 
     it("is absent where neither has it and the account's nonce hasn't reached it: the node never had it", async () => {
-      const fetchMock = mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(130));
+      const fetchMock = mockFetchJson({ tx: null }, { mempoolTx: null }, status(130));
       const { handedOverState } = await import("./txLifecycle.js");
       await expect(handedOverState("https://node.example", tx)).resolves.toEqual({ state: "absent" });
       expect(String(fetchMock.mock.calls[2][0])).toBe("https://node.example/on/account:chen-account/status");
@@ -128,7 +180,7 @@ describe("txLifecycle reconciliation", () => {
     const nonces = (...list) => Object.fromEntries(list.map((n, i) => [`t${i}`, { tx: { json: JSON.stringify({ type: "moonlight", sender: "chen-account", receiver: "someone", value: 1, nonce: n }) } }]));
 
     it("is replaced where neither has it, the account's nonce went past it, and its transaction at that nonce is another", async () => {
-      const fetchMock = mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(132), head, sent("c1".repeat(32), OTHER), nonces(130, 131));
+      const fetchMock = mockFetchJson({ tx: null }, { mempoolTx: null }, status(132), head, sent("c1".repeat(32), OTHER), nonces(130, 131));
       const { handedOverState } = await import("./txLifecycle.js");
       await expect(handedOverState("https://node.example", { ...tx, at: made })).resolves.toEqual({ state: "replaced", by: OTHER });
       // The account's own sends, from before the payment was made on.
@@ -140,19 +192,19 @@ describe("txLifecycle reconciliation", () => {
     it("is used, which says nothing yet, where the account's nonce went past it with no transaction seen at its nonce", async () => {
       const { handedOverState } = await import("./txLifecycle.js");
       // The chain's list is behind: what it has of the account isn't at that nonce.
-      mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(131), head, sent("c1".repeat(32)), nonces(130));
+      mockFetchJson({ tx: null }, { mempoolTx: null }, status(131), head, sent("c1".repeat(32)), nonces(130));
       await expect(handedOverState("https://node.example", { ...tx, at: made })).resolves.toEqual({ state: "used" });
       // Nothing listed of it at all.
-      mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(131), head, { h: null });
+      mockFetchJson({ tx: null }, { mempoolTx: null }, status(131), head, { h: null });
       await expect(handedOverState("https://node.example", { ...tx, at: made })).resolves.toEqual({ state: "used" });
       // A node without the archive: it can't be told.
-      mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(131), head, { errors: [{ message: 'Unknown field "moonlightHistory" on type "Query".' }] });
+      mockFetchJson({ tx: null }, { mempoolTx: null }, status(131), head, { errors: [{ message: 'Unknown field "moonlightHistory" on type "Query".' }] });
       await expect(handedOverState("https://node.example", { ...tx, at: made })).resolves.toEqual({ state: "unknown" });
       // Its own, listed at that nonce before the lookup by its ID has it: it went.
-      mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(131), head, sent(OWN), nonces(131));
+      mockFetchJson({ tx: null }, { mempoolTx: null }, status(131), head, sent(OWN), nonces(131));
       await expect(handedOverState("https://node.example", { ...tx, hash: OWN, at: made })).resolves.toEqual({ state: "in" });
       // Not asked to prove it, as before the next send: used, nothing more looked for.
-      const fetchMock = mockFetchJson({ tx: null }, { mempoolTxs: [] }, status(131));
+      const fetchMock = mockFetchJson({ tx: null }, { mempoolTx: null }, status(131));
       await expect(handedOverState("https://node.example", tx, { prove: false })).resolves.toEqual({ state: "used" });
       expect(fetchMock).toHaveBeenCalledTimes(3);
     });
@@ -161,10 +213,10 @@ describe("txLifecycle reconciliation", () => {
       const { handedOverState } = await import("./txLifecycle.js");
       globalThis.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
       await expect(handedOverState("https://node.example", tx)).resolves.toEqual({ state: "unknown" });
-      mockFetchJson({ tx: null }, { mempoolTxs: [] }, { balance: 1 });
+      mockFetchJson({ tx: null }, { mempoolTx: null }, { balance: 1 });
       await expect(handedOverState("https://node.example", tx)).resolves.toEqual({ state: "unknown" });
       // Nothing to tell by without a nonce: never absent.
-      mockFetchJson({ tx: null }, { mempoolTxs: [] });
+      mockFetchJson({ tx: null }, { mempoolTx: null });
       await expect(handedOverState("https://node.example", { hash: "abc" })).resolves.toEqual({ state: "unknown" });
     });
   });
