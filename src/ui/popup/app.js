@@ -34,7 +34,6 @@ import { safeBigInt } from "../../shared/amount.js";
 import { makeSozuStDuskToken } from "../../shared/sozuAdapter.js";
 import { activityKey, activityRows, ensureActivity, lookForPayments, refreshActivitySoon, selected, sozuFactOfSent } from "./activity.js";
 import { LOOK_MS } from "./views/requests.js";
-import { checkArrivals } from "./arrivals.js";
 import { arrivalCheckDelay, awaitingArrival, loadArrivals, payoutOf } from "../../shared/bridgeArrival.js";
 import { saveHandedExport } from "./activityExport.js";
 import { siteLastSeen } from "../../shared/siteRecords.js";
@@ -959,8 +958,10 @@ function scheduleArrivalCheck(ov) {
   // Still the wallet, network and profile the look was for, unlocked, on a page that shows Activity.
   const current = () => state.context === context && Boolean(state.overview?.isUnlocked) && ARRIVAL_ROUTES.has(state.route);
   const timer = setTimeout(async () => {
+    const { checkArrivals } = await import("./arrivals.js").catch(() => ({}));
+    if (arrivalTimer !== timer) return;
     const now = state.overview;
-    const found = current()
+    const found = checkArrivals && current()
       ? await checkArrivals(activityRows(now, state), { walletId: now?.accounts?.[0], account: selected(now).account, archiverUrl: now?.archiverUrl, nodeUrl: now?.nodeUrl }).catch(() => 0)
       : 0;
     if (arrivalTimer !== timer) return;

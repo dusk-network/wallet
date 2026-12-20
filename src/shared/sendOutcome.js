@@ -1,6 +1,8 @@
 // Whether a send that failed went out, as far as its error says: for the
 // Sent screen, and for a site's record of an approval that didn't send.
 
+import { isNodeReply, nodeRefusalText } from "./nodeRefusal.js";
+
 // Errors that mean the wallet or the node refused the transaction before it
 // ran: nothing went out, so there is no fee. Anything else (a reply that got
 // lost, a timeout, a failure after the hand-over) may have reached the network.
@@ -32,6 +34,23 @@ export function sendRefused(error) {
  * @param {string} error
  */
 export const connectionLost = (error) => NO_CONNECTION.test(String(error ?? ""));
+
+/** An error as a short sentence: one line, at most 140 characters, ending in a full stop. */
+export function reasonText(error) {
+  const text = String(error ?? "").trim().replace(/\s+/g, " ");
+  if (!text) return "";
+  // What the wallet's transaction builder says, in words.
+  if (/failed to deserialize/i.test(text)) return "The wallet couldn't read the address. Check it and try again.";
+  if (/failed to (archive|unarchive)|unknown error code/i.test(text)) return "The wallet couldn't build this transaction.";
+  // The node's connection, as the browser reports it: no signal, or a node down.
+  if (connectionLost(text)) return "Couldn't reach the network.";
+  // The wallet's own words on a node it won't sign for, whole.
+  if (/nothing was signed/i.test(text)) return text;
+  // A node's reply never shows as it came: JSON, cut off in the middle.
+  if (isNodeReply(text)) return nodeRefusalText(text);
+  const short = text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  return /[.!?…]$/.test(short) ? short : `${short}.`;
+}
 
 // The network out of reach, the connection failing or giving up on a node
 // that doesn't answer: as the web wallet tells it (describeFailure.js).

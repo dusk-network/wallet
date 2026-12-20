@@ -1,6 +1,5 @@
 import { formatDuskExact, formatFee, safeBigInt } from "../../../shared/amount.js";
 import { explorerTxUrl } from "../../../shared/explorer.js";
-import { isNodeReply, nodeRefusalText } from "../../../shared/nodeRefusal.js";
 import { isExtensionRuntime, isTauriRuntime } from "../../../platform/runtime.js";
 import { isPhone } from "../../lib/device.js";
 import { h } from "../../lib/dom.js";
@@ -14,7 +13,7 @@ import { walletNameOf } from "../../components/ProfileName.js";
 import { askSendPassword } from "../../components/SendPasswordDialog.js";
 import { SEND_PASSWORD_WAITS } from "../../../shared/errors.js";
 import { safeTextEl } from "../../components/SafeText.js";
-import { connectionLost, sendRefused, sentOf } from "../../../shared/sendOutcome.js";
+import { reasonText, sendRefused, sentOf } from "../../../shared/sendOutcome.js";
 import { MEANWHILE_READ_MS, SEND_CANCELLED_TEXT } from "../../../shared/waitingSends.js";
 import { CHECKING_MEANWHILE_TEXT, againDraft, checksMeanwhile, sameSentMeanwhile, sentMeanwhileText } from "../../lib/waiting.js";
 import { ownProfileName } from "../../components/ProfileName.js";
@@ -32,7 +31,7 @@ const FINAL = new Set(["executed", "failed", "removed"]);
 // Why a send stopped before it went to the wallet: a switch started meanwhile.
 const SWITCHED = "The network, profile or wallet changed meanwhile.";
 
-export { sendRefused };
+export { reasonText, sendRefused };
 
 let sentSeq = 0;
 
@@ -125,23 +124,6 @@ export const WENT_AFTER_ALL_TEXT = "A payment you chose not to send went out aft
 // "13:21 CET": when it was sent, with the time zone it shows in.
 function clock(ts) {
   return zonedClockText(Number(ts) || Date.now());
-}
-
-/** An error as a short sentence: one line, at most 140 characters, ending in a full stop. */
-export function reasonText(error) {
-  const text = String(error ?? "").trim().replace(/\s+/g, " ");
-  if (!text) return "";
-  // What the wallet's transaction builder says, in words.
-  if (/failed to deserialize/i.test(text)) return "The wallet couldn't read the address. Check it and try again.";
-  if (/failed to (archive|unarchive)|unknown error code/i.test(text)) return "The wallet couldn't build this transaction.";
-  // The node's connection, as the browser reports it: no signal, or a node down.
-  if (connectionLost(text)) return "Couldn't reach the network.";
-  // The wallet's own words on a node it won't sign for, whole.
-  if (/nothing was signed/i.test(text)) return text;
-  // A node's reply never shows as it came: JSON, cut off in the middle.
-  if (isNodeReply(text)) return nodeRefusalText(text);
-  const short = text.length > 140 ? `${text.slice(0, 139)}…` : text;
-  return /[.!?…]$/.test(short) ? short : `${short}.`;
 }
 
 /**

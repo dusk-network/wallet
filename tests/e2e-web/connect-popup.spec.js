@@ -138,9 +138,12 @@ test.describe("web wallet connect popup (dusk.connect.popup v1)", () => {
     try {
       const direct = await context.newPage();
       const logs = watchPageErrors(direct);
+      const scripts = [];
+      direct.on("request", req => { if (req.resourceType() === "script") scripts.push(req.url()); });
       await direct.goto(CONNECT_URL);
       await expect(direct.getByText("Could not connect to the requesting app — you can close this window")).toBeVisible();
       await noButtons(direct);
+      expect(scripts.some(url => /\/chunks\/(app|bip39-english|jsQR)-/.test(url))).toBe(false);
       assertCleanLogs("connect-direct", logs);
 
       const dapp = await context.newPage();

@@ -1,5 +1,4 @@
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
-import { wordlist } from "@scure/bip39/wordlists/english";
 import {
   Bookkeeper,
   Bookmark,
@@ -1046,6 +1045,7 @@ export async function sealContactsRecord(text) {
  */
 export async function walletIdOf(mnemonic) {
   const phrase = String(mnemonic ?? "").trim().replace(/\s+/g, " ");
+  const { wordlist } = await import("@scure/bip39/wordlists/english");
   if (!validateMnemonic(phrase, wordlist)) throw new Error("That isn't a valid recovery phrase.");
   await withTimeout(ensureProtocolDriverLoaded(), 120_000, "Timed out loading protocol driver");
   const seed = mnemonicToSeedSync(phrase);

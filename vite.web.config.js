@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, transformWithEsbuild } from "vite";
 
+import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
 import { WEB_PUBLIC_ROUTES, isAllowedWebRoutePath } from "./src/web/routes.js";
@@ -336,6 +337,7 @@ export default defineConfig(() => {
           connect: path.resolve(ROOT, "connect.html"),
         },
         output: {
+          ...walletChunks,
           entryFileNames: "[name].js",
           chunkFileNames: "chunks/[name]-[hash].js",
           assetFileNames: "assets/[name]-[hash][extname]",

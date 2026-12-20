@@ -78,9 +78,13 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     const logs = watchPageErrors(page);
     await page.route(/nodes\.dusk\.network/, (r) => r.abort());
 
+    const scripts = [];
+    page.on("request", req => { if (req.resourceType() === "script") scripts.push(req.url()); });
     const advanceToPhrase = async () => {
       await page.goto(BASE_URL);
       await page.getByRole("button", { name: "Create wallet", exact: true }).click();
+      // The local backend must load without running the Connect window's entry point.
+      expect(scripts.some(url => /\/(connect\.js|chunks\/jsQR-)/.test(url))).toBe(false);
       await expect(page.getByRole("button", { name: "Set password", exact: true })).toBeVisible();
       const pwds = page.locator('#app input[type="password"]');
       await pwds.nth(0).fill(TEST_PASS);

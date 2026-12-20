@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import { minifyPublicCssPlugin } from "./vite.extension.js";
+import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 
 // Frontend build for Tauri desktop/mobile.
@@ -26,6 +27,7 @@ export default defineConfig({
         popup: "src/popup.js",
       },
       output: {
+        ...walletChunks,
         entryFileNames: "[name].js",
         chunkFileNames: "chunks/[name].js",
         assetFileNames: "assets/[name][extname]",
