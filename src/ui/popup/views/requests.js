@@ -6,9 +6,9 @@
 // the history is read again every 30 seconds, as the web wallet does, the
 // shielded too once its notes synced: one paid can be paid again.
 
-import { formatDuskPlain } from "@dusk-network/app-core/amounts";
-import { makePaymentLink } from "@dusk-network/app-core/payment-links";
-import { CLOCK_SKEW_MS, matchRequests, refundOf, sentAlready } from "@dusk-network/app-core/requests";
+import { formatDuskPlain } from "@dusk-network/primitives";
+import { makePaymentLink } from "@dusk-network/protocols/payment-links";
+import { CLOCK_SKEW_MS, matchRequests, refundOf, sentAlready } from "@dusk-network/protocols/requests";
 
 import { amountForInput, formatDuskExact } from "../../../shared/amount.js";
 import { chainIdFromNodeUrl } from "../../../shared/chain.js";

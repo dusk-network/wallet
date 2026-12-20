@@ -1,6 +1,5 @@
-import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskName } from "@dusk-network/app-core/names";
-import { searchKey } from "@dusk-network/app-core/text";
-import { isAccount, isAddress } from "@dusk-network/app-core/account";
+import { NAME_HIDES, NAME_SAVE_YES, contactNameCheck, nameHides, passesForDuskName } from "@dusk-network/protocols/names";
+import { searchKey, isAccount, isAddress } from "@dusk-network/primitives";
 import { classifyDuskIdentifier } from "../../../shared/duskIdentifiers.js";
 import { isDuskName } from "@dusk-network/protocols/domains";
 import { explorerAccountUrl } from "../../../shared/explorer.js";

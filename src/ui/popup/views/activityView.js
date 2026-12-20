@@ -3,9 +3,8 @@
 // filters, Show more for older history, and Export for an accountant
 // (activityExport.js).
 
-import { amountsMeant } from "@dusk-network/app-core/amounts";
-import { nameSkeleton } from "@dusk-network/app-core/names";
-import { searchKey } from "@dusk-network/app-core/text";
+import { amountsMeant, searchKey } from "@dusk-network/primitives";
+import { nameSkeleton } from "@dusk-network/protocols/names";
 
 import { explorerAccountUrl } from "../../../shared/explorer.js";
 import { TX_KIND } from "../../../shared/constants.js";

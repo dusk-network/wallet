@@ -1,4 +1,4 @@
-import { migrationsOf, transferLedger } from "@dusk-network/app-core/bridge";
+import { migrationsOf, transferLedger } from "@dusk-network/protocols/bridge";
 
 import { formatDuskExact, formatFee, groupThousands } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";

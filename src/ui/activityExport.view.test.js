@@ -1,9 +1,9 @@
 import { depositEvent } from "./test-helpers/sozu.js";
 import { ACCOUNT, SECOND as SAVINGS } from "./test-helpers/wallet.js";
 import { click, exactly, freezeDate } from "./test-helpers/dom.js";
-import { CSV_COLUMNS } from "@dusk-network/app-core/export";
+import { CSV_COLUMNS } from "@dusk-network/protocols/export";
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
+import { duskEvmContracts } from "@dusk-network/protocols/duskevm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TX_KIND } from "../shared/constants.js";

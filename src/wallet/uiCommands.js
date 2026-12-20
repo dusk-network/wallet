@@ -10,7 +10,7 @@ import { checkAllEndpoints, checkNode, resetNetworkStatus } from "../shared/netw
 import { networkNameFromNodeUrl } from "../shared/network.js";
 import { endpointProblem } from "../shared/securityPolicy.js";
 import { checkVaultPassword, loadVault, vaultPhrase } from "../shared/vault.js";
-import { recoveryWordsMatch } from "@dusk-network/app-core/recovery-words";
+import { recoveryWordsMatch } from "@dusk-network/primitives";
 import { applyTxDefaults, defaultGasPriceOf } from "../shared/txDefaults.js";
 import {
   getWatchedAssets,

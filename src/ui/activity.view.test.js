@@ -3,7 +3,7 @@ import { exactly, freezeDate } from "./test-helpers/dom.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../shared/fixtures/activity-testnet.json";
-import { historyEntry, parseHistoryEntry } from "@dusk-network/app-core/history";
+import { historyEntry, parseHistoryEntry } from "@dusk-network/protocols/history";
 import { TX_KIND } from "../shared/constants.js";
 import { installFakeDom, visibleText } from "./testing/fakeDom.js";
 import { homeView } from "./popup/views/home.js";

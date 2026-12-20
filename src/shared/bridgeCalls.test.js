@@ -1,5 +1,5 @@
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
+import { duskEvmContracts } from "@dusk-network/protocols/duskevm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { bridgeDepositRecipient, bridgeServiceLine, bridgeServiceRows, bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText, weiToDusk } from "./bridgeCalls.js";

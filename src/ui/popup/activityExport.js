@@ -1,5 +1,5 @@
 // Activity's Export: one profile's activity as the file an accountant or a tax
-// tool reads (@dusk-network/app-core/export), for a quarter or any dates, read
+// tool reads (@dusk-network/protocols/export), for a quarter or any dates, read
 // whole first: Koinly's universal CSV, the format others follow.
 //
 // A page that stays open makes and saves the file itself: the full view. The
@@ -8,7 +8,7 @@
 // extension's session storage, and that tab does it as it opens. Each export has
 // a key of its own there, so two at once don't meet.
 
-import { accountingCsv, datesPeriod, quarterPeriod } from "@dusk-network/app-core/export";
+import { accountingCsv, datesPeriod, quarterPeriod } from "@dusk-network/protocols/export";
 
 import { listAddressBook } from "../../shared/addressBook.js";
 import { walletLabel } from "../../shared/wallets.js";
@@ -26,7 +26,7 @@ import { archiveAt, historyArchiverUrl } from "../../shared/activityHistory.js";
 import { networkForNode } from "../../shared/nodeNetwork.js";
 import { isTestNetwork } from "../components/TestnetStrip.js";
 import { shortEvmAddress } from "../lib/strings.js";
-import { defaultCurrency } from "@dusk-network/app-core/amounts";
+import { defaultCurrency } from "@dusk-network/primitives";
 
 /**
  * A currency by its name, as a value is said in it: "euros", "US dollars",
@@ -148,7 +148,7 @@ function periodOf({ period, from, to } = {}) {
  * @param {object} ov - the overview
  * @param {{ period?: string, from?: string, to?: string, withContacts?: boolean, fiat?: boolean, excel?: boolean }} choices
  * @param {{ state: object }} ctx
- * @returns {Promise<import("@dusk-network/app-core/export").ExportResult & { shieldedWaiting: boolean }>}
+ * @returns {Promise<import("@dusk-network/protocols/export").ExportResult & { shieldedWaiting: boolean }>}
  */
 export async function makeExport(ov, choices, { state }) {
   const period = periodOf(choices);

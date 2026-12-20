@@ -1,7 +1,7 @@
 import { depositEvent } from "../test-helpers/sozu.js";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { parseHistoryEntry } from "@dusk-network/app-core/history";
+import { parseHistoryEntry } from "@dusk-network/protocols/history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "../../shared/fixtures/activity-testnet.json";

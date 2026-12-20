@@ -2,12 +2,12 @@
 // RPC, by the bridge's event from the account's DuskEVM address, the
 // account's equal deposits before it paid first, as its history on the
 // archive says; and transfers out to another chain, by the DUSK token's
-// transfer on that chain's RPC (@dusk-network/app-core/bridge). Those that
+// transfer on that chain's RPC (@dusk-network/protocols/bridge). Those that
 // arrived are kept (bridgeArrival.js); where each search stopped, DuskEVM's
 // block times, and the calls of those equal deposits once their blocks are
 // final, for this page only. The service worker loads none of this.
 
-import { arrivalsOf, depositArrivals, serviceArrivals } from "@dusk-network/app-core/bridge";
+import { arrivalsOf, depositArrivals, serviceArrivals } from "@dusk-network/protocols/bridge";
 
 import { archiveAt, historyArchiverUrl } from "../../shared/activityHistory.js";
 import { awaitingArrival, depositLux, depositTime, keepArrivals, keptArrivals, loadArrivals } from "../../shared/bridgeArrival.js";

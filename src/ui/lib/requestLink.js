@@ -1,4 +1,4 @@
-import { linkAmount, readPaymentLink } from "@dusk-network/app-core/payment-links";
+import { linkAmount, readPaymentLink } from "@dusk-network/protocols/payment-links";
 
 import { chainIdFromNodeUrl } from "../../shared/chain.js";
 import { chainIdForNode } from "../../shared/nodeNetwork.js";

@@ -1,5 +1,5 @@
 import { listRow } from "../../components/ListRow.js";
-import { feePercent, sozuRate } from "@dusk-network/app-core/sozu";
+import { feePercent, sozuRate } from "@dusk-network/protocols/sozu";
 
 import {
   formatDusk,
@@ -35,8 +35,8 @@ import { NODE_ANSWER_MS } from "../../../shared/networkStatus.js";
 import { keptRatesOf, nativeRewardsOf, rewardYearsOf, sozuGrowthOf } from "../activity.js";
 import { currencyName, priced } from "../activityExport.js";
 import { duskPrices } from "../duskPrice.js";
-import { defaultCurrency } from "@dusk-network/app-core/amounts";
-import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/app-core/export";
+import { defaultCurrency } from "@dusk-network/primitives";
+import { REWARDS_COUNTED, REWARD_WORDS, rewardWorth } from "@dusk-network/protocols/export";
 import { reviewHead, reviewProfile, txReview } from "../txReview.js";
 
 const FUNDING_PUBLIC = "account";

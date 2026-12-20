@@ -1,4 +1,4 @@
-import { stDuskWorth } from "@dusk-network/app-core/sozu";
+import { stDuskWorth } from "@dusk-network/protocols/sozu";
 
 import { formatDuskExact } from "../../../shared/amount.js";
 import { balance } from "../../components/Balance.js";
@@ -102,7 +102,7 @@ export function txRecoveryReasonLabel(reason) {
  * wallet says them: for a transaction's details, which hide it with the
  * balances, and its Completed screen, which shows it. None without what the
  * pool's event says (`fact`).
- * @param {import("@dusk-network/app-core/sozu").SozuFact | undefined} fact
+ * @param {import("@dusk-network/protocols/sozu").SozuFact | undefined} fact
  * @param {boolean} [hidden] - balancesHidden(ov), where the details are browsed
  * @returns {{ label: string, value: Array<string|HTMLElement> | string }[]}
  */

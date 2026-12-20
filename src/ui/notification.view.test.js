@@ -8,7 +8,7 @@ import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { networks, routes } from "@dusk-network/networks";
-import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
+import { duskEvmContracts } from "@dusk-network/protocols/duskevm";
 
 import { bridgeServiceLine, bridgeServiceTransfer, bridgeServiceWarnings } from "../shared/bridgeCalls.js";
 import { bytesToHex, toBytes } from "../shared/bytes.js";

@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { StaleHistoryError } from "@dusk-network/app-core/history";
+import { StaleHistoryError } from "@dusk-network/protocols/history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "./fixtures/activity-testnet.json";

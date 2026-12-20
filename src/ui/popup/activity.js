@@ -2,7 +2,7 @@
 // the archive node by block height (activityHistory.js), its counterparties'
 // verified .dusk names, and this wallet's own transactions, merged into the
 // rows Recent activity and the History view show
-// (@dusk-network/app-core/activity).
+// (@dusk-network/protocols/activity).
 //
 // The kept history paints at once. One sync run follows when the popup opens
 // and one after a transaction of this wallet goes through; nothing polls.
@@ -11,10 +11,10 @@
 // popup first saw it: after a wallet reset since, nothing more is kept. A
 // lock drops it.
 
-import { activityRows as rowsOf, settleSends } from "@dusk-network/app-core/activity";
-import { StaleHistoryError } from "@dusk-network/app-core/history";
-import { rewardsByYear } from "@dusk-network/app-core/export";
-import { nativeRewards, sozuFacts, sozuGrowth } from "@dusk-network/app-core/sozu";
+import { activityRows as rowsOf, settleSends } from "@dusk-network/protocols/activity";
+import { StaleHistoryError } from "@dusk-network/protocols/history";
+import { rewardsByYear } from "@dusk-network/protocols/export";
+import { nativeRewards, sozuFacts, sozuGrowth } from "@dusk-network/protocols/sozu";
 
 import { activityHistory, archiveAt, historyArchiverUrl, noteActivityUnavailable } from "../../shared/activityHistory.js";
 import { keptArrivals } from "../../shared/bridgeArrival.js";
@@ -578,7 +578,7 @@ const sozuFactsKept = new Map();
  * it: none for what can't be read yet.
  * @param {object} ov - the overview
  * @param {object[]} rows - the account's rows
- * @returns {Promise<Map<string, import("@dusk-network/app-core/sozu").SozuFact> | undefined>}
+ * @returns {Promise<Map<string, import("@dusk-network/protocols/sozu").SozuFact> | undefined>}
  */
 export function sozuFactsOf(ov, rows, { inBlock = false } = {}) {
   const archive = archiveAt(historyArchiverUrl({ nodeUrl: ov?.nodeUrl, archiverUrl: ov?.archiverUrl }));
@@ -629,7 +629,7 @@ const sozuFactReads = new Map();
  * @param {object} ov - the overview
  * @param {object | undefined} row - an activity row
  * @param {{ render?: () => Promise<unknown> }} [options]
- * @returns {import("@dusk-network/app-core/sozu").SozuFact | undefined}
+ * @returns {import("@dusk-network/protocols/sozu").SozuFact | undefined}
  */
 export function sozuFactOf(ov, row, { render, soon = false, inBlock = false } = {}) {
   if (!row?.sozu || row.status !== "executed" || row.source !== "public") return undefined;
@@ -913,7 +913,7 @@ const sentOf = (tx) => (tx?.bridgeTo ? { ...tx, bridge: { amount: String(tx.depo
 /**
  * The rows Recent activity and the History view show: this wallet's own
  * transactions on the overview's network with the account's history,
- * newest first, as @dusk-network/app-core/activity merges them.
+ * newest first, as @dusk-network/protocols/activity merges them.
  * @param {object} ov
  * @param {object} state
  * @param {{ entries?: object[], meta?: object | null, shielded?: object[] }} [whole] - the

@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- Removed the `@dusk-network/app-core` dependency. The wallet now imports directly from `@dusk-network/primitives` and `@dusk-network/protocols`.
 - Removed the wallet's own copy of the Connect wire protocol.
 - Removed the Sozu pool data driver.
 

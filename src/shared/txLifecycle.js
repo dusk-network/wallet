@@ -1,6 +1,6 @@
 // Best-effort transaction lifecycle reconciliation against a Dusk node.
 
-import { parseHistoryEntry, parseJsonExact } from "@dusk-network/app-core/history";
+import { parseHistoryEntry, parseJsonExact } from "@dusk-network/protocols/history";
 
 import { fetchWithTimeout } from "./networkStatus.js";
 

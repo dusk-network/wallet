@@ -38,7 +38,7 @@ import {
 
 import { listAddressBook } from "../../../shared/addressBook.js";
 import { closeDuskName, isDuskName } from "@duskdomains/sdk/names";
-import { toSuggestions } from "@dusk-network/app-core/names";
+import { toSuggestions } from "@dusk-network/protocols/names";
 import {
   duskNameErrorText,
   duskNameRecipient,
@@ -50,12 +50,12 @@ import {
 import { openQrScanModal } from "../../components/QrScanModal.js";
 import { forgetRequestLink, readRequestLink } from "../../lib/requestLink.js";
 import { contactAlikeOf, contactAlikeText, contactNameText } from "../../lib/contactNames.js";
-import { sentAlready } from "@dusk-network/app-core/requests";
+import { sentAlready } from "@dusk-network/protocols/requests";
 import { activityKey, activityRows, keptActivityRows } from "../activity.js";
 import { contactNames, theirMemo } from "./txRow.js";
 import { safeText } from "../../../shared/safeText.js";
 import { clockText } from "../../lib/time.js";
-import { linkAmount } from "@dusk-network/app-core/payment-links";
+import { linkAmount } from "@dusk-network/protocols/payment-links";
 import { carriedDropped, forgetSendDraft, holdsPayment, leaveSendText } from "../../lib/sendDraft.js";
 import { askConfirm } from "../../components/ConfirmDialog.js";
 import { reviewContextOf, sameWaiting, waitingLux } from "../../lib/waiting.js";

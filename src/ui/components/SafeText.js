@@ -1,4 +1,4 @@
-import { numbersNote } from "@dusk-network/app-core/text";
+import { numbersNote } from "@dusk-network/primitives";
 
 import { safeText } from "../../shared/safeText.js";
 import { h } from "../lib/dom.js";

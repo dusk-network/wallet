@@ -135,7 +135,7 @@ describe("display formatting", () => {
     expect([formatFee("1840001"), formatFee("1840001", { max: true })]).toEqual(["0.0018", "0.0019"]);
     expect([formatFee("1853542"), formatFee("1853542", { max: true })]).toEqual(["0.0019", "0.0019"]);
     expect([formatFee("1849999"), formatFee("1850000")]).toEqual(["0.0018", "0.0019"]);
-    // Under 0.01: 2 significant digits (@dusk-network/app-core/format), never 0.
+    // Under 0.01: 2 significant digits (@dusk-network/primitives), never 0.
     expect([formatFee("185000"), formatFee("185001", { max: true })]).toEqual(["0.00019", "0.00019"]);
     expect([formatFee("40000"), formatFee("40000", { max: true })]).toEqual(["0.00004", "0.00004"]);
     expect([formatFee("10"), formatFee("5000000000123", { max: true })]).toEqual(["0.00000001", "5,000.0001"]);

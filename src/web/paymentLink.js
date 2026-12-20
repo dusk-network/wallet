@@ -1,8 +1,8 @@
 // Standalone web payment-link envelope resolution, tab-local intent persistence,
 // and case-insensitive URL parameter cleanup.
 
-import { looksAlike } from "@dusk-network/app-core/names";
-import { LINK_UNREADABLE, linkAmount, readPaymentLink } from "@dusk-network/app-core/payment-links";
+import { looksAlike } from "@dusk-network/protocols/names";
+import { LINK_UNREADABLE, linkAmount, readPaymentLink } from "@dusk-network/protocols/payment-links";
 import { SEND_DRAFT_KEY } from "../shared/sendDraftStore.js";
 import { basePathNoTrailingSlash, normalizeBasePath, pathnameForWebRoute } from "./routes.js";
 

@@ -1,7 +1,7 @@
 import { restoreDom } from "../test-helpers/dom.js";
-import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/app-core/bridge";
+import { ETH_BRIDGE_FINALIZED_TOPIC } from "@dusk-network/protocols/bridge";
 import { networks } from "@dusk-network/networks";
-import { encodeDepositArgs, evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { encodeDepositArgs, evmAddressOf } from "@dusk-network/protocols/duskevm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeChain, topicOf, wordOf } from "../../shared/fixtures/chain.js";

@@ -6,8 +6,8 @@
 // test DUSK has no price. The person's currency is the one their region's
 // language gives, as the export's and the rewards' (app-core's defaultCurrency).
 
-import { defaultCurrency } from "@dusk-network/app-core/amounts";
-import { duskPrice, inCurrency } from "@dusk-network/app-core/prices";
+import { defaultCurrency } from "@dusk-network/primitives";
+import { duskPrice, inCurrency } from "@dusk-network/protocols/prices";
 
 import { networkForNode } from "../../shared/nodeNetwork.js";
 import { h } from "./dom.js";
@@ -21,7 +21,7 @@ const reading = new Map();
  * DUSK's price now in the person's currency on the overview's network: null
  * off mainnet, and where it can't be read.
  * @param {object} ov - the overview
- * @returns {Promise<import("@dusk-network/app-core/prices").DuskPrice | null>}
+ * @returns {Promise<import("@dusk-network/protocols/prices").DuskPrice | null>}
  */
 export function priceNow(ov) {
   const network = networkForNode(String(ov?.nodeUrl ?? ""));

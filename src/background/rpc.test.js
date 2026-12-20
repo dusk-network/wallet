@@ -1454,7 +1454,7 @@ describe("background rpc handler", () => {
   });
 
   it("dusk_sendTransaction keeps where a deposit to DuskEVM pays on its record, read from its call", async () => {
-    const { duskEvmContracts } = await import("@dusk-network/app-core/duskevm");
+    const { duskEvmContracts } = await import("@dusk-network/protocols/duskevm");
     const { default: fixtures } = await import("../shared/fixtures/duskevm-bridge-calls.json");
     const deposit = fixtures.calls.find((c) => c.name === "deposit-shoot");
 

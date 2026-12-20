@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeU64 } from "@dusk-network/app-core/sozu";
+import { encodeU64 } from "@dusk-network/protocols/sozu";
 
 import { TX_KIND } from "./constants.js";
 import {

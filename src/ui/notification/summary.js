@@ -3,7 +3,7 @@
 // while the wallet is locked shows it above Unlock and Reject, so nobody has
 // to type a password to learn what a site wants.
 
-import { bridgeEnvelopeOk } from "@dusk-network/app-core/duskevm";
+import { bridgeEnvelopeOk } from "@dusk-network/protocols/duskevm";
 
 import { bridgeCallFor, bridgeServiceLine, bridgeServiceTransfer, weiToDusk } from "../../shared/bridgeCalls.js";
 import { toBytes } from "../../shared/bytes.js";

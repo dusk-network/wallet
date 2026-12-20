@@ -2,8 +2,8 @@ import { coingecko } from "./test-helpers/prices.js";
 import { ACCOUNT, SECOND as SENDER } from "./test-helpers/wallet.js";
 import { click, exactly, freezeDate, restoreDom } from "./test-helpers/dom.js";
 import { createLensReader } from "@duskdomains/sdk/lens-reader";
-import { readPaymentLink, requestMessage } from "@dusk-network/app-core/payment-links";
-import { inCurrency } from "@dusk-network/app-core/prices";
+import { readPaymentLink, requestMessage } from "@dusk-network/protocols/payment-links";
+import { inCurrency } from "@dusk-network/protocols/prices";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { lookupPrimaryName, lookupShieldedName } from "../shared/duskNames.js";

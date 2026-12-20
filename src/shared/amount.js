@@ -9,7 +9,7 @@ import {
   parseDusk,
   readAmount,
   unclearAmount,
-} from "@dusk-network/app-core/amounts";
+} from "@dusk-network/primitives";
 
 export { amountLocale };
 
@@ -93,7 +93,7 @@ export function groupThousands(numStr) {
 }
 
 /**
- * An amount in DUSK as every Dusk app writes one (@dusk-network/app-core): at
+ * An amount in DUSK as every Dusk app writes one (@dusk-network/primitives): at
  * most 4 decimals, but 2 significant digits under 0.01, and never 0 for an
  * amount that isn't; rounded down, so a balance never reads more than there
  * is. In the wallet's separators: "1,484.9235". Anything that isn't a whole
@@ -120,7 +120,7 @@ export function formatDuskExact(luxStr) {
 export const FEE_DECIMALS = UI_DISPLAY_DECIMALS;
 
 /**
- * A fee in DUSK as every Dusk app writes one (@dusk-network/app-core): at
+ * A fee in DUSK as every Dusk app writes one (@dusk-network/primitives): at
  * most 4 decimals, but 2 significant digits under 0.01, and never 0 for a
  * fee that isn't. A maximum (`max`, shown as "up to") rounds up, so it never
  * reads lower than it can be; a fee paid rounds to the nearest. In the
@@ -150,7 +150,7 @@ export function maxAmountLux(availableLux, keepLux = 0n) {
 }
 
 /**
- * An amount as typed, in the form parseDuskToLux reads (@dusk-network/app-core).
+ * An amount as typed, in the form parseDuskToLux reads (@dusk-network/primitives).
  * @param {string} text
  * @returns {string}
  */

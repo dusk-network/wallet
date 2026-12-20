@@ -18,7 +18,7 @@
 // learns what's typed: nothing is sent, kept or logged. To a screen reader
 // the chips are a listbox under the box, the marked one its active option.
 
-import { wordSuggestions } from "@dusk-network/app-core/recovery-words";
+import { wordSuggestions } from "@dusk-network/primitives";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { isFirefoxAndroid } from "../lib/device.js";
 import { h } from "../lib/dom.js";

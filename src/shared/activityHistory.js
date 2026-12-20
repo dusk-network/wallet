@@ -1,11 +1,11 @@
 // A public account's transaction history, synced from the archive node by
-// @dusk-network/app-core/history and kept on this device (activityStore.js)
+// @dusk-network/protocols/history and kept on this device (activityStore.js)
 // as it was kept before: a deposit to DuskEVM keeps the DuskEVM address it
 // paid as `bridgeTo`, and a call to Dusk Domains that may reserve or register
 // a .dusk name keeps `reservation` and `registeredName` (knownCalls.js). The
 // shielded history is walletEngine.js's getShieldedHistory.
 
-import { createArchive, createHistory, historyArchiveUrl } from "@dusk-network/app-core/history";
+import { createArchive, createHistory, historyArchiveUrl } from "@dusk-network/protocols/history";
 
 import * as store from "./activityStore.js";
 import { isDuskDomains, nameReservationOf, registeredNameOf } from "./knownCalls.js";

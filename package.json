@@ -52,7 +52,6 @@
     "e2e:rusk": "node scripts/e2e-with-rusk.js"
   },
   "dependencies": {
-    "@dusk-network/app-core": "0.22.0",
     "@dusk-network/contracts": "0.1.0",
     "@dusk-network/networks": "0.6.0",
     "@dusk-network/primitives": "0.1.0",

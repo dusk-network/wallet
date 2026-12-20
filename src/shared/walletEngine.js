@@ -13,8 +13,8 @@ import {
   useAsProtocolDriver,
 } from "@dusk/w3sper";
 import { networks } from "@dusk-network/networks";
-import { isAccount, isAddress } from "@dusk-network/app-core/account";
-import { readSozuStatus } from "@dusk-network/app-core/sozu";
+import { isAccount, isAddress } from "@dusk-network/primitives";
+import { readSozuStatus } from "@dusk-network/protocols/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
 import { classifyDuskIdentifier } from "./duskIdentifiers.js";
 import { signProfileTypedDataDigest } from "./blsDigest.js";
@@ -64,7 +64,7 @@ import {
   putShieldedHistoryRecord,
   updateShieldedHistoryRecord,
 } from "./activityStore.js";
-import { createLeafHeightTap, shieldedHistory } from "@dusk-network/app-core/shielded";
+import { createLeafHeightTap, shieldedHistory } from "@dusk-network/protocols/shielded";
 
 const phoenixSpendLocks = new Map();
 const transactionLocks = new Map();
@@ -3199,7 +3199,7 @@ async function forgetShieldedActivity(nodeUrl) {
 }
 
 /**
- * The selected profile's shielded history (@dusk-network/app-core/shielded),
+ * The selected profile's shielded history (@dusk-network/protocols/shielded),
  * worked out once its shielded notes are synced and kept from then on. A
  * profile without shielded notes reads nothing. One read at a time per
  * profile.

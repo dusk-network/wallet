@@ -6,7 +6,7 @@ import { decodeBase58, encodeBase58 } from "@duskdomains/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { networks, routes } from "@dusk-network/networks";
-import { GAS_PRICE_BUSY } from "@dusk-network/app-core/gas";
+import { GAS_PRICE_BUSY, isAccount } from "@dusk-network/primitives";
 import {
   LINK_ALONE,
   LINK_BAD_ADDRESS,
@@ -17,10 +17,9 @@ import {
   LINK_UNCLEAR,
   LINK_UNREADABLE,
   parsePaymentLink,
-} from "@dusk-network/app-core/payment-links";
+} from "@dusk-network/protocols/payment-links";
 import { bridgeServiceTransfer, bridgeServiceWarnings, noBridgeRecipientText } from "../shared/bridgeCalls.js";
 import { TX_KIND } from "../shared/constants.js";
-import { isAccount } from "@dusk-network/app-core/account";
 import { lookupDuskName, lookupPrimaryName } from "../shared/duskNames.js";
 import fixtures from "../shared/fixtures/duskevm-bridge-calls.json";
 import { entryOf } from "../shared/fixtures/rows.js";
@@ -54,7 +53,7 @@ vi.mock("./components/QrScanModal.js", () => ({
 }));
 vi.mock("../shared/addressBook.js", () => ({ listAddressBook: vi.fn(async () => []) }));
 // The accounts here are made up, so none is a key: a test says when it matters.
-vi.mock("@dusk-network/app-core/account", async (importOriginal) => ({
+vi.mock("@dusk-network/primitives", async (importOriginal) => ({
   ...(await importOriginal()),
   isAccount: vi.fn(() => true),
 }));

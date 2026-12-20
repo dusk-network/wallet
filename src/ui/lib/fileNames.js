@@ -1,7 +1,7 @@
 // The names of the files the wallet saves: when each was made, to the minute,
 // so no two share one, and for a payment request, what it asks.
 
-import { formatDuskPlain } from "@dusk-network/app-core/amounts";
+import { formatDuskPlain } from "@dusk-network/primitives";
 
 const pad = (n) => String(n).padStart(2, "0");
 

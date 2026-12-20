@@ -1,6 +1,6 @@
-import { isAccount, isAddress } from "@dusk-network/app-core/account";
-import { duskNameLookAlike } from "@dusk-network/app-core/names";
-import { MAX_MEMO_BYTES, chainLabel, networkMismatch } from "@dusk-network/app-core/payment-links";
+import { isAccount, isAddress } from "@dusk-network/primitives";
+import { duskNameLookAlike } from "@dusk-network/protocols/names";
+import { MAX_MEMO_BYTES, chainLabel, networkMismatch } from "@dusk-network/protocols/payment-links";
 import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";
 import { asDuskName, isDuskName } from "@duskdomains/sdk/names";
 import { formatDuskExact } from "../../shared/amount.js";
