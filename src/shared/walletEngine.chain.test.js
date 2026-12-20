@@ -820,7 +820,7 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     expect(seenUrls.some((u) => u.endsWith("/on/transactions/propagate"))).toBe(false);
   });
 
-  it("keeps a seeded nonce when a legacy node only returns the first 100 other transactions", async () => {
+  it("keeps a seeded nonce when mempoolTx finds a transaction or fails closed on unknown field", async () => {
     await unlockOn(HOSTILE, 2);
     const hash = "ab".repeat(32);
     engine.seedMoonlightNonces([
@@ -830,12 +830,11 @@ describe("web pre-verify/propagate fence and Moonlight nonce seeding", () => {
     stubPresence(body => {
       queries.push(body);
       if (body.includes("mempoolTx(")) return { errors: [{ message: 'Unknown field "mempoolTx" on type "Query".' }] };
-      if (body.includes("mempoolTxs")) return { mempoolTxs: Array.from({ length: 100 }, (_, i) => ({ id: i.toString(16).padStart(64, "0") })) };
       return { tx: null };
     });
     const next = await engine.sendTransaction(KINDS["a public transfer"]());
     expect(String(next.nonce)).toBe("2");
-    expect(queries).toEqual([expect.stringContaining("tx(hash:"), expect.stringContaining("mempoolTx(hash:"), expect.stringContaining("mempoolTxs")]);
+    expect(queries).toEqual([expect.stringContaining("tx(hash:"), expect.stringContaining("mempoolTx(hash:")]);
   });
 
   it("seedMoonlightNonces skips unsent records and registers unknown records in uncertainNonces so absent nonces settle free", async () => {

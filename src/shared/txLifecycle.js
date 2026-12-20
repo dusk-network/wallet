@@ -17,14 +17,22 @@ async function postGraphql(nodeUrl, query) {
     body: query,
   }, 5_000);
 
-  // Rusk can return a GraphQL error array even with an HTTP error status.
-  const json = parseJsonExact(await res.text());
+  if (!res.ok) {
+    throw new Error(`GraphQL request failed (${res.status})`);
+  }
+
+  let json;
+  try {
+    json = parseJsonExact(await res.text());
+  } catch {
+    throw new Error("GraphQL response was not valid JSON");
+  }
   const errors = Array.isArray(json) ? json : json?.errors;
   if (errors != null && !Array.isArray(errors)) throw new Error("Invalid GraphQL errors");
   if (errors?.length) {
-    throw new Error(errors.map(e => e?.message || String(e)).join("; "), { cause: errors });
+    const msg = errors.map((e) => e?.message || String(e)).join("; ");
+    throw new Error(msg || "GraphQL returned errors");
   }
-  if (!res.ok) throw new Error(`GraphQL request failed (${res.status})`);
   return json && Object.hasOwn(json, "data") ? json.data : json;
 }
 
@@ -85,40 +93,35 @@ export async function queryTxByHash(nodeUrl, hash) {
 // Only an explicit null is a miss. A missing field or wrong ID proves nothing.
 function checkedTx(tx, hash) {
   if (tx !== null && tx?.id?.toLowerCase() !== hash.toLowerCase()) {
-    throw new Error("Invalid transaction lookup");
+    throw new Error("Invalid GraphQL transaction lookup");
   }
   return tx;
 }
 
-const LEGACY_PAGE_SIZE = 100;
-const NO_MEMPOOL_TX = /^(?:Unknown field|Cannot query field) ["']mempoolTx["'](?: on type |[.?!]|$)/;
-
 async function queryMempoolTx(nodeUrl, hash) {
   // Both pending and queued count. Older nodes don't expose state.
-  try {
-    const json = await postGraphql(nodeUrl, `query { mempoolTx(hash: ${JSON.stringify(hash)}) { id } }`);
-    return checkedTx(json?.mempoolTx, hash);
-  } catch (error) {
-    const errors = error.cause;
-    if (!Array.isArray(errors) || errors.length !== 1 || !NO_MEMPOOL_TX.test(errors[0]?.message)) throw error;
-  }
-
-  const { mempoolTxs } = await postGraphql(nodeUrl, "query { mempoolTxs { id } }");
-  if (!Array.isArray(mempoolTxs)) throw new Error("Invalid mempool list");
-  const id = hash.toLowerCase();
-  const found = mempoolTxs.find(tx => tx?.id?.toLowerCase() === id);
-  if (found) return found;
-  // A full first page can omit a live transaction. Never release its nonce.
-  if (mempoolTxs.length >= LEGACY_PAGE_SIZE || mempoolTxs.some(tx => !/^[0-9a-f]{64}$/i.test(tx?.id ?? ""))) {
-    throw new Error("Incomplete mempool list");
-  }
-  return null;
+  const json = await postGraphql(nodeUrl, `query { mempoolTx(hash: ${JSON.stringify(hash)}) { id } }`);
+  return checkedTx(json?.mempoolTx, hash);
 }
 
 export async function queryMempoolTxs(nodeUrl) {
   const query = "query { mempoolTxs { id gasLimit gasPrice txType memo json } }";
   const json = await postGraphql(nodeUrl, query);
   return Array.isArray(json?.mempoolTxs) ? json.mempoolTxs : [];
+}
+
+async function accountStatus(nodeUrl, account) {
+  const url = new URL(`/on/account:${encodeURIComponent(String(account))}/status`, String(nodeUrl || "").trim()).toString();
+  const res = await fetchWithTimeout(url, { method: "POST" }, 5_000);
+  if (!res.ok) throw new Error(`Account request failed (${res.status})`);
+  const body = parseJsonExact(await res.text());
+  const nonce = decimal(body?.nonce);
+  if (nonce === undefined) throw new Error("The node gave no nonce");
+  const nextNonce = decimal(body?.next_nonce);
+  return {
+    nonce: BigInt(nonce),
+    nextNonce: nextNonce !== undefined ? BigInt(nextNonce) : undefined,
+  };
 }
 
 /**
@@ -129,12 +132,7 @@ export async function queryMempoolTxs(nodeUrl) {
  * @returns {Promise<bigint>}
  */
 export async function accountNonce(nodeUrl, account) {
-  const url = new URL(`/on/account:${encodeURIComponent(String(account))}/status`, String(nodeUrl || "").trim()).toString();
-  const res = await fetchWithTimeout(url, { method: "POST" }, 5_000);
-  if (!res.ok) throw new Error(`Account request failed (${res.status})`);
-  const nonce = decimal(parseJsonExact(await res.text())?.nonce);
-  if (nonce === undefined) throw new Error("The node gave no nonce");
-  return BigInt(nonce);
+  return (await accountStatus(nodeUrl, account)).nonce;
 }
 
 // A transaction's JSON as the node gives it, or null.
@@ -149,18 +147,23 @@ function txJson(text) {
 /**
  * The account's nonce now, as the node has it: the last one its chain used,
  * or, past that, the last of the account's transactions waiting in the
- * node's mempool, where that can be read. A payment that waited tells by it
- * whether its account sent anything else meanwhile (waitingSends.js).
+ * node's mempool (via `next_nonce` when the node reports it, and `mempoolTxs`
+ * where that can be read). A payment that waited tells by it whether its
+ * account sent anything else meanwhile (waitingSends.js).
  * @param {string} nodeUrl
  * @param {string} account
  * @returns {Promise<bigint>}
  */
 export async function accountNonceNow(nodeUrl, account) {
-  const [used, waiting] = await Promise.all([
-    accountNonce(nodeUrl, account),
+  const [status, waiting] = await Promise.all([
+    accountStatus(nodeUrl, account),
     queryMempoolTxs(nodeUrl).catch(() => []),
   ]);
-  let nonce = used;
+  let nonce = status.nonce;
+  // Rusk exposes next_nonce across the entire mempool, even past the 100-entry mempoolTxs page.
+  if (status.nextNonce !== undefined && status.nextNonce > 0n && status.nextNonce - 1n > nonce) {
+    nonce = status.nextNonce - 1n;
+  }
   for (const tx of waiting) {
     const said = txJson(tx?.json);
     const its = decimal(said?.nonce);

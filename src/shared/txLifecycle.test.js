@@ -53,48 +53,54 @@ describe("txLifecycle reconciliation", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("uses a legacy list for positive matches, and for misses only below the page limit", async () => {
+  it("handles standard GraphQL data envelope for explicit misses", async () => {
     const { classifyTxPresence } = await import("./txLifecycle.js");
-    const fetch = mockFetchJson({ tx: null }, legacy, { mempoolTxs: full });
-    await expect(classifyTxPresence("https://node.example", full[99].id)).resolves.toEqual({ state: "mempool", tx: full[99] });
-    expect(fetch.mock.calls[2][1].body).toContain("mempoolTxs");
-    mockFetchJson({ tx: null }, { errors: [{ message: 'Cannot query field "mempoolTx" on type "Query".' }] }, { mempoolTxs: full.slice(1) });
+    mockFetchJson({ data: { tx: null } }, { data: { mempoolTx: null } });
     await expect(classifyTxPresence("https://node.example", "abc")).resolves.toEqual({ state: "not_found" });
-  });
-
-  it("recognizes a Rusk validation error array even on an HTTP error response", async () => {
-    const { classifyTxPresence } = await import("./txLifecycle.js");
-    globalThis.fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json({ data: { tx: null } }))
-      .mockResolvedValueOnce(Response.json(legacy.errors, { status: 400 }))
-      .mockResolvedValueOnce(Response.json({ mempoolTxs: [] }));
-    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toEqual({ state: "not_found" });
-  });
-
-  it.each([
-    { mempoolTxs: full },
-    { mempoolTxs: [...full, ...full] },
-    { mempoolTxs: null },
-    { mempoolTxs: [null] },
-    { mempoolTxs: [{}] },
-    { mempoolTxs: [{ id: "broken" }] },
-  ])("keeps a legacy miss uncertain on incomplete lists %#", async (reply) => {
-    const { handedOverState } = await import("./txLifecycle.js");
-    const fetch = mockFetchJson({ tx: null }, legacy, reply, { nonce: 0 });
-    await expect(handedOverState("https://node.example", { hash: "abc", account: "sender", nonce: 1n })).resolves.toEqual({ state: "unknown" });
-    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it.each([
     {}, { mempoolTx: {} }, { mempoolTx: { id: "other" } },
+    legacy,
+    { errors: [{ message: 'Cannot query field "mempoolTx" on type "Query".' }] },
     { errors: [{ message: 'Unknown field "mempoolTxs" on type "Query".' }] },
     { errors: [{ message: "mempoolTx unavailable" }], mempoolTx: null },
     { errors: [...legacy.errors, { message: "Request failed" }] },
-  ])("never falls back on a failed or malformed exact lookup %#", async (reply) => {
+    legacy.errors,
+  ])("stays unavailable without falling back to mempoolTxs on failed or malformed lookups %#", async (reply) => {
     const { classifyTxPresence } = await import("./txLifecycle.js");
+    const { txRecoveryReasonLabel } = await import("../ui/popup/views/txDisplay.js");
     const fetch = mockFetchJson({ tx: null }, reply, { mempoolTxs: [] });
-    await expect(classifyTxPresence("https://node.example", "abc")).resolves.toMatchObject({ state: "unavailable" });
+    const presence = await classifyTxPresence("https://node.example", "abc");
+    expect(presence.state).toBe("unavailable");
     expect(fetch).toHaveBeenCalledTimes(2);
+    if (reply && !Array.isArray(reply) && !reply.errors) {
+      expect(txRecoveryReasonLabel(presence.error)).toBe("The wallet could not complete the latest network status check.");
+    }
+  });
+
+  it("never releases a nonce on HTTP error HTML pages or non-JSON 200 responses, and keeps friendly error labels", async () => {
+    const { classifyTxPresence, handedOverState } = await import("./txLifecycle.js");
+    const { txRecoveryReasonLabel } = await import("../ui/popup/views/txDisplay.js");
+
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ tx: null }) })
+      .mockResolvedValueOnce({ ok: false, status: 502, text: async () => "<html><body>502 Bad Gateway</body></html>" });
+    const badGateway = await classifyTxPresence("https://node.example", "abc");
+    expect(badGateway).toEqual({ state: "unavailable", error: "GraphQL request failed (502)" });
+    expect(txRecoveryReasonLabel(badGateway.error)).toBe("The wallet could not complete the latest network status check.");
+
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ tx: null }) })
+      .mockResolvedValueOnce({ ok: true, text: async () => "not json" });
+    const badJson = await classifyTxPresence("https://node.example", "abc");
+    expect(badJson).toEqual({ state: "unavailable", error: "GraphQL response was not valid JSON" });
+    expect(txRecoveryReasonLabel(badJson.error)).toBe("The wallet could not complete the latest network status check.");
+
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: { tx: null } }))
+      .mockResolvedValueOnce(Response.json(legacy.errors, { status: 400 }));
+    await expect(handedOverState("https://node.example", { hash: "abc", account: "sender", nonce: 1n })).resolves.toEqual({ state: "unknown" });
   });
 
   it("never falls back on a transport failure mentioning the field", async () => {
@@ -238,6 +244,26 @@ describe("txLifecycle reconciliation", () => {
       // A mempool that can't be read: the chain's.
       globalThis.fetch = node({ nonce: 41 }, { ok: false, status: 500 });
       await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(41n);
+    });
+
+    it("uses next_nonce from account status even when mempoolTxs omits pending transactions past entry 100", async () => {
+      const { accountNonceNow } = await import("./txLifecycle.js");
+      // Pending transaction at nonce 42 sits past the 100-entry mempoolTxs page.
+      globalThis.fetch = node({ nonce: 41, next_nonce: 43 }, reply({ mempoolTxs: full.map((tx) => ({ ...tx, json: json("someone", 1) })) }));
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(42n);
+      // Even when mempoolTxs fails entirely, next_nonce preserves the pending nonce.
+      globalThis.fetch = node({ nonce: 41, next_nonce: 44 }, { ok: false, status: 500 });
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(43n);
+      // No pending transactions: next_nonce === nonce + 1 leaves nonce unchanged.
+      globalThis.fetch = node({ nonce: 41, next_nonce: 42 }, reply({ mempoolTxs: [] }));
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(41n);
+      // Edge cases: next_nonce 0 never underflows, u64::MAX never loses the chain nonce, higher mempoolTxs entry still wins.
+      globalThis.fetch = node({ nonce: 0, next_nonce: 0 }, reply({ mempoolTxs: [] }));
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(0n);
+      globalThis.fetch = node({ nonce: "18446744073709551615", next_nonce: "18446744073709551615" }, reply({ mempoolTxs: [] }));
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(18446744073709551615n);
+      globalThis.fetch = node({ nonce: 41, next_nonce: 43 }, reply({ mempoolTxs: [{ id: "a", json: json("chen-account", 45) }] }));
+      await expect(accountNonceNow("https://node.example", "chen-account")).resolves.toBe(45n);
     });
 
     it("can't be told where the node gives no nonce", async () => {

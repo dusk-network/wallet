@@ -958,6 +958,10 @@ function scheduleArrivalCheck(ov) {
   // Still the wallet, network and profile the look was for, unlocked, on a page that shows Activity.
   const current = () => state.context === context && Boolean(state.overview?.isUnlocked) && ARRIVAL_ROUTES.has(state.route);
   const timer = setTimeout(async () => {
+    if (!current()) {
+      if (arrivalTimer === timer) arrivalTimer = null;
+      return;
+    }
     const { checkArrivals } = await import("./arrivals.js").catch(() => ({}));
     if (arrivalTimer !== timer) return;
     const now = state.overview;
