@@ -15,6 +15,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Estimate fees from all eligible transactions and the node's block limits for count, gas and bytes. Older nodes still use the mempool query.
+- Use structured node replies to explain rejected transactions. Keep the nonce reserved when delivery is uncertain.
 - Loaded the web wallet's local backend separately from the Connect window and deferred loading the bridge arrival code until a transfer needs it.
 - Moved Testnet's bridge from the paused Sepolia route to the BSC test chain, with its 0.1 DUSK fee, as `@dusk-network/networks` lists it.
 - Refused payment links whose shielded address isn't a valid key, as public accounts' already were.

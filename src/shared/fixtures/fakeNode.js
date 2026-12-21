@@ -60,6 +60,7 @@ export function fakeNode(nodeUrl) {
       if (url.origin === "https://wallet.invalid") return new Response(await publicFile(url.pathname.slice(1)));
       if (url.origin !== origin) throw new TypeError(`Nothing but ${origin} answers in this test, not ${url.href}`);
       if (node.drops?.test(url.pathname)) throw new TypeError("Failed to fetch");
+      if (url.pathname === "/on/node/fee-summary") return new Response("", { status: 501 });
       if (url.pathname === "/on/node/info") {
         node.asked += 1;
         const id = typeof node.says === "function" ? node.says(node.asked) : node.says;

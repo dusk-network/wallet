@@ -6,7 +6,7 @@
 //
 // Values are expressed in LUX (1 LUX = 10^-9 DUSK) as decimal strings.
 
-import { GAS_PRICE_BUSY, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, defaultGasPrice } from "@dusk-network/primitives";
+import { GAS_PRICE_BUSY, GAS_PRICE_CEILING_TIMES, GAS_PRICE_MINIMUM, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, U64_MAX, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
 
 import { TX_KIND } from "./constants.js";
 
@@ -57,18 +57,45 @@ import { TX_KIND } from "./constants.js";
 /** What a Review says while the default gas price is held under a busy network's median. */
 export { GAS_PRICE_BUSY };
 
-/**
- * The default gas price by both wallets' one rule (app-core's
- * defaultGasPrice), from what waits in the node's mempool as the engine reads
- * it (`mempool`, getCachedGasPrice): the network's minimum while it all fits
- * in the next block, as one transaction waiting alone at 2 does; else its
- * median, at least the minimum and at most the ceiling, where `busy` says the
- * median is above it. A `median` alone, as the node's stats give it, is read
- * as before. Without either, the minimum.
- * @param {{ mempool?: Array<{ gasPrice?: unknown, gasLimit?: unknown }>, median?: unknown } | null | undefined} stats
- * @returns {{ price: bigint, busy: boolean, median: bigint | null, minimum: bigint, ceiling: bigint }}
- */
+// Until dusk-node and primitives publish feeSummary() and defaultGasPrice({ summary }).
+// Keep just the inputs to the price rule, in a form that survives extension messaging.
+export function feeSummaryStats(text) {
+  // The published exact parser quotes large bare integers. Check original JSON
+  // types as well so those cannot stand in for quoted u64/u128 fields.
+  const s = JSON.parse(text);
+  const exact = parseJsonExact(text, { numbersAsText: true, strictKeys: true });
+  const count = (n, token) => Number.isSafeInteger(n) && n >= 0 && String(n) === token;
+  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^(?:0|[1-9]\d{0,38})$/.test(n) && BigInt(n) <= max;
+  const limits = s?.limits;
+  const prices = s?.gas_price;
+  if (
+    s?.version !== 1 || exact.version !== "1" ||
+    !decimal(s.tip_height) || !decimal(s.admission_height) ||
+    !count(s.eligible_count, exact.eligible_count) || !count(s.queued_count, exact.queued_count) ||
+    !decimal(s.eligible_gas, (1n << 128n) - 1n) || !count(s.eligible_bytes, exact.eligible_bytes) ||
+    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) || limits.block_gas === "0" ||
+    !count(limits.block_transactions, exact.limits.block_transactions) || !count(limits.block_bytes, exact.limits.block_bytes) ||
+    limits.block_transactions === 0 || limits.block_bytes === 0 ||
+    (prices !== null && !["min", "median", "p50", "p75", "p90", "max", "average"].every((key) => decimal(prices?.[key])))
+  ) throw new Error("Invalid fee summary");
+
+  const fits = s.eligible_count < limits.block_transactions &&
+    BigInt(s.eligible_gas) < BigInt(limits.block_gas) && s.eligible_bytes < limits.block_bytes;
+  return { fits, median: prices?.median ?? null, minimum: limits.min_gas_price };
+}
+
+/** Use the eligible summary first. Older nodes supply a mempool page or just a median. */
 export function defaultGasPriceOf(stats) {
+  if (stats?.summary) {
+    const { fits, median, minimum } = stats.summary;
+    // The published helper raises a ceiling below its minimum. Bound the node first.
+    const ceiling = GAS_PRICE_MINIMUM * GAS_PRICE_CEILING_TIMES;
+    if (BigInt(minimum) > ceiling) {
+      return { busy: true, ceiling, median: median === null ? null : BigInt(median), minimum: GAS_PRICE_MINIMUM, price: ceiling };
+    }
+    const rule = defaultGasPrice({ ceiling, median, minimum });
+    return fits ? { ...rule, busy: false, price: rule.minimum } : rule;
+  }
   if (Array.isArray(stats?.mempool)) return defaultGasPrice({ mempool: stats.mempool });
   const median = String(stats?.median ?? "").trim();
   return defaultGasPrice(/^\d+$/.test(median) ? { median: BigInt(median) } : {});
@@ -76,10 +103,10 @@ export function defaultGasPriceOf(stats) {
 
 /**
  * Whether the node said what its gas price is worked out from (what waits in
- * its mempool, or a median): else the wallet's own default stands in.
+ * its summary, a mempool page, or a median): else the wallet's own default stands in.
  * @param {unknown} stats
  */
-export const gasStatsRead = (stats) => Array.isArray(stats?.mempool) || /^\d+$/.test(String(stats?.median ?? "").trim());
+export const gasStatsRead = (stats) => !!stats?.summary || Array.isArray(stats?.mempool) || /^\d+$/.test(String(stats?.median ?? "").trim());
 
 export const DEFAULT_TRANSFER_GAS_BY_PRIVACY = Object.freeze({
   public: Object.freeze({

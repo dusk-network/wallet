@@ -309,7 +309,8 @@ const result = await sendTransaction({
   gas: { limit: "2000000", price: "1" }
 });
 
-// What waits in the node's mempool, for the default gas price (txDefaults.js defaultGasPriceOf)
+// Cached fee inputs are { summary }, { mempool } on legacy nodes, or {} if unavailable.
+import { defaultGasPriceOf } from "./shared/txDefaults.js";
 import { getCachedGasPrice } from "./shared/walletEngine.js";
-const { mempool } = await getCachedGasPrice();
+const { price, busy } = defaultGasPriceOf(await getCachedGasPrice());
 ```
