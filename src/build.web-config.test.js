@@ -107,6 +107,18 @@ describe("standalone build:web config", () => {
     }
   });
 
+  it.each(["index.html", "connect.html"])("adds standalone page metadata to %s", async file => {
+    const plugin = webConfigFactory().plugins.find(p => p.name === "dusk-web-html-assets");
+    const html = plugin.transformIndexHtml(await readFile(file, "utf8"), { path: "/" + file });
+    const title = file === "connect.html" ? "Dusk Wallet · Connect" : "Dusk Wallet";
+    expect(html).toContain(`<title>${title}</title>`);
+    expect(html).toContain(`property="og:title" content="${title}"`);
+    expect(html).toContain('property="og:type" content="website"');
+    expect(html).toContain('name="description"');
+    expect(html).toContain('property="og:description"');
+    expect(html).toContain("<noscript>Enable JavaScript");
+  });
+
   it("stubs every @tauri-apps/* specifier and throws if invoked on web", () => {
     const plugin = stubTauriPlugin();
     const resolved = plugin.resolveId("@tauri-apps/plugin-stronghold");
@@ -124,6 +136,8 @@ describe("standalone build:web config", () => {
     for (const forbidden of ["manifest.json", "popup.html", "full.html", "options.html", "notification.html", "offscreen.html", "engine.html", "icons/dusk-extension-icon.svg"]) {
       expect(WEB_PUBLIC_ASSETS).not.toContain(forbidden);
     }
+    expect(WEB_PUBLIC_ASSETS).toContain("service-worker.js");
+    expect(isAllowedBuiltWebAsset("build-manifest.json")).toBe(true);
     expect(WEB_PUBLIC_ASSETS).toContain("ui.css");
     expect(WEB_PUBLIC_ASSETS).toContain("wallet_core-1.7.1.wasm");
     expect(WEB_PUBLIC_ASSETS).toContain("exu-sandbox-worker.js");

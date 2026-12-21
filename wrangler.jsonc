@@ -1,0 +1,65 @@
+{
+  "name": "web-wallet",
+  "main": "deploy/worker.js",
+  "account_id": "73fe1e33bc30f9350533005be8c1d297",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./deploy/site",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "env": {
+    "testnet": {
+      "name": "web-wallet-testnet",
+      "routes": [
+        {
+          "pattern": "apps.testnet.dusk.network",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "ANDROID_CERTS": "2B:F9:B8:C1:BD:0D:D3:AE:19:70:5F:E0:CF:C5:54:21:CF:49:68:D3:AA:AF:3B:6D:35:2B:49:D7:65:CA:3D:A6",
+        "EXPLORER": "https://explorer.testnet.dusk.network",
+        "NETWORK": "testnet",
+        "BRIDGE": "https://bridge.testnet.dusk.network",
+        "MAINTENANCE": "false"
+      }
+    },
+    "devnet": {
+      "name": "web-wallet-devnet",
+      "routes": [
+        {
+          "pattern": "apps.devnet.dusk.network",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "ANDROID_CERTS": "",
+        "EXPLORER": "https://explorer.devnet.dusk.network",
+        "NETWORK": "devnet",
+        "BRIDGE": "https://bridge.devnet.dusk.network",
+        "MAINTENANCE": "false"
+      }
+    },
+    "mainnet": {
+      "name": "web-wallet-mainnet",
+      "routes": [
+        {
+          "pattern": "apps.dusk.network",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "ANDROID_CERTS": "",
+        "EXPLORER": "https://explorer.dusk.network",
+        "NETWORK": "mainnet",
+        "BRIDGE": "https://bridge.dusk.network",
+        "MAINTENANCE": "false"
+      }
+    }
+  }
+}

@@ -5,15 +5,17 @@ import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
 
-export function minifyPublicCssPlugin(files = ["ui.css", "notification.css"]) {
+export function packagedPublicAssetsPlugin(files = ["ui.css", "notification.css"]) {
   let outDir = "dist";
   return {
-    name: "dusk-minify-public-css",
+    name: "dusk-packaged-public-assets",
     apply: "build",
     configResolved(config) {
       outDir = config.build.outDir;
     },
     async closeBundle() {
+      // Only the standalone site needs to retire the former site's registration.
+      fs.rmSync(path.resolve(outDir, "service-worker.js"), { force: true });
       for (const rel of files) {
         const file = path.resolve(outDir, rel);
         if (!fs.existsSync(file)) continue;
@@ -30,7 +32,7 @@ export function minifyPublicCssPlugin(files = ["ui.css", "notification.css"]) {
  */
 export const extensionConfig = ({ target, engineHost, outDir, plugins = [], define = {} }) =>
   defineConfig({
-    plugins: [w3sperStreamCompat(), w3sperOwnedWorkerPlugin(), exuSandboxWorkerPlugin(), minifyPublicCssPlugin(), ...plugins],
+    plugins: [w3sperStreamCompat(), w3sperOwnedWorkerPlugin(), exuSandboxWorkerPlugin(), packagedPublicAssetsPlugin(), ...plugins],
     resolve: {
       alias: localW3sperAlias(),
     },

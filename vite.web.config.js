@@ -7,48 +7,13 @@ import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
 import { WEB_PUBLIC_ROUTES, isAllowedWebRoutePath } from "./src/web/routes.js";
+import { WEB_PUBLIC_ASSETS, WEB_SECURITY_HEADERS, WEB_CONNECT_SECURITY_HEADERS, webConnectPath, isAllowedWebAsset, isAllowedBuiltWebAsset } from "./src/web/site.js";
+import { writeWebManifest } from "./scripts/build-web.js";
+
+export * from "./src/web/site.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const TAURI_STUB_ID = "\0dusk-web-tauri-stub";
-
-/** Explicit allowlist of static runtime assets copied from `public/` into `dist-web/`. */
-export const WEB_PUBLIC_ASSETS = Object.freeze([
-  "ui.css",
-  "notification.css",
-  "theme-init.js",
-  "exu-sandbox-worker.js",
-  "wallet_core-1.7.1.wasm",
-  "fonts",
-  "drivers",
-  "icons/dusk-16.png",
-  "icons/dusk-32.png",
-  "icons/dusk-48.png",
-  "icons/dusk-128.png",
-  "icons/dusk-glyph.svg",
-]);
-
-/** Strict baseline security headers enforced during `preview:web` (and recommended in prod). */
-export const WEB_SECURITY_HEADERS = Object.freeze({
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
-  "Origin-Agent-Cluster": "?1",
-  "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';",
-});
-
-/**
- * Headers for the isolated cross-origin `/connect.html` window: the same strict set,
- * WITHOUT Cross-Origin-Opener-Policy (`unsafe-none`), so a dApp serving
- * `COOP: same-origin-allow-popups` keeps `window.opener` to talk to it. Every other
- * web route keeps `COOP: same-origin`.
- */
-export const WEB_CONNECT_SECURITY_HEADERS = Object.freeze(
-  Object.fromEntries(Object.entries(WEB_SECURITY_HEADERS).filter(([k]) => k !== "Cross-Origin-Opener-Policy"))
-);
-
-/** The connect window's one exact URL path under the deploy base: no trailing slash, query or variant. */
-export const webConnectPath = (base) => `${base}connect.html`;
 
 const WEB_BASE_SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
 
@@ -84,28 +49,6 @@ export function normalizeWebBase(raw) {
   return `/${segments.join("/")}/`;
 }
 
-/** True when a `public/`-relative asset path is permitted in standalone web dev/build. */
-export function isAllowedWebAsset(relPath) {
-  const clean = String(relPath ?? "").replace(/^\/+/, "");
-  if (!clean || clean.includes("\\") || clean.includes("\0") || clean.endsWith(".map")) {
-    return false;
-  }
-  const segments = clean.split("/");
-  if (segments.some((s) => !s || s === "." || s === "..")) return false;
-  return WEB_PUBLIC_ASSETS.some((entry) => clean === entry || clean.startsWith(`${entry}/`));
-}
-
-/** True when a built or public static asset path under `dist-web/` is permitted in preview. */
-export function isAllowedBuiltWebAsset(relPath) {
-  const clean = String(relPath ?? "");
-  if (!clean || clean.startsWith("/") || clean.includes("\\") || clean.includes("\0") || clean.includes("%") || clean.endsWith(".map")) {
-    return false;
-  }
-  if (clean === "index.js" || clean === "connect.js") return true;
-  if (/^(?:chunks|assets)\/[A-Za-z0-9._-]+$/.test(clean)) return true;
-  return isAllowedWebAsset(clean);
-}
-
 /** Stub all `@tauri-apps/*` dynamic imports so web bundles contain zero Tauri code. */
 export function stubTauriPlugin() {
   return {
@@ -138,7 +81,7 @@ export function stubTauriPlugin() {
   };
 }
 
-function webHtmlAndAssetsPlugin(base) {
+function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
   const publicRoot = path.resolve(ROOT, "public");
   return {
     name: "dusk-web-html-assets",
@@ -262,16 +205,28 @@ function webHtmlAndAssetsPlugin(base) {
         return send404(req, res);
       });
     },
-    transformIndexHtml(html) {
+    transformIndexHtml(html, ctx) {
+      const connect = ctx.path === "/connect.html";
+      const title = connect ? "Dusk Wallet · Connect" : "Dusk Wallet";
+      const description = connect
+        ? "Review a connection request from an app in Dusk Wallet."
+        : "Send, receive and stake DUSK with Dusk Wallet in your browser.";
+      const notice = connect ? "Enable JavaScript to connect to Dusk Wallet." : "Enable JavaScript to use Dusk Wallet.";
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
         .replace('href="/ui.css"', `href="${base}ui.css"`)
         .replace('href="/notification.css"', `href="${base}notification.css"`)
         .replace('src="/theme-init.js"', `src="${base}theme-init.js"`)
         .replace('src="icons/dusk-glyph.svg"', `src="${base}icons/dusk-glyph.svg"`)
+        .replace('<div id="app"></div>', `<div id="app"><noscript>${notice}</noscript></div>`)
+        .replace('<main id="app"></main>', `<main id="app"><noscript>${notice}</noscript></main>`)
         .replace(
           "</head>",
-          `    <link rel="icon" type="image/png" href="${base}icons/dusk-32.png" />\n` +
+          `  <meta name="description" content="${description}" />\n` +
+            `    <meta property="og:title" content="${title}" />\n` +
+            `    <meta property="og:description" content="${description}" />\n` +
+            `    <meta property="og:type" content="website" />\n` +
+            `    <link rel="icon" type="image/png" href="${base}icons/dusk-32.png" />\n` +
             `    <meta name="referrer" content="no-referrer" />\n` +
             `  </head>`
         );
@@ -299,12 +254,13 @@ function webHtmlAndAssetsPlugin(base) {
           fs.mkdirSync(path.dirname(routeIndex), { recursive: true });
           fs.writeFileSync(routeIndex, html);
         }
+        writeWebManifest(outDir, mode, { DUSK_WEB_BASE: base, DUSK_WEB_DEFAULT_NETWORK: defaultNetwork });
       }
     },
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ mode = "production" } = {}) => {
   const base = normalizeWebBase(process.env.DUSK_WEB_BASE);
   const defaultNetwork = process.env.DUSK_WEB_DEFAULT_NETWORK ?? "mainnet";
   if (!["mainnet", "testnet", "devnet"].includes(defaultNetwork)) {
@@ -319,7 +275,7 @@ export default defineConfig(() => {
       w3sperStreamCompat(),
       w3sperOwnedWorkerPlugin(),
       exuSandboxWorkerPlugin(),
-      webHtmlAndAssetsPlugin(base),
+      webHtmlAndAssetsPlugin(base, defaultNetwork, mode),
     ],
     resolve: {
       alias: localW3sperAlias(),

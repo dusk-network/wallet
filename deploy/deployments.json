@@ -1,0 +1,14 @@
+{
+  "https://apps.devnet.dusk.network/wallet/": {
+    "DUSK_WEB_BASE": "/wallet/",
+    "DUSK_WEB_DEFAULT_NETWORK": "devnet"
+  },
+  "https://apps.dusk.network/wallet/": {
+    "DUSK_WEB_BASE": "/wallet/",
+    "DUSK_WEB_DEFAULT_NETWORK": "mainnet"
+  },
+  "https://apps.testnet.dusk.network/wallet/": {
+    "DUSK_WEB_BASE": "/wallet/",
+    "DUSK_WEB_DEFAULT_NETWORK": "testnet"
+  }
+}

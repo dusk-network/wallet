@@ -1,0 +1,43 @@
+# stage.js inserts the shared security headers and the network's indexing policy.
+/*
+  SECURITY_HEADERS
+
+# A Cloudflare splat crosses directory boundaries. List the two top-level
+# HTML files exactly so each route copy matches just one cache policy.
+/wallet/
+  Cache-Control: no-cache
+/wallet/index.html
+  Cache-Control: no-cache
+/wallet/connect.html
+  Cache-Control: no-cache
+/wallet/dashboard
+  Cache-Control: no-cache
+/wallet/dashboard/*
+  Cache-Control: no-cache
+/wallet/settings
+  Cache-Control: no-cache
+/wallet/settings/*
+  Cache-Control: no-cache
+/wallet/index.js
+  Cache-Control: no-cache
+/wallet/connect.js
+  Cache-Control: no-cache
+/wallet/ui.css
+  Cache-Control: no-cache
+/wallet/notification.css
+  Cache-Control: no-cache
+/wallet/theme-init.js
+  Cache-Control: no-cache
+/wallet/exu-sandbox-worker.js
+  Cache-Control: no-cache
+/wallet/service-worker.js
+  Cache-Control: no-cache
+/wallet/build-manifest.json
+  Cache-Control: no-cache
+
+/wallet/chunks/*
+  Cache-Control: public, max-age=31536000, immutable
+/wallet/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/wallet/wallet_core-*.wasm
+  Cache-Control: public, max-age=31536000, immutable
