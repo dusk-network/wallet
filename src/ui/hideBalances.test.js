@@ -198,13 +198,13 @@ describe("hidden balances", () => {
     const home = async () => {
       await show(homeView(state.overview, { state, actions: actions() }));
       hides(body.querySelector(".home-hero .balance-amount"));
-      nowhere("1,507.9383", "1,482.9383", "1,482.9358");
+      nowhere("1,507.9383", "1,482.9383", "1,482.9303");
     };
     await home();
     state.route = "send";
     await show(sendFormView(state.overview, { state, actions: actions() }));
     await type(body.querySelector(".to-input-wrap textarea"), OTHER_ACCOUNT);
-    shows(body.querySelector(".amount-avail__text"), "1,482.9358 DUSK");
+    shows(body.querySelector(".amount-avail__text"), "1,482.9303 DUSK");
     state.route = "home";
     await home();
   });
@@ -247,18 +247,18 @@ describe("still shown with balances hidden", () => {
 
     let state = { route: "confirm", draft: { to: OTHER_ACCOUNT, privacy: "public", amountDusk: "1.5", amountLux: "1500000000", memo: "" } };
     await show(sendConfirmView(overview(HIDDEN), { state, actions: actions() }));
-    expect(review()).toEqual(["1.5 DUSK", "up to 0.0025 DUSK", "up to 1.5025 DUSK"]);
+    expect(review()).toEqual(["1.5 DUSK", "up to 0.008 DUSK", "up to 1.508 DUSK"]);
 
     state = { route: "convert_confirm", draft: { kind: TX_KIND.SHIELD, amountLux: dusk(2), amountDusk: "2" } };
     await show(convertConfirmView(overview(HIDDEN), { state, actions: actions() }));
-    expect(review()).toEqual(["2 DUSK", "up to 0.05 DUSK", "up to 2.05 DUSK"]);
+    expect(review()).toEqual(["2 DUSK", "up to 0.07 DUSK", "up to 2.07 DUSK"]);
 
     state = {
       route: "stake_confirm",
       stakeDraft: { kind: TX_KIND.STAKE, stakeProfileIndex: 0, profileIndex: 0, ownerProfileIndex: 0, amountLux: dusk(1000), payment: "account" },
     };
     await show(stakeConfirmView(overview(HIDDEN), { state, actions: actions() }));
-    expect(review()).toEqual(["1,000 DUSK", "up to 0.05 DUSK", "up to 1,000.05 DUSK"]);
+    expect(review()).toEqual(["1,000 DUSK", "up to 0.08 DUSK", "up to 1,000.08 DUSK"]);
 
     state = {
       route: "sozu_confirm",
@@ -273,7 +273,7 @@ describe("still shown with balances hidden", () => {
       },
     };
     await show(sozuConfirmView(overview(HIDDEN), { state, actions: actions() }));
-    expect(review()).toEqual(["10 DUSK", "up to 0.005 DUSK", "up to 10.005 DUSK"]);
+    expect(review()).toEqual(["10 DUSK", "up to 0.035 DUSK", "up to 10.035 DUSK"]);
   });
 
   it("what Send has available after fees, and what Max fills in, public and shielded", async () => {
@@ -284,10 +284,10 @@ describe("still shown with balances hidden", () => {
     const max = () => body.querySelector(".amount-avail button");
 
     await type(to, OTHER_ACCOUNT);
-    shows(body.querySelector(".amount-avail__text"), "1,482.9358 DUSK");
-    expect(body.querySelector(".amount-fee-note").textContent).toMatch(exactly("up to 0.0025 DUSK"));
+    shows(body.querySelector(".amount-avail__text"), "1,482.9303 DUSK");
+    expect(body.querySelector(".amount-fee-note").textContent).toMatch(exactly("up to 0.008 DUSK"));
     max().click();
-    expect(amount.value).toBe("1482.9358");
+    expect(amount.value).toBe("1482.9303");
 
     // Shielded: what's spendable now, the rest held for a pending transaction.
     await type(to, ADDRESS);
@@ -302,15 +302,15 @@ describe("still shown with balances hidden", () => {
   it("Shield's and Unshield's balance lines, and how much is short", async () => {
     const state = { route: "convert", draft: { kind: TX_KIND.SHIELD } };
     await show(convertFormView(overview(HIDDEN), { state, actions: actions() }));
-    shows(body.querySelector(".amount-avail__text"), "1,482.8883 DUSK");
-    expect(visibleText(body.querySelector(".amount-fee-note"))).toMatch(exactly("up to 0.05 DUSK"));
+    shows(body.querySelector(".amount-avail__text"), "1,482.8683 DUSK");
+    expect(visibleText(body.querySelector(".amount-fee-note"))).toMatch(exactly("up to 0.07 DUSK"));
     body.querySelector(".amount-avail button").click();
-    expect(body.querySelector("input.amount-field__input").value).toBe("1482.8883");
+    expect(body.querySelector("input.amount-field__input").value).toBe("1482.8683");
 
     // Too much: how much is short, under the field, and Review doesn't go on.
     typeInto(body.querySelector("input.amount-field__input"), "5000");
     await click(body.querySelector("button.btn-primary"));
-    tooMuch(body.querySelector(".amount-field__error"), "3,517.1117 DUSK");
+    tooMuch(body.querySelector(".amount-field__error"), "3,517.1317 DUSK");
     expect(state.route).toBe("convert");
 
     state.draft = { kind: TX_KIND.UNSHIELD };
@@ -325,11 +325,11 @@ describe("still shown with balances hidden", () => {
     await show(stakeFormView(overview(HIDDEN), { state, actions: act }));
     shows(body.querySelector(".amount-avail span"), "1,482.9383 DUSK");
     button("Max").click();
-    expect([state.staking.stakeAmountDusk, body.querySelector("input.amount-field__input").value]).toEqual(["1482.8383", "1482.8383"]);
+    expect([state.staking.stakeAmountDusk, body.querySelector("input.amount-field__input").value]).toEqual(["1482.7783", "1482.7783"]);
 
     // Too much: how much is short, under the field.
     typeInto(body.querySelector("input.amount-field__input"), "5000");
-    tooMuch(body.querySelector(".amount-field__error"), "3,517.1117 DUSK");
+    tooMuch(body.querySelector(".amount-field__error"), "3,517.1417 DUSK");
     expect(act.showToast).not.toHaveBeenCalled();
   });
 

@@ -52,10 +52,10 @@
     "e2e:rusk": "node scripts/e2e-with-rusk.js"
   },
   "dependencies": {
-    "@dusk-network/contracts": "0.1.0",
-    "@dusk-network/networks": "0.6.0",
-    "@dusk-network/primitives": "0.1.0",
-    "@dusk-network/protocols": "0.1.0",
+    "@dusk-network/contracts": "0.1.1",
+    "@dusk-network/networks": "0.6.1",
+    "@dusk-network/primitives": "0.2.0",
+    "@dusk-network/protocols": "0.2.0",
     "@dusk-network/provider-wire": "0.1.0",
     "@dusk/typed-data": "npm:@jsr/dusk__typed-data@0.1.0-rc.0",
     "@dusk/w3sper": "npm:@jsr/dusk__w3sper@1.7.0-rc.0",

@@ -251,7 +251,7 @@ describe("local sends", () => {
     const lost = Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash, nonce: "5", account: ACCOUNT } });
     engine.sendTransaction.mockRejectedValueOnce(lost);
     engine.handedOverTx.mockImplementation(({ hash: asked }) => (asked === hash ? { hex: "ab12", nonce: "5", account: ACCOUNT, profileIndex: 0 } : null));
-    await expect(localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params: { kind: "stake", amount: "1000000000000", gas: { limit: "40000000", price: "1" } } })).resolves.toMatchObject({ error: { data: { sent: "unknown", hash } } });
+    await expect(localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params: { kind: "stake", amount: "1000000000000", gas: { limit: "80000000", price: "1" } } })).resolves.toMatchObject({ error: { data: { sent: "unknown", hash } } });
     await expect(getTxMeta(hash)).resolves.toMatchObject({ status: "unknown", recoveryReason: "handover_unclear", account: ACCOUNT, nonce: "5", signedTx: "ab12" });
 
     // The node never had it: Send it now sends it as it was signed.
@@ -267,7 +267,7 @@ describe("local sends", () => {
     const other = "c2".repeat(32);
     engine.sendTransaction.mockRejectedValueOnce(Object.assign(new Error("Failed to fetch"), { data: { sent: "unknown", hash: other } }));
     engine.handedOverTx.mockImplementation(() => ({ hex: "cd34", nonce: "6", account: ACCOUNT, profileIndex: 0 }));
-    await localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params: { kind: "stake", amount: "1000000000000", gas: { limit: "40000000", price: "1" } } }).catch(() => {});
+    await localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params: { kind: "stake", amount: "1000000000000", gas: { limit: "80000000", price: "1" } } }).catch(() => {});
     await patchTxMeta(other, { status: "unsent", recoveryReason: "not_reached" });
     await expect(localSend({ type: "DUSK_UI_DROP_TX", hash: other })).resolves.toEqual({ ok: true, result: { dropped: true, followed: true } });
     const chosen = await getTxMeta(other);
@@ -520,10 +520,10 @@ describe("the app's default gas price", () => {
     try {
       getCachedGasPrice.mockResolvedValue({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] });
       await expect(localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params })).resolves.toMatchObject({ ok: true });
-      expect(engine.sendTransaction.mock.calls.at(-1)[0].gas).toEqual({ limit: "2500000", price: "1" });
+      expect(engine.sendTransaction.mock.calls.at(-1)[0].gas).toEqual({ limit: "8000000", price: "1" });
       getCachedGasPrice.mockResolvedValue({ mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) });
       await localSend({ type: "DUSK_UI_SEND_TX", walletId: "account of wallet A", params });
-      expect(engine.sendTransaction.mock.calls.at(-1)[0].gas).toEqual({ limit: "2500000", price: "5" });
+      expect(engine.sendTransaction.mock.calls.at(-1)[0].gas).toEqual({ limit: "8000000", price: "5" });
     } finally {
       getCachedGasPrice.mockResolvedValue({ median: "1" });
     }

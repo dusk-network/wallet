@@ -274,7 +274,7 @@ describe("background Phoenix tx lifecycle flow", () => {
       if (method === "dusk_handedOverTx") return params.hash === hash ? { hex: "ab12", nonce: "42", account: "acct0", profileIndex: 0 } : null;
       return true;
     });
-    const params = { kind: "stake", amount: "1000000000000", ownerProfileIndex: 0, gas: { limit: "40000000", price: "1" } };
+    const params = { kind: "stake", amount: "1000000000000", ownerProfileIndex: 0, gas: { limit: "80000000", price: "1" } };
     const answer = await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params }, { url: "chrome-extension://wallet/popup.html" });
     expect(answer).toMatchObject({ error: { data: { sent: "unknown", hash } } });
     await expect(getTxMeta(hash)).resolves.toMatchObject({ status: "unknown", recoveryReason: "handover_unclear", kind: "stake", account: "acct0", nonce: "42", signedTx: "ab12" });
@@ -818,7 +818,7 @@ describe("background Phoenix tx lifecycle flow", () => {
     expect(response).toMatchObject({
       error: {
         code: ERROR_CODES.INVALID_PARAMS,
-        message: expect.stringContaining("at least 30000000"),
+        message: expect.stringContaining("at least 35000000"),
       },
     });
     expect(mocks.requestUserApproval).not.toHaveBeenCalled();
@@ -1899,13 +1899,13 @@ describe("background Phoenix tx lifecycle flow", () => {
       });
       const sent = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction").at(-1)[1];
       await expect(sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params })).resolves.toMatchObject({ ok: true });
-      expect(sent().gas).toEqual({ limit: "2500000", price: "5" });
+      expect(sent().gas).toEqual({ limit: "8000000", price: "5" });
       median = "2";
       await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params });
-      expect(sent().gas).toEqual({ limit: "2500000", price: "2" });
+      expect(sent().gas).toEqual({ limit: "8000000", price: "2" });
       // A price of your own is yours, over the ceiling too.
-      await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params: { ...params, gas: { limit: "2500000", price: "40" } } });
-      expect(sent().gas).toEqual({ limit: "2500000", price: "40" });
+      await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params: { ...params, gas: { limit: "8000000", price: "40" } } });
+      expect(sent().gas).toEqual({ limit: "8000000", price: "40" });
     });
 
     // Lena's, three rounds: the median of a mempool holding only Sozu's activation, at 2, was everyone's price.
@@ -1918,10 +1918,10 @@ describe("background Phoenix tx lifecycle flow", () => {
       });
       const sent = () => engineCall.mock.calls.filter(([method]) => method === "dusk_sendTransaction").at(-1)[1];
       await expect(sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params })).resolves.toMatchObject({ ok: true });
-      expect(sent().gas).toEqual({ limit: "2500000", price: "1" });
+      expect(sent().gas).toEqual({ limit: "8000000", price: "1" });
       stats = { mempool: Array.from({ length: 1000 }, () => ({ gasPrice: "900", gasLimit: "2500000" })) };
       await sendBackgroundMessage({ type: "DUSK_UI_SEND_TX", walletId: "acct0", params });
-      expect(sent().gas).toEqual({ limit: "2500000", price: "5" });
+      expect(sent().gas).toEqual({ limit: "8000000", price: "5" });
     });
 
     it("goes from the wallet it was reviewed on, and a switch waits for it", async () => {

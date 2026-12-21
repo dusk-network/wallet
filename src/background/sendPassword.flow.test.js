@@ -53,7 +53,7 @@ const OTHER_PHRASE = "letter advice cage absurd amount doctor acoustic avoid let
 const ACCOUNT = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const OTHER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const DUSK = 1_000_000_000n;
-const PUBLIC_GAS = { limit: "2000000", price: "1" };
+const PUBLIC_GAS = { limit: "5500000", price: "1" };
 const POOL = networks.testnet.sozu.fallbacks.pool;
 const TOKEN = `0x${"ab".repeat(32)}`;
 
@@ -142,8 +142,8 @@ describe("what a send counts", () => {
   });
 
   it("goes by what leaves with the most its fee can be, and asks nothing up to the amount", () => {
-    expect(askedOf(transfer(LIMIT - 2_000_000n), LIMIT, NODE)).toBeNull();
-    expect(askedOf(transfer(LIMIT - 2_000_000n + 1n), LIMIT, NODE)).toEqual({ limit: String(LIMIT), moves: String(LIMIT - 2_000_000n + 1n), always: false });
+    expect(askedOf(transfer(LIMIT - 5_500_000n), LIMIT, NODE)).toBeNull();
+    expect(askedOf(transfer(LIMIT - 5_500_000n + 1n), LIMIT, NODE)).toEqual({ limit: String(LIMIT), moves: String(LIMIT - 5_500_000n + 1n), always: false });
     // Off asks nothing, and 0 asks on every send.
     expect(askedOf(transfer(100n * DUSK), null, NODE)).toBeNull();
     expect(askedOf(transfer(1n), 0n, NODE)).not.toBeNull();
@@ -224,8 +224,8 @@ describe("a site's send", () => {
   });
 
   it("counts the fee the window chose: gas that lifts it past the amount asks too", async () => {
-    const { outcome, answer } = await ask(transfer(5n * DUSK - 2_000_000n));
-    const raised = { gas: { limit: "2000000", price: "5" } };
+    const { outcome, answer } = await ask(transfer(5n * DUSK - 5_500_000n));
+    const raised = { gas: { limit: "5500000", price: "5" } };
     await expect(answer({ approvedParams: raised })).resolves.toMatchObject({ ok: false, error: { message: "It waits for your password, so nothing was sent." } });
     await expect(answer({ approvedParams: raised, sendPassword: PASSWORD })).resolves.toEqual({ ok: true });
     await outcome;

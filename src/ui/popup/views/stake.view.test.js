@@ -534,7 +534,7 @@ describe("staking overview", () => {
     state.route = "stake_confirm";
     app.draw();
     await settle();
-    expect(body.querySelector(".pay-guard").textContent).toMatch(exactly("0.05 DUSK"));
+    expect(body.querySelector(".pay-guard").textContent).toMatch(exactly("0.08 DUSK"));
     expect(confirm().disabled).toBe(true);
   });
 
@@ -549,7 +549,7 @@ describe("staking overview", () => {
     // A stake whose profile can't pay the fee says that instead: whose balance, and how much is short.
     popup({ route: "stake", staking: staking(owner({ relatedStakes: [related({ publicBalance: { value: "0" } })] })) });
     expect([button("Unstake").disabled, button("Claim rewards").disabled]).toEqual([true, true]);
-    const short = body.querySelectorAll(".stake-sum .stake-cap").map(visibleText).find((cap) => exactly("0.05 DUSK").test(cap));
+    const short = body.querySelectorAll(".stake-sum .stake-cap").map(visibleText).find((cap) => exactly("0.08 DUSK").test(cap));
     expect(short).toMatch(standalone("Profile 2"));
 
     // An owner the wallet can't sign for: a contract, or a key it doesn't hold; each said for its own case.
@@ -677,12 +677,12 @@ describe("native staking", () => {
 
     // Max leaves this stake's fee and the fee to unstake later, and says both: all it keeps, then each.
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1482.8383");
-    expect(visibleText(body.querySelector(".amount-note"))).toMatch(inOrder("0.1 DUSK", "0.05", "0.05"));
+    expect(field("Stake amount").value).toBe("1482.7783");
+    expect(visibleText(body.querySelector(".amount-note"))).toMatch(inOrder("0.16 DUSK", "0.08", "0.08"));
 
     // Too much says by how much, fee included.
     typeInto(field("Stake amount"), "5000");
-    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("3,517.1117 DUSK"));
+    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("3,517.1417 DUSK"));
 
     typeInto(field("Stake amount"), "1000");
     button("Review stake").click();
@@ -698,27 +698,27 @@ describe("native staking", () => {
   });
 
   it("sets aside the fee Review starts from, with custom gas from Settings", async () => {
-    // Price 3 and staking's own 50M limit, as the custom 2.5M is under its minimum.
+    // Price 3 and staking's own 80M limit, as the custom 8M is under its minimum.
     const state = nativeStake();
-    popup(state, ov({ customGas: { limit: "2500000", price: "3" } }));
-    expect(factPart(/fee/i, ".row-title")).toMatch(exactly("0.15 DUSK"));
+    popup(state, ov({ customGas: { limit: "8000000", price: "3" } }));
+    expect(factPart(/fee/i, ".row-title")).toMatch(exactly("0.24 DUSK"));
     typeInto(field("Stake amount"), "1482.8");
-    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("0.0117 DUSK"));
+    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("0.1017 DUSK"));
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1482.6383");
-    expect(visibleText(body.querySelector(".amount-note"))).toMatch(inOrder("0.3 DUSK", "0.15", "0.15"));
+    expect(field("Stake amount").value).toBe("1482.4583");
+    expect(visibleText(body.querySelector(".amount-note"))).toMatch(inOrder("0.48 DUSK", "0.24", "0.24"));
     await click(button("Review stake"));
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.15 DUSK")), expect.stringMatching(exactly("1,482.7883 DUSK"))]);
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.24 DUSK")), expect.stringMatching(exactly("1,482.6983 DUSK"))]);
   });
 
   it("sets aside Sozu's fees with custom gas from Settings: its price, and its limit where it clears the call's minimum", async () => {
-    // The stake takes the custom 2.5M, its minimum; the unstake Max keeps a fee for, its own 10M.
+    // The stake takes the custom 18M, its minimum; the unstake Max keeps a fee for, its own 60M.
     const state = liquidStake();
-    popup(state, ov({ customGas: { limit: "2500000", price: "3" } }));
+    popup(state, ov({ customGas: { limit: "18000000", price: "3" } }));
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1482.9008");
+    expect(field("Stake amount").value).toBe("1482.7043");
     await click(button("Review stake"));
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.0075 DUSK")), expect.stringMatching(exactly("1,482.9083 DUSK"))]);
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.054 DUSK")), expect.stringMatching(exactly("1,482.7583 DUSK"))]);
     expect(confirm().disabled).toBe(false);
   });
 
@@ -752,17 +752,17 @@ describe("staking with little or nothing", () => {
   it("keeps Review off when the profile can't pay the network fee, and says how much is short", () => {
     const empty = owner({ publicBalance: { value: "0" } });
     popup({ route: "stake", staking: staking(empty, { screen: "native" }) });
-    expect(visibleText(body.querySelector(".amount-note"))).toMatch(exactly("0.05 DUSK"));
+    expect(visibleText(body.querySelector(".amount-note"))).toMatch(exactly("0.08 DUSK"));
     expect(button("Review stake").disabled).toBe(true);
   });
 
   it("keeps Max to the 4 decimals amounts show with, and below what's there", () => {
     expect(maxAmountLux(1_480_550_766_286n, 100_000_000n)).toBe(1_480_450_700_000n);
     expect(maxAmountLux(50_000_000n, 100_000_000n)).toBe(0n);
-    // 1,480.550766286 DUSK, less 0.05 for this fee and 0.05 to unstake later.
+    // 1,480.550766286 DUSK, less 0.08 for this fee and 0.08 to unstake later.
     popup({ route: "stake", staking: staking(owner({ publicBalance: { value: "1480550766286" } }), { screen: "native" }) });
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1480.4507");
+    expect(field("Stake amount").value).toBe("1480.3907");
     expect(button("Review stake").disabled).toBe(false);
   });
 });
@@ -832,7 +832,7 @@ describe("staking reviews", () => {
       ]) {
         popup(withStake(), overview);
         await click(button(label));
-        expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.05 DUSK")), expect.stringMatching(exactly(back))]);
+        expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.08 DUSK")), expect.stringMatching(exactly(back))]);
         expect([visibleText(body.querySelector(".balance-amount")), visibleText(confirm())]).toEqual([back, `${verb} ${back}`]);
       }
     }
@@ -842,13 +842,13 @@ describe("staking reviews", () => {
     const app = popup(liquid, ov({ hideBalances: true }));
     typeInto(field("Unstake amount"), "5");
     await click(button("Review unstake"));
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.06 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
     liquid.route = "stake";
     app.draw();
     button("Max").click();
     expect(field("Unstake amount").value).toBe("12");
     await click(button("Review unstake"));
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("12 DUSK"))]);
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.06 DUSK")), expect.stringMatching(exactly("12 DUSK"))]);
     expect(visibleText(confirm())).toBe("Unstake 12 DUSK");
   });
 
@@ -1086,7 +1086,7 @@ describe("liquid staking", () => {
     expect([factPart(/sozu/i, ".row-title"), factPart(/sozu/i, ".row-sub"), factPart(/fee/i, ".row-title")]).toEqual([
       expect.stringMatching(exactly("10%")),
       expect.stringMatching(exactly("0.25%")),
-      expect.stringMatching(exactly("0.005 DUSK")),
+      expect.stringMatching(exactly("0.035 DUSK")),
     ]);
 
     // Mainnet's fees, as its substrate gives them.
@@ -1104,7 +1104,7 @@ describe("liquid staking", () => {
       return note && isShown(note) ? visibleText(note) : "";
     };
     button("Max").click();
-    expect(maxNote()).toMatch(inOrder("0.015 DUSK", "0.005", "0.01"));
+    expect(maxNote()).toMatch(inOrder("0.095 DUSK", "0.035", "0.06"));
     // An amount typed instead keeps nothing back.
     typeInto(field("Stake amount"), "100");
     expect(maxNote()).toBe("");
@@ -1185,7 +1185,7 @@ describe("liquid staking", () => {
     expect(confirm().disabled).toBe(true);
   });
 
-  it("sends a stake with 5M gas and an unstake with 10M at the node's price, never under 2.5M and 4M, nor at the contract call default", async () => {
+  it("sends Sozu stake and unstake at the node price with their own limits and floors", async () => {
     const liquid = (action) => ({
       route: "stake",
       staking: staking(owner(), { screen: "liquid" }),
@@ -1197,22 +1197,22 @@ describe("liquid staking", () => {
     typeInto(field("Stake amount"), "5");
     await click(button("Review stake"));
     let editor = body.querySelector("dusk-gas-editor");
-    expect(String(editor.minLimit)).toBe("2500000");
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.005 DUSK")), expect.stringMatching(exactly("5.005 DUSK"))]);
+    expect(String(editor.minLimit)).toBe("18000000");
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.035 DUSK")), expect.stringMatching(exactly("5.035 DUSK"))]);
     // Fields left empty send the stake's own gas.
     editor.setGas(null);
     await click(confirm());
-    expect(sentGas(app)).toEqual({ limit: "5000000", price: "1" });
+    expect(sentGas(app)).toEqual({ limit: "35000000", price: "1" });
 
     app = popup(liquid("withdraw"));
     typeInto(field("Unstake amount"), "5");
     await click(button("Review unstake"));
     editor = body.querySelector("dusk-gas-editor");
-    expect(String(editor.minLimit)).toBe("4000000");
+    expect(String(editor.minLimit)).toBe("20000000");
     // Lena's: "Total up to 0.01 DUSK" for the 5 coming back. What comes back, the fee apart.
-    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.01 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
+    expect([gasFee(), gasTotal()]).toEqual([expect.stringMatching(exactly("0.06 DUSK")), expect.stringMatching(exactly("5 DUSK"))]);
     await click(confirm());
-    expect(sentGas(app)).toEqual({ limit: "10000000", price: "1" });
+    expect(sentGas(app)).toEqual({ limit: "60000000", price: "1" });
   });
 
   it("reads Sozu's terms again before sending a stake, and shows them for another Confirm when they changed", async () => {
@@ -1472,7 +1472,7 @@ describe("liquid staking", () => {
     typeInto(field("Stake amount"), "100");
     await click(button("Review stake"));
     const draft = state.sozuDraft;
-    body.querySelector("dusk-gas-editor").setGas({ limit: "6000000", price: "2" });
+    body.querySelector("dusk-gas-editor").setGas({ limit: "36000000", price: "2" });
     // The switch has begun, with this Review still up.
     switchContext(state);
     await click(confirm());
@@ -1490,8 +1490,8 @@ describe("liquid staking", () => {
     body.querySelector("dusk-gas-editor").setGas({ limit: "", price: "" });
     await click(confirm());
     const sentTx = app.actions.send.mock.calls.map(([m]) => m).find((m) => m.type === "DUSK_UI_SEND_TX");
-    expect(sentTx.params.gas).toEqual({ limit: "5000000", price: "1" });
-    expect(state.sent.feeCapLux).toBe("5000000");
+    expect(sentTx.params.gas).toEqual({ limit: "35000000", price: "1" });
+    expect(state.sent.feeCapLux).toBe("35000000");
   });
 
   describe("a stake's Review, drawn again after the popup moved away from where it was drafted", () => {
@@ -1556,22 +1556,22 @@ describe("liquid staking", () => {
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: { ...base, status, action: "withdraw" } };
     popup(state);
     typeInto(field("Unstake amount"), "0.1");
-    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("0.0072 DUSK"));
+    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("0.0572 DUSK"));
     expect(button("Review unstake").disabled).toBe(true);
   });
 
   it("says on an unstake's Review when the fee takes it past the public balance, and keeps Confirm off", async () => {
     const base = sozu({ position: { poolBalanceLux: dusk(1), stDuskBalanceLux: dusk(1) } });
-    const status = { ...base.status, publicBalance: { nonce: "0", value: "20000000" } };
+    const status = { ...base.status, publicBalance: { nonce: "0", value: "70000000" } };
     const state = { route: "stake", staking: staking(owner(), { screen: "liquid" }), sozu: { ...base, status, action: "withdraw" } };
     popup(state);
     typeInto(field("Unstake amount"), "0.1");
     await click(button("Review unstake"));
     expect(state.route).toBe("sozu_confirm");
     const editor = body.querySelector("dusk-gas-editor");
-    editor.setGas({ limit: "10000000", price: "5" });
+    editor.setGas({ limit: "60000000", price: "5" });
     await settle();
-    expect(body.querySelector(".pay-guard").textContent).toMatch(exactly("0.03 DUSK"));
+    expect(body.querySelector(".pay-guard").textContent).toMatch(exactly("0.23 DUSK"));
     expect(confirm().disabled).toBe(true);
   });
 
@@ -1593,10 +1593,10 @@ describe("liquid staking", () => {
     typeInto(field("Stake amount"), "5x");
     expect(body.querySelector(".amount-field__error").textContent).toMatch(/such as 10 or 10\.5/);
     typeInto(field("Stake amount"), "5000");
-    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("3,517.0767 DUSK"));
+    expect(body.querySelector(".amount-field__error").textContent).toMatch(exactly("3,517.1567 DUSK"));
     expect(button("Review stake").disabled).toBe(true);
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1482.9233");
+    expect(field("Stake amount").value).toBe("1482.8433");
     typeInto(field("Stake amount"), "5");
     button("Review stake").click();
     expect(state.sozuDraft).toMatchObject({ kind: "contract_call", fnName: "sozu_stake", amount: "0", deposit: dusk(5) });
@@ -1629,7 +1629,7 @@ describe("liquid staking", () => {
       asset: { kind: "sozu", action: "sozu_stake" },
     });
     expect(sentTx.params).not.toHaveProperty("quote");
-    expect(sentTx.params.gas).toEqual({ limit: "5000000", price: "1" });
+    expect(sentTx.params.gas).toEqual({ limit: "35000000", price: "1" });
   });
 
   it("asks the wallet to send a stake or an unstake only on the wallet, profile and network of its Review", async () => {
@@ -1676,11 +1676,11 @@ describe("what Max fills in, with Hide balances", () => {
     expect(hidden).toEqual({ ...shown, page: hidden.page });
     expect(hidden.page).not.toContain("••••");
     // Each a figure: all of the public balance but both fees, and what Max kept of it.
-    expect(shown.form[0]).toBe("1482.9233");
+    expect(shown.form[0]).toBe("1482.8433");
     expect(shown.form[1]).toMatch(exactly("1,482.9383 DUSK"));
-    expect(shown.form[4]).toEqual([expect.stringMatching(exactly("0.015 DUSK"))]);
-    expect(shown.review[0]).toBe("1,482.9233 DUSK");
-    expect(shown.sends).toBe("1482923300000");
+    expect(shown.form[4]).toEqual([expect.stringMatching(exactly("0.095 DUSK"))]);
+    expect(shown.review[0]).toBe("1,482.8433 DUSK");
+    expect(shown.sends).toBe("1482843300000");
   });
 
   it("shows a native stake's amount from Max on the form and on Review, through Back and Review again", async () => {
@@ -1688,19 +1688,19 @@ describe("what Max fills in, with Hide balances", () => {
     popup(state, ov({ hideBalances: true }));
     expect(visibleText(body.querySelector(".amount-avail"))).toMatch(exactly("2,000 DUSK"));
     button("Max").click();
-    expect(field("Stake amount").value).toBe("1999.9");
-    expect(maxNotes()).toEqual([expect.stringMatching(exactly("0.1 DUSK"))]);
+    expect(field("Stake amount").value).toBe("1999.84");
+    expect(maxNotes()).toEqual([expect.stringMatching(exactly("0.16 DUSK"))]);
     await click(button("Review stake"));
-    expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.9 DUSK");
-    expect(gasTotal()).toMatch(exactly("1,999.95 DUSK"));
-    expect(visibleText(confirm())).toBe("Stake 1,999.9 DUSK");
-    expect(state.stakeDraft.amountLux).toBe("1999900000000");
+    expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.84 DUSK");
+    expect(gasTotal()).toMatch(exactly("1,999.92 DUSK"));
+    expect(visibleText(confirm())).toBe("Stake 1,999.84 DUSK");
+    expect(state.stakeDraft.amountLux).toBe("1999840000000");
 
     // And through Back to the form and Review again.
     await click(body.querySelector(".subnav-back"));
-    expect(field("Stake amount").value).toBe("1999.9");
+    expect(field("Stake amount").value).toBe("1999.84");
     await click(button("Review stake"));
-    expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.9 DUSK");
+    expect(visibleText(body.querySelector(".balance-amount"))).toBe("1,999.84 DUSK");
     expect(body.textContent).not.toContain("••••");
   });
 });

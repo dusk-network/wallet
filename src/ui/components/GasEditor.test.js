@@ -192,9 +192,9 @@ describe("fee editor", () => {
   });
 
   it.each([
-    ["40000000", "50000000", "30000000", "40000000"],
-    ["2500000", "50000000", "30000000", "50000000"],
-    ["2500000", "500000000", null, "500000000"],
+    ["40000000", "50000000", "35000000", "40000000"],
+    ["8000000", "50000000", "35000000", "50000000"],
+    ["8000000", "500000000", null, "500000000"],
   ])("shows custom gas %s against limit %s and floor %s", async (limit, defaultLimit, minLimit, expected) => {
     const editor = dom.document.createElement("dusk-gas-editor");
     const send = vi.fn(async () => ({ median: "2" }));
@@ -219,18 +219,18 @@ describe("fee editor", () => {
   it("sets a Review up for its transaction, and says above Confirm when its gas won't do", async () => {
     const send = vi.fn(async () => ({ median: "2" }));
     const review = reviewGas({ kind: "transfer", gasOpts: { privacy: "public" }, amountLux: "1000000000", ov: {}, actions: { send } });
-    expect(review.defaultGas).toEqual({ limit: "2500000", price: "1" });
+    expect(review.defaultGas).toEqual({ limit: "8000000", price: "1" });
     dom.document.body.append(review.editor, review.error);
     await settle();
-    expect(review.editor.minLimit).toBe(2_000_000n);
-    expect([review.readGas(), review.error.hidden]).toEqual([{ limit: "2500000", price: "2" }, true]);
+    expect(review.editor.minLimit).toBe(5_500_000n);
+    expect([review.readGas(), review.error.hidden]).toEqual([{ limit: "8000000", price: "2" }, true]);
 
     const limit = review.editor.querySelectorAll("input").find((i) => accessibleName(i) === "Gas limit");
     typeInto(limit, "");
     expect(review.readGas()).toBe(false);
     expect(review.error.hidden).toBe(false);
     expect(review.error.textContent).not.toBe("");
-    typeInto(limit, "2500000");
-    expect([review.readGas(), review.error.hidden]).toEqual([{ limit: "2500000", price: "2" }, true]);
+    typeInto(limit, "8000000");
+    expect([review.readGas(), review.error.hidden]).toEqual([{ limit: "8000000", price: "2" }, true]);
   });
 });

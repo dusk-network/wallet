@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Recalibrated native transfer, shield, unshield, staking, reward withdrawal, and Sozu gas defaults and floors for Cerberus using `@dusk-network/primitives@0.2.0` (`8M`/`5.5M` public transfer, `50M`/`35M` shielded transfer and unshield, `70M`/`45M` shield, `80M` public stake/unstake/reward withdrawal with `50M`/`55M`/`60M` floors, and `35M`/`18M` + `60M`/`20M` for Sozu).
 - Estimate fees from all eligible transactions and the node's block limits for count, gas and bytes. Older nodes still use the mempool query.
 - Use structured node replies to explain rejected transactions. Keep the nonce reserved when delivery is uncertain.
 - Loaded the web wallet's local backend separately from the Connect window and deferred loading the bridge arrival code until a transfer needs it.

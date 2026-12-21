@@ -4,16 +4,19 @@ import { TX_KIND } from "./constants.js";
 
 describe("DEFAULT_GAS_BY_KIND", () => {
   it.each([
-    ["has a public fallback default for transfer", TX_KIND.TRANSFER, "2500000"],
-    ["has defaults for shield", TX_KIND.SHIELD, "50000000"],
+    ["has a public fallback default for transfer", TX_KIND.TRANSFER, "8000000"],
+    ["has defaults for shield", TX_KIND.SHIELD, "70000000"],
     ["has defaults for unshield", TX_KIND.UNSHIELD, "50000000"],
+    ["has defaults for stake", TX_KIND.STAKE, "80000000"],
+    ["has defaults for unstake", TX_KIND.UNSTAKE, "80000000"],
+    ["has defaults for reward withdrawal", TX_KIND.WITHDRAW_REWARD, "80000000"],
     ["has defaults for contract_call", TX_KIND.CONTRACT_CALL, "500000000"],
   ])("%s", (_scenario, kind, limit) => {
     expect(DEFAULT_GAS_BY_KIND[kind]).toEqual({ limit, price: "1" });
   });
 
   it("has privacy-aware defaults for transfer", () => {
-    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.public).toEqual({ limit: "2500000", price: "1" });
+    expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.public).toEqual({ limit: "8000000", price: "1" });
     expect(DEFAULT_TRANSFER_GAS_BY_PRIVACY.shielded).toEqual({ limit: "50000000", price: "1" });
   });
 
@@ -29,13 +32,13 @@ describe("DEFAULT_GAS_BY_KIND", () => {
 
 describe("getDefaultGas", () => {
   it("returns defaults for known kinds", () => {
-    expect(getDefaultGas("transfer")).toEqual({ limit: "2500000", price: "1" });
-    expect(getDefaultGas("shield")).toEqual({ limit: "50000000", price: "1" });
+    expect(getDefaultGas("transfer")).toEqual({ limit: "8000000", price: "1" });
+    expect(getDefaultGas("shield")).toEqual({ limit: "70000000", price: "1" });
   });
 
   it("returns privacy-aware transfer defaults", () => {
     expect(getDefaultGas("transfer", { privacy: "public" })).toEqual({
-      limit: "2500000",
+      limit: "8000000",
       price: "1",
     });
     expect(getDefaultGas("transfer", { privacy: "shielded" })).toEqual({
@@ -51,9 +54,9 @@ describe("getDefaultGas", () => {
   });
 
   it("handles case insensitivity", () => {
-    expect(getDefaultGas("TRANSFER")).toEqual({ limit: "2500000", price: "1" });
+    expect(getDefaultGas("TRANSFER")).toEqual({ limit: "8000000", price: "1" });
     expect(getDefaultGas("TRANSFER", { privacy: "Shielded" })).toEqual({ limit: "50000000", price: "1" });
-    expect(getDefaultGas("Shield")).toEqual({ limit: "50000000", price: "1" });
+    expect(getDefaultGas("Shield")).toEqual({ limit: "70000000", price: "1" });
   });
 
   it("returns null for unknown kinds", () => {
@@ -65,8 +68,8 @@ describe("getDefaultGas", () => {
 
 describe("getMinimumGas", () => {
   it("returns privacy-aware transfer floors", () => {
-    expect(getMinimumGas("transfer", { privacy: "public" })).toEqual({ limit: "2000000" });
-    expect(getMinimumGas("transfer", { privacy: "shielded" })).toEqual({ limit: "30000000" });
+    expect(getMinimumGas("transfer", { privacy: "public" })).toEqual({ limit: "5500000" });
+    expect(getMinimumGas("transfer", { privacy: "shielded" })).toEqual({ limit: "35000000" });
   });
 
   it("returns a shielded contract-call floor", () => {
@@ -81,14 +84,14 @@ describe("getMinimumGas", () => {
   });
 
   it("returns public staking floors", () => {
-    expect(getMinimumGas("stake")).toEqual({ limit: "35000000" });
-    expect(getMinimumGas("unstake", { privacy: "public" })).toEqual({ limit: "35000000" });
-    expect(getMinimumGas("withdraw_reward")).toEqual({ limit: "35000000" });
+    expect(getMinimumGas("stake")).toEqual({ limit: "50000000" });
+    expect(getMinimumGas("unstake", { privacy: "public" })).toEqual({ limit: "55000000" });
+    expect(getMinimumGas("withdraw_reward")).toEqual({ limit: "60000000" });
   });
 
   it("returns shield and unshield floors", () => {
-    expect(getMinimumGas("shield")).toEqual({ limit: "30000000" });
-    expect(getMinimumGas("unshield")).toEqual({ limit: "30000000" });
+    expect(getMinimumGas("shield")).toEqual({ limit: "45000000" });
+    expect(getMinimumGas("unshield")).toEqual({ limit: "35000000" });
   });
 
   it("keeps every default at or above its floor", () => {
@@ -108,12 +111,13 @@ describe("Sozu's gas", () => {
   it("gives the wallet's public calls of Sozu's pool their own limit and floor, not the contract call default", () => {
     const stake = { privacy: "public", fnName: "sozu_stake" };
     const unstake = { privacy: "public", fnName: "sozu_unstake" };
-    expect(getDefaultGas("contract_call", stake)).toEqual({ limit: "5000000", price: "1" });
-    expect(getMinimumGas("contract_call", stake)).toEqual({ limit: "2500000" });
-    expect(getDefaultGas("contract_call", unstake)).toEqual({ limit: "10000000", price: "1" });
-    expect(getMinimumGas("contract_call", unstake)).toEqual({ limit: "4000000" });
-    // At 1 LUX, a failed stake costs at most 0.005 DUSK, an unstake 0.01.
-    expect(BigInt(getDefaultGas("contract_call", stake).limit)).toBeLessThan(BigInt(DEFAULT_GAS_BY_KIND.contract_call.limit) / 50n);
+    expect(getDefaultGas("contract_call", stake)).toEqual({ limit: "35000000", price: "1" });
+    expect(getMinimumGas("contract_call", stake)).toEqual({ limit: "18000000" });
+    expect(getDefaultGas("contract_call", unstake)).toEqual({ limit: "60000000", price: "1" });
+    expect(getMinimumGas("contract_call", unstake)).toEqual({ limit: "20000000" });
+    for (const opts of [stake, unstake]) {
+      expect(BigInt(getDefaultGas("contract_call", opts).limit)).toBeLessThan(BigInt(DEFAULT_GAS_BY_KIND.contract_call.limit));
+    }
   });
 
   it("leaves other calls, shielded ones and other kinds as they were", () => {
@@ -128,12 +132,12 @@ describe("Sozu's gas", () => {
 
 describe("applyGasDefaults", () => {
   it.each([
-    ["fills missing limit and price", {}, "2500000", "1"],
+    ["fills missing limit and price", {}, "8000000", "1"],
     ["fills privacy-aware transfer gas", {}, "50000000", "1", { privacy: "shielded" }],
-    ["fills missing limit only", { price: "2" }, "2500000", "2"],
-    ["fills missing price only", { limit: "5000000" }, "5000000", "1"],
-    ["preserves provided values", { limit: "5000000", price: "2" }, "5000000", "2"],
-    ["fills defaults for explicit null (auto sentinel)", null, "2500000", "1"],
+    ["fills missing limit only", { price: "2" }, "8000000", "2"],
+    ["fills missing price only", { limit: "6000000" }, "6000000", "1"],
+    ["preserves provided values", { limit: "6000000", price: "2" }, "6000000", "2"],
+    ["fills defaults for explicit null (auto sentinel)", null, "8000000", "1"],
   ])("%s", (_scenario, gas, limit, price, options) => {
     expect(applyGasDefaults("transfer", gas, options)).toEqual({ limit, price });
   });
@@ -149,13 +153,13 @@ describe("applyGasDefaults", () => {
 
   it("handles empty string values", () => {
     const result = applyGasDefaults("transfer", { limit: "", price: "" });
-    expect(result).toEqual({ limit: "2500000", price: "1" });
+    expect(result).toEqual({ limit: "8000000", price: "1" });
   });
 
   it("rejects under-floor shielded transfer gas", () => {
     expect(() =>
       applyGasDefaults("transfer", { limit: "10000000", price: "1" }, { privacy: "shielded" })
-    ).toThrow(/at least 30000000/);
+    ).toThrow(/at least 35000000/);
   });
 
   it("rejects under-floor shielded contract-call gas", () => {
@@ -175,14 +179,14 @@ describe("applyGasDefaults", () => {
   });
 
   it("rejects under-floor public staking gas", () => {
-    expect(() => applyGasDefaults("unstake", { limit: "34999999", price: "1" })).toThrow(
-      /at least 35000000/
+    expect(() => applyGasDefaults("unstake", { limit: "54999999", price: "1" })).toThrow(
+      /at least 55000000/
     );
   });
 
   it("rejects under-floor shield gas", () => {
-    expect(() => applyGasDefaults("shield", { limit: "29999999", price: "1" })).toThrow(
-      /at least 30000000/
+    expect(() => applyGasDefaults("shield", { limit: "44999999", price: "1" })).toThrow(
+      /at least 45000000/
     );
   });
 });
@@ -195,7 +199,7 @@ describe("applyTxDefaults", () => {
       kind: "transfer",
       privacy: "public",
       to: "abc123",
-      gas: { limit: "2500000", price: "1" },
+      gas: { limit: "8000000", price: "1" },
     });
   });
 
@@ -211,9 +215,9 @@ describe("applyTxDefaults", () => {
   });
 
   it("preserves existing gas values", () => {
-    const params = { kind: "transfer", to: "abc", gas: { limit: "5000000", price: "2" } };
+    const params = { kind: "transfer", to: "abc", gas: { limit: "6000000", price: "2" } };
     const result = applyTxDefaults(params);
-    expect(result.gas).toEqual({ limit: "5000000", price: "2" });
+    expect(result.gas).toEqual({ limit: "6000000", price: "2" });
   });
 
   it("returns params unchanged if no kind", () => {
@@ -229,7 +233,7 @@ describe("applyTxDefaults", () => {
   it("handles case insensitive kind", () => {
     const params = { kind: "TRANSFER", to: "abc" };
     const result = applyTxDefaults(params);
-    expect(result.gas).toEqual({ limit: "2500000", price: "1" });
+    expect(result.gas).toEqual({ limit: "8000000", price: "1" });
   });
 
   it("rejects under-floor shielded transfer params", () => {
@@ -239,7 +243,7 @@ describe("applyTxDefaults", () => {
         privacy: "shielded",
         gas: { limit: "10000000", price: "1" },
       })
-    ).toThrow(/at least 30000000/);
+    ).toThrow(/at least 35000000/);
   });
 
   it("rejects under-floor shielded contract-call params", () => {
@@ -274,10 +278,10 @@ describe("assertMinimumGas", () => {
     expect(
       assertMinimumGas(
         "transfer",
-        { limit: "30000000", price: "1" },
+        { limit: "35000000", price: "1" },
         { privacy: "shielded" }
       )
-    ).toEqual({ limit: "30000000", price: "1" });
+    ).toEqual({ limit: "35000000", price: "1" });
   });
 });
 

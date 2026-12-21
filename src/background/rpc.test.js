@@ -870,7 +870,7 @@ describe("background rpc handler", () => {
         chainId: "dusk:2",
         networkName: "Testnet",
         nodeUrl: "https://testnet.nodes.dusk.network",
-        gas: { limit: "2500000", price: "1" },
+        gas: { limit: "8000000", price: "1" },
       }),
       SHOWN,
       SENDS
@@ -959,7 +959,7 @@ describe("background rpc handler", () => {
       })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
-      message: expect.stringMatching(/at least 30000000/),
+      message: expect.stringMatching(/at least 35000000/),
     });
 
     expect(requestUserApproval).not.toHaveBeenCalledWith("send_tx", expect.anything(), expect.anything());
@@ -980,7 +980,7 @@ describe("background rpc handler", () => {
       })
     ).rejects.toMatchObject({
       code: ERROR_CODES.INVALID_PARAMS,
-      message: expect.stringMatching(/at least 30000000/),
+      message: expect.stringMatching(/at least 35000000/),
     });
 
     expect(requestUserApproval).toHaveBeenCalledWith(
@@ -994,7 +994,7 @@ describe("background rpc handler", () => {
   });
 
   it.each([
-    ["a public transfer", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "3000000" } }, "3000000"],
+    ["a public transfer", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "6000000" } }, "6000000"],
     [
       "a contract call",
       { kind: "contract_call", privacy: "public", contractId: `0x${"02".repeat(32)}`, fnName: "deposit", fnArgs: "0x00", deposit: "5", gas: { limit: "5000000", price: "" } },
@@ -1018,7 +1018,7 @@ describe("background rpc handler", () => {
   // Lena's, three rounds: the default followed the mempool's median, which one transaction waiting alone at 2, as
   // Sozu's activation after a stake, made everyone's price. What waits fits in a block: a site's send pays the minimum.
   it.each([
-    ["a public transfer", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "3000000" } }],
+    ["a public transfer", { kind: "transfer", privacy: "public", to: PUBLIC_ACCOUNT, amount: "1", gas: { limit: "6000000" } }],
     ["a contract call", { kind: "contract_call", privacy: "public", contractId: `0x${"02".repeat(32)}`, fnName: "deposit", fnArgs: "0x00", deposit: "5", gas: { limit: "5000000" } }],
   ])("dusk_sendTransaction pays the minimum for %s while what waits fits in a block, and the capped median once it doesn't", async (_label, params) => {
     const priced = async (stats) => {

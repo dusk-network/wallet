@@ -151,7 +151,7 @@ describe("after Confirm", () => {
     // Its ID, its memo and the most its fee costs.
     expect(visibleText(txId())).toBe("3e6a0e…ae84ba");
     expect(memo()).toBe("Lunch");
-    expect(fee()).toMatch(exactly("0.0025 DUSK"));
+    expect(fee()).toMatch(exactly("0.008 DUSK"));
     // The review's draft is done with.
     expect(state.draft).toBeNull();
 
@@ -194,13 +194,13 @@ describe("after Confirm", () => {
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
 
-    noteTxStatus(state.sent, { hash: HASH, status: "failed", error: "Out of gas", feePaid: "2500000" });
+    noteTxStatus(state.sent, { hash: HASH, status: "failed", error: "Out of gas", feePaid: "8000000" });
     app.draw();
     expect([stepStates(), stepTitle(2)]).toEqual([["done", "done", "failed"], "Failed"]);
     // Why: it ran out of gas.
     expect(stepSub(2)).toMatch(/out of gas/i);
     expect(stepSub(2)).toContain(txErrorText("Out of gas"));
-    expect(fee()).toMatch(exactly("0.0025 DUSK"));
+    expect(fee()).toMatch(exactly("0.008 DUSK"));
 
     // Dropped before it ran: nothing was charged, and the watcher's code isn't a reason.
     noteTxStatus(state.sent, { hash: HASH, status: "removed", error: "reconciliation_unavailable" });
@@ -230,7 +230,7 @@ describe("after Confirm", () => {
     // Not confirmed: it may have gone out, so Activity is to be checked before it's sent again.
     expect([phase(), stepStates()[0], stepTitle(0)]).toEqual(["unconfirmed", "unknown", "Not confirmed"]);
     expect(stepSub(0)).toMatch(/check Activity/i);
-    expect(fee()).toMatch(exactly("0.0025 DUSK"));
+    expect(fee()).toMatch(exactly("0.008 DUSK"));
     // The draft stays for Back, and nothing says no fee was charged.
     expect(screen()).not.toMatch(/no fee/i);
     expect(state.draft).toMatchObject({ to: OTHER });
@@ -324,7 +324,7 @@ describe("after Confirm", () => {
     const sending = await app.confirm();
     // Sent with its own ID, by which it's called off, and the most its fee costs.
     const [asked] = app.actions.send.mock.calls.find(([m]) => m.type === "DUSK_UI_SEND_TX");
-    expect(asked).toMatchObject({ sendId: state.sent.sendId, feeCapLux: "2500000" });
+    expect(asked).toMatchObject({ sendId: state.sent.sendId, feeCapLux: "8000000" });
     expect(state.sent.sendId).toMatch(/^[\w-]{8,64}$/);
 
     // The wallet says it waits: online, the node silent. Nothing gone out, so Don't send.
@@ -603,13 +603,13 @@ describe("after Confirm", () => {
     await settle();
     // Half the gas set: said above Confirm, nothing sent.
     const editor = body.querySelector("dusk-gas-editor");
-    editor.setGas({ limit: "30000000", price: "" });
+    editor.setGas({ limit: "45000000", price: "" });
     await click(confirmButton());
     expect(state.route).toBe("convert_confirm");
     expect(body.querySelector(".review-actions > .field-error").textContent).toMatch(/gas limit[\s\S]*gas price/i);
     expect(app.actions.send.mock.calls.filter(([m]) => m.type === "DUSK_UI_SEND_TX")).toEqual([]);
 
-    editor.setGas({ limit: "30000000", price: "1" });
+    editor.setGas({ limit: "45000000", price: "1" });
     (await app.confirm()).resolve({ ok: true, result: { hash: HASH } });
     await settle();
     expect(state.route).toBe("sent");
@@ -618,7 +618,7 @@ describe("after Confirm", () => {
     expect(visibleText(body.querySelector(".sent-amount"))).toBe("2 DUSK");
     expect(way).toMatch(/public[\s\S]*shielded/i);
     expect(way).not.toMatch(/shielded[\s\S]*public/i);
-    expect(fee()).toMatch(exactly("0.03 DUSK"));
+    expect(fee()).toMatch(exactly("0.045 DUSK"));
   });
 });
 

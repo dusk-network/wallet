@@ -108,19 +108,26 @@ No offscreen document needed — engine runs in the same process.
 
 ### Gas Handling
 
-```js
-// 1. Static defaults per transaction kind
-const DEFAULT_GAS_BY_KIND = {
-  transfer: { limit: "2500000", price: "1" }, // public; shielded transfer uses 50000000
-  shield: { limit: "50000000", price: "1" },
-  // ...
-};
+Cerberus defaults and client-side floors come from `@dusk-network/primitives` for native operations and wallet-initiated Sozu calls. The wallet keeps its own contract and shielded staking limits. The fallback price is 1 LUX per gas.
 
-// 2. Dynamic gas price (30s cache): what waits in the node's mempool, priced by
-//    app-core's one rule (the minimum while it fits in the next block)
+| Operation | Default gas | Minimum gas |
+|---|---:|---:|
+| Public transfer | 8,000,000 | 5,500,000 |
+| Shielded transfer or unshield | 50,000,000 | 35,000,000 |
+| Shield | 70,000,000 | 45,000,000 |
+| Public stake | 80,000,000 | 50,000,000 |
+| Public unstake | 80,000,000 | 55,000,000 |
+| Public reward withdrawal | 80,000,000 | 60,000,000 |
+| Sozu stake | 35,000,000 | 18,000,000 |
+| Sozu unstake | 60,000,000 | 20,000,000 |
+| Public contract call | 500,000,000 | — |
+| Shielded contract call or shielded staking | 500,000,000 | 100,000,000 |
+
+```js
+// Primitives prices the eligible fee summary, with older node fallbacks.
 const livePrice = defaultGasPriceOf(await getCachedGasPrice()).price;
 
-// 3. Merge: user params > dynamic price > static default
+// Merge: user params > dynamic price > static default
 const finalParams = applyTxDefaults(params, { dynamicPrice: livePrice.toString() });
 ```
 
@@ -172,7 +179,7 @@ transfers already require this field at the provider boundary.
 | Chain IDs | CAIP-2 `dusk:<id>` | `"dusk:1"` (mainnet), `"dusk:2"` (testnet) |
 | Amounts | LUX string (u64) | `"1000000000"` = 1 DUSK |
 | Addresses | Base58 | Account: `"2Z8m..."`, Shielded: `"4Kp9..."` |
-| Gas | object or null | `{ limit: "2000000", price: "1" }` or `null` (auto) |
+| Gas | object or null | `{ limit: "8000000", price: "1" }` or `null` (auto) |
 
 ### File Naming
 
@@ -306,7 +313,7 @@ const result = await sendTransaction({
   kind: "transfer",
   to: "2Z8m...",
   amount: "1000000000",
-  gas: { limit: "2000000", price: "1" }
+  gas: { limit: "8000000", price: "1" }
 });
 
 // Cached fee inputs are { summary }, { mempool } on legacy nodes, or {} if unavailable.

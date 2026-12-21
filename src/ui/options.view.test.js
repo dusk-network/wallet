@@ -643,9 +643,9 @@ describe("settings", () => {
     toggle.checked = true;
     toggle.dispatchEvent({ type: "change", bubbles: true, target: toggle, preventDefault() {}, stopPropagation() {} });
     await settle();
-    expect(view.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_SET_CUSTOM_GAS", customGas: { limit: "2500000", price: "1" } });
+    expect(view.actions.send).toHaveBeenCalledWith({ type: "DUSK_UI_SET_CUSTOM_GAS", customGas: { limit: "8000000", price: "1" } });
     // The most a transaction then costs, as a most: its gas limit times its price.
-    expect(note()).toMatch(exactly("0.0025 DUSK"));
+    expect(note()).toMatch(exactly("0.008 DUSK"));
     expect(note()).toMatch(/most|up to|max/i);
   });
 

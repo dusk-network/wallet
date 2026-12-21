@@ -433,7 +433,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
 
       // Send #1 (1 DUSK): drop /on/transactions/propagate -> unclear handover pinned at nonce "1".
       mock.state.dropPropagate = true;
-      await submitPublicSend("1", "0.0025");
+      await submitPublicSend("1", "0.008");
       expect(mock.state.gasQueries).toBeGreaterThan(0);
       await expect.poll(() => mock.state.droppedPropagates, { timeout: 30_000 }).toBeGreaterThan(0);
       await expect.poll(() => readHandedOverByAmount("1000000000"), { timeout: 30_000 }).toEqual(
@@ -455,14 +455,14 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
       // Bytes alone fill the next block. The price caps at 5 lux despite a median of 15.
       mock.state.feeSummary = {
         version: 1, tip_height: "42", admission_height: "43", eligible_count: 101, queued_count: 0,
-        eligible_gas: "252500000", eligible_bytes: 1048320,
+        eligible_gas: "808000000", eligible_bytes: 1048320,
         limits: { block_gas: "3000000000", block_transactions: 1000, block_bytes: 1048320, min_gas_price: "1" },
         gas_price: { min: "1", median: "15", p50: "15", p75: "16", p90: "18", max: "25", average: "14" },
       };
       const dropsBeforeSend2 = mock.state.droppedPropagates;
       await page.reload();
       await unlockWallet(page);
-      await submitPublicSend("2", "0.0125");
+      await submitPublicSend("2", "0.04");
       await expect.poll(() => mock.state.droppedPropagates, { timeout: 30_000 }).toBeGreaterThan(dropsBeforeSend2);
       await expect.poll(() => readHandedOverByAmount("2000000000"), { timeout: 30_000 }).toEqual(
         expect.objectContaining({ nonce: "2" })
@@ -477,7 +477,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
       mock.state.dropPropagate = false;
       await page.reload();
       await unlockWallet(page);
-      await submitPublicSend("3", "0.0025");
+      await submitPublicSend("3", "0.008");
 
       await expect.poll(() => mock.state.propagated.length, { timeout: 30_000 }).toBe(1);
       await expect.poll(() => readHandedOverByAmount("3000000000"), { timeout: 15_000 }).toEqual(
