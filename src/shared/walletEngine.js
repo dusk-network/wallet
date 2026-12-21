@@ -26,7 +26,8 @@ import { runtimeSendMessage } from "../platform/extensionApi.js";
 import { parseSozuPoolState } from "./sozuAdapter.js";
 import { blockedRecipient } from "./recipientBlocklist.js";
 import { askNodeChainId, chainIdForNode, chainRefusal, networkKeyOf, networkOf, noteChainId } from "./nodeNetwork.js";
-import { isRefusal, nodeRefusalText, propagationError } from "./nodeRefusal.js";
+import { alreadyKnown, isRefusal, nodeRefusalText, propagationError } from "./nodeRefusal.js";
+import { feeSummaryStats } from "./txDefaults.js";
 import { markSent, SEND_CANCELLED_TEXT, unreachable } from "./sendOutcome.js";
 
 import {
@@ -714,8 +715,8 @@ let shieldedWriteFence = null;
 let pendingNullifierFence = null;
 
 /**
- * Register a synchronous fence evaluated right before `network.transactions.preverify`
- * and `network.transactions.propagate`. Returning false rejects the transaction before it leaves the wallet.
+ * Register a synchronous fence evaluated right before preverification
+ * and propagation. Returning false rejects the transaction before it leaves the wallet.
  * @param {(() => boolean) | null} fn
  */
 export function setPrePropagateFence(fn) {
@@ -1623,6 +1624,21 @@ export function cancelSend({ sendId } = {}) {
   return { cancelled: true };
 }
 
+// w3sper 1.7 drops Rusk-Error-Code and can rewrite JSON in CallError.
+// Use the same network and binary POST, once per step, with no feeder retry.
+async function postTransaction(network, step, buffer) {
+  const response = await fetch(new URL(`/on/transactions/${step}`, network.url), {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: buffer,
+  });
+  if (response.ok) return response.body?.cancel();
+
+  const code = response.headers.get("Rusk-Error-Code");
+  if (code) void response.body?.cancel().catch(() => {});
+  throw Object.assign(new Error(code ? "" : await response.text()), { code, status: response.status });
+}
+
 // Match w3sper Network.execute explicitly so the signed transaction, its
 // gate and its receipt stay together. Retries reuse bytes, never a builder.
 async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "", nonce, persist, check }) {
@@ -1635,18 +1651,22 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
   };
 
   let built;
-  let propagated = false;
+  let mayHaveReachedNode = false;
   let notifying = false;
   try {
     built = typeof tx.build === "function" ? await tx.build(network) : tx;
     const { buffer } = built;
     const hash = String(built.hash ?? "");
     assertCurrent();
+    let duplicate;
     try {
-      await network.transactions.preverify(buffer);
+      await postTransaction(network, "preverify", buffer);
     } catch (error) {
       if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
-      throw new Error(nodeRefusalText(error?.message ?? error));
+      if (!alreadyKnown(error)) throw new Error(nodeRefusalText(error));
+      // A retry can already be in the ledger. Keep its hash and nonce
+      // through the normal handover path without broadcasting again.
+      duplicate = error;
     }
 
     if (sendId) {
@@ -1669,17 +1689,18 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
       if (sendGates.get(sendId) === "cancelled") throw markSent(new Error(SEND_CANCELLED_TEXT), { cancelled: true });
       setSendGate(sendId, "handed-over");
     }
-    propagated = true;
-    await network.transactions.propagate(buffer);
+    mayHaveReachedNode = true;
+    if (duplicate) throw duplicate;
+    await postTransaction(network, "propagate", buffer);
     return built;
   } catch (error) {
-    if (!propagated) throw markSent(error, { sent: false });
+    if (!mayHaveReachedNode) throw markSent(error, { sent: false });
     // Only an explicit node refusal proves it didn't go. A transport or
     // gateway error must retain the signed bytes and reserve the nonce.
     if (error?.name !== "TypeError" && error?.name !== "AbortError") {
-      const message = error?.message ?? error;
-      error = new Error(propagationError(message));
-      if (isRefusal(message)) throw markSent(error, { sent: false });
+      const refusal = isRefusal(error);
+      error = new Error(propagationError(error));
+      if (refusal) throw markSent(error, { sent: false });
     }
     const stillOpen = generation === unlockGeneration && state.unlocked;
     if (sendId && nonceKey && built.nonce != null) keepUnclear(sendId, built, nonceKey);
@@ -2561,23 +2582,22 @@ export async function getGasPrice({ maxTransactions } = {}) {
   }
 }
 
-/**
- * What waits in the node's mempool, each transaction's gas price and limit,
- * as the node's GraphQL lists it (`mempoolTxs { gasPrice gasLimit }`) and the
- * web wallet reads it: what both wallets' default gas price is worked out
- * from (app-core's defaultGasPrice, txDefaults.js defaultGasPriceOf).
- * @returns {Promise<Array<{ gasPrice: string, gasLimit: string }>>}
- */
+// Keep the same network and timeout across the summary and the legacy fallback.
 async function getMempoolGas() {
-  await ensureNetwork();
-
+  const network = await ensureNetwork();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
+  const { signal } = controller;
 
   try {
-    const { mempoolTxs } = await state.network.query("mempoolTxs { gasPrice gasLimit }", { signal: controller.signal });
+    const response = await fetch(new URL("/on/node/fee-summary", network.url), { method: "POST", signal });
+    if (response.ok) return { summary: feeSummaryStats(await response.text()) };
+    await response.body?.cancel();
+    if (![404, 405, 501].includes(response.status)) throw new Error("Fee summary unavailable");
+
+    const { mempoolTxs } = await network.query("mempoolTxs { gasPrice gasLimit }", { signal });
     if (!Array.isArray(mempoolTxs)) throw new Error("The node didn't list its mempool");
-    return mempoolTxs.map((tx) => ({ gasPrice: String(tx?.gasPrice ?? ""), gasLimit: String(tx?.gasLimit ?? "") }));
+    return { mempool: mempoolTxs.map((tx) => ({ gasPrice: String(tx?.gasPrice ?? ""), gasLimit: String(tx?.gasLimit ?? "") })) };
   } catch (e) {
     if (e?.name === "AbortError") {
       throw new Error("Gas price request timed out");
@@ -2598,7 +2618,7 @@ const gasPriceCache = {
 const GAS_PRICE_CACHE_TTL_MS = 30_000; // 30 seconds
 
 /**
- * What waits in the node's mempool (`mempool`, getMempoolGas), for the
+ * Eligible demand or the legacy mempool page for the
  * default gas price of every transaction the wallet makes or a site asks for:
  * read as a Review opens and kept 30 seconds, so the Review and its Confirm
  * agree. Where the node can't say, what was read last, else nothing (`{}`),
@@ -2606,7 +2626,7 @@ const GAS_PRICE_CACHE_TTL_MS = 30_000; // 30 seconds
  *
  * @param {Object} [opts]
  * @param {boolean} [opts.forceRefresh=false] - Bypass cache and fetch fresh data.
- * @returns {Promise<{ mempool?: Array<{ gasPrice: string, gasLimit: string }> }>}
+ * @returns {Promise<{ summary?: ReturnType<typeof feeSummaryStats>, mempool?: Array<{ gasPrice: string, gasLimit: string }> }>}
  */
 export async function getCachedGasPrice({ forceRefresh = false } = {}) {
   const nodeUrl = String(engineConfig.nodeUrl || "").trim();
@@ -2623,7 +2643,7 @@ export async function getCachedGasPrice({ forceRefresh = false } = {}) {
   }
 
   try {
-    const data = { mempool: await getMempoolGas() };
+    const data = await getMempoolGas();
     gasPriceCache.data = data;
     gasPriceCache.nodeUrl = nodeUrl;
     gasPriceCache.fetchedAt = now;

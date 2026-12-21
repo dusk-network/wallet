@@ -74,6 +74,8 @@ export async function startMockRuskServer({ port = 0, chainId = 2 } = {}) {
     droppedPropagates: 0,
     propagated: [],
     mempoolTxs: [],
+    feeSummary: null,
+    gasQueries: 0,
     executedTxs: new Map(),
   };
 
@@ -95,6 +97,17 @@ export async function startMockRuskServer({ port = 0, chainId = 2 } = {}) {
     const body = Buffer.concat(chunks);
     const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
 
+    if (pathname === "/on/node/fee-summary") {
+      res.writeHead(state.feeSummary ? 200 : 501, { ...cors, "Content-Type": "application/json" });
+      res.end(JSON.stringify(state.feeSummary));
+      return;
+    }
+    if (pathname === "/graphql" && body.toString().includes("mempoolTxs")) {
+      state.gasQueries += 1;
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: { mempoolTxs: state.mempoolTxs.slice(0, 100) } }));
+      return;
+    }
     if (pathname === "/on/node/info") {
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
       res.end(JSON.stringify({ chain_id: state.chainId, version: "1.7.1" }));
