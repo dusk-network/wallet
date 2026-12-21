@@ -13,12 +13,24 @@ export const ALREADY_THERE = "The network has this transaction already. Check Ac
 const BUSY = "the network is busy. Try again in a moment.";
 const LOW_FEE = "the network fee is too low. Raise it under Custom fee.";
 const BALANCE = "the balance doesn't cover the amount and the network fee.";
+const UNREADABLE = "the transaction could not be read by the node.";
 const SIZE = "this transaction is too large for the network.";
 
 // Only these codes establish non-delivery. Retryable alone says nothing
 // about insertion. Rusk also uses service_unavailable for a lost reply from
 // its admission worker, which may have inserted the transaction already.
+// Backpressure (node_syncing, queue_full, inflight_limit_exceeded) can
+// precede deduplication. Check node state before rebroadcast and settle
+// uncertain nonces before reuse, since only this attempt was refused.
 const REJECTIONS = new Map([
+  ["too_many_requests", BUSY],
+  ["payload_too_large", SIZE],
+  ["overloaded", BUSY],
+  ["forbidden", "this node does not allow submitting transactions."],
+  ["invalid_input", UNREADABLE],
+  ["invalid_payload", UNREADABLE],
+  ["invalid_encoding", UNREADABLE],
+  ["version_mismatch", "this wallet needs an update for this node."],
   ["nonce_too_low", "another transaction already used this nonce. Check Activity before sending again."],
   ["nonce_gap_too_large", "earlier transactions are missing. Check Activity before sending again."],
   ["insufficient_funds", BALANCE],

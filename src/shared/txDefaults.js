@@ -6,7 +6,7 @@
 //
 // Values are expressed in LUX (1 LUX = 10^-9 DUSK) as decimal strings.
 
-import { GAS_PRICE_BUSY, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, U64_MAX, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
+import { GAS_PRICE_BUSY, GAS_PRICE_CEILING_TIMES, GAS_PRICE_MINIMUM, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, U64_MAX, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
 
 import { TX_KIND } from "./constants.js";
 
@@ -65,7 +65,7 @@ export function feeSummaryStats(text) {
   const s = JSON.parse(text);
   const exact = parseJsonExact(text, { numbersAsText: true, strictKeys: true });
   const count = (n, token) => Number.isSafeInteger(n) && n >= 0 && String(n) === token;
-  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^\d{1,39}$/.test(n) && BigInt(n) <= max;
+  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^(?:0|[1-9]\d{0,38})$/.test(n) && BigInt(n) <= max;
   const limits = s?.limits;
   const prices = s?.gas_price;
   if (
@@ -73,8 +73,9 @@ export function feeSummaryStats(text) {
     !decimal(s.tip_height) || !decimal(s.admission_height) ||
     !count(s.eligible_count, exact.eligible_count) || !count(s.queued_count, exact.queued_count) ||
     !decimal(s.eligible_gas, (1n << 128n) - 1n) || !count(s.eligible_bytes, exact.eligible_bytes) ||
-    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) ||
+    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) || limits.block_gas === "0" ||
     !count(limits.block_transactions, exact.limits.block_transactions) || !count(limits.block_bytes, exact.limits.block_bytes) ||
+    limits.block_transactions === 0 || limits.block_bytes === 0 ||
     (prices !== null && !["min", "median", "p50", "p75", "p90", "max", "average"].every((key) => decimal(prices?.[key])))
   ) throw new Error("Invalid fee summary");
 
@@ -87,7 +88,12 @@ export function feeSummaryStats(text) {
 export function defaultGasPriceOf(stats) {
   if (stats?.summary) {
     const { fits, median, minimum } = stats.summary;
-    const rule = defaultGasPrice({ median, minimum });
+    // The published helper raises a ceiling below its minimum. Bound the node first.
+    const ceiling = GAS_PRICE_MINIMUM * GAS_PRICE_CEILING_TIMES;
+    if (BigInt(minimum) > ceiling) {
+      return { busy: true, ceiling, median: median === null ? null : BigInt(median), minimum: GAS_PRICE_MINIMUM, price: ceiling };
+    }
+    const rule = defaultGasPrice({ ceiling, median, minimum });
     return fits ? { ...rule, busy: false, price: rule.minimum } : rule;
   }
   if (Array.isArray(stats?.mempool)) return defaultGasPrice({ mempool: stats.mempool });

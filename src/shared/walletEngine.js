@@ -1651,6 +1651,7 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
   };
 
   let built;
+  let duplicate;
   let mayHaveReachedNode = false;
   let notifying = false;
   try {
@@ -1658,15 +1659,16 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
     const { buffer } = built;
     const hash = String(built.hash ?? "");
     assertCurrent();
-    let duplicate;
     try {
       await postTransaction(network, "preverify", buffer);
     } catch (error) {
       if (error?.name === "TypeError" || error?.name === "AbortError") throw error;
       if (!alreadyKnown(error)) throw new Error(nodeRefusalText(error));
-      // A retry can already be in the ledger. Keep its hash and nonce
-      // through the normal handover path without broadcasting again.
+      // A retry already reached the node. Cancellation and local handover
+      // failures can no longer establish non-delivery.
+      mayHaveReachedNode = true;
       duplicate = error;
+      if (sendId) setSendGate(sendId, "handed-over");
     }
 
     if (sendId) {
@@ -1683,6 +1685,8 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
       }
     }
 
+    if (duplicate) throw duplicate;
+
     // No await between the final ownership/cancellation checks and propagation.
     assertCurrent();
     if (sendId) {
@@ -1690,11 +1694,11 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
       setSendGate(sendId, "handed-over");
     }
     mayHaveReachedNode = true;
-    if (duplicate) throw duplicate;
     await postTransaction(network, "propagate", buffer);
     return built;
   } catch (error) {
     if (!mayHaveReachedNode) throw markSent(error, { sent: false });
+    if (duplicate) error = duplicate;
     // Only an explicit node refusal proves it didn't go. A transport or
     // gateway error must retain the signed bytes and reserve the nonce.
     if (error?.name !== "TypeError" && error?.name !== "AbortError") {
@@ -1703,7 +1707,9 @@ async function submit({ network, tx, sendId, nonceKey, profileIndex, account = "
       if (refusal) throw markSent(error, { sent: false });
     }
     const stillOpen = generation === unlockGeneration && state.unlocked;
-    if (sendId && nonceKey && built.nonce != null) keepUnclear(sendId, built, nonceKey);
+    // A duplicate from an earlier unlock still pins its nonce in the caller,
+    // but its signed bytes must not become available to the new session.
+    if (sendId && nonceKey && built.nonce != null && (!duplicate || stillOpen)) keepUnclear(sendId, built, nonceKey);
     const said = markSent(error, { sent: "unknown", hash: String(built.hash ?? "") || undefined });
     if (stillOpen && nonceKey && !sendId) keepHandedOver(said, built, { nonce, account, profileIndex });
     throw said;
@@ -2590,10 +2596,16 @@ async function getMempoolGas() {
   const { signal } = controller;
 
   try {
-    const response = await fetch(new URL("/on/node/fee-summary", network.url), { method: "POST", signal });
-    if (response.ok) return { summary: feeSummaryStats(await response.text()) };
-    await response.body?.cancel();
-    if (![404, 405, 501].includes(response.status)) throw new Error("Fee summary unavailable");
+    let response;
+    try {
+      response = await fetch(new URL("/on/node/fee-summary", network.url), { method: "POST", signal });
+    } catch (error) {
+      // A legacy proxy's 501 without CORS headers looks like a network failure.
+      if (error?.name !== "TypeError" || signal.aborted) throw error;
+    }
+    if (response?.ok) return { summary: feeSummaryStats(await response.text()) };
+    await response?.body?.cancel();
+    if (response && ![404, 405, 501].includes(response.status)) throw new Error("Fee summary unavailable");
 
     const { mempoolTxs } = await network.query("mempoolTxs { gasPrice gasLimit }", { signal });
     if (!Array.isArray(mempoolTxs)) throw new Error("The node didn't list its mempool");

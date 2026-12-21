@@ -42,6 +42,22 @@ describe("structured admission replies", () => {
     }
   });
 
+  it("recognizes pre-admission middleware refusals at their HTTP status", async () => {
+    const { isRefusal, propagationError } = await import("./nodeRefusal.js");
+    const busy = "the network is busy. Try again in a moment.";
+    const unreadable = "the transaction could not be read by the node.";
+    for (const [code, status, reason] of [
+      ["too_many_requests", 429, busy], ["overloaded", 503, busy],
+      ["payload_too_large", 413, "this transaction is too large for the network."],
+      ["forbidden", 403, "this node does not allow submitting transactions."],
+      ["invalid_input", 400, unreadable], ["invalid_payload", 422, unreadable], ["invalid_encoding", 400, unreadable],
+      ["version_mismatch", 400, "this wallet needs an update for this node."],
+    ]) {
+      expect(isRefusal({ code, status }), code).toBe(true);
+      expect(propagationError({ code, status }), code).toBe(`The node refused it: ${reason}`);
+    }
+  });
+
   it("keeps the nonce for duplicates, unknown codes and ambiguous server replies", async () => {
     const { isRefusal, nodeRefusalText, propagationError, ALREADY_THERE, NO_CLEAR_ANSWER } = await import("./nodeRefusal.js");
     const message = `Invalid input: Tx ${"0".repeat(64)} not accepted: gas price lower than minimum 1`;

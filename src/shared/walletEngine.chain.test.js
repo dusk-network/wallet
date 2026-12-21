@@ -210,14 +210,16 @@ describe("the network's gas price", () => {
       requests.push([String(input), init.method, init.body]);
       return Response.json(body);
     });
-    for (const [changes, price, busy] of [
-      [{}, 2n, false], [{ eligible_count: 1001 }, 10n, true], [{ eligible_bytes: 1048320 }, 10n, true],
-      [{ eligible_gas: "3000000000" }, 10n, true], [{ gas_price: null }, 2n, false],
+    for (const [changes, price, busy, minimum = 2n] of [
+      [{ limits: { ...summary.limits, min_gas_price: "18446744073709551615" }, gas_price: null }, 5n, true, 1n],
+      [{ limits: { ...summary.limits, min_gas_price: "5" } }, 5n, false, 5n],
+      [{}, 2n, false], [{ eligible_count: 1001 }, 5n, true], [{ eligible_bytes: 1048320 }, 5n, true],
+      [{ eligible_gas: "3000000000" }, 5n, true], [{ gas_price: null }, 2n, false],
     ]) {
       body = { ...summary, ...changes };
       const stats = JSON.parse(JSON.stringify(await engine.getCachedGasPrice({ forceRefresh: true })));
       expect(gasStatsRead(stats)).toBe(true);
-      expect(defaultGasPriceOf(stats)).toEqual({ busy, price, minimum: 2n, ceiling: 10n, median: body.gas_price ? 15n : null });
+      expect(defaultGasPriceOf(stats)).toEqual({ busy, price, minimum, ceiling: 5n, median: body.gas_price ? 15n : null });
       expect(await engine.getCachedGasPrice()).toEqual(stats);
       expect(requests.splice(0)).toEqual([[`${TESTNET}/on/node/fee-summary`, "POST", undefined]]);
     }
@@ -227,21 +229,33 @@ describe("the network's gas price", () => {
     await unlockOn(TESTNET);
     await engine.ensureNetwork();
     for (const changes of [{ version: 2 }, { eligible_bytes: "10" }, { eligible_gas: 42 }, { gas_price: { median: "400" } },
+      { eligible_gas: "000010" }, { limits: { ...summary.limits, block_gas: "0" } },
+      { limits: { ...summary.limits, block_bytes: 0 } }, { limits: { ...summary.limits, block_transactions: 0 } },
       { queued_count: -1 }, { limits: { ...summary.limits, block_bytes: 2 ** 53 } }]) {
       vi.stubGlobal("fetch", async () => Response.json({ ...summary, ...changes }));
       expect(await engine.getCachedGasPrice({ forceRefresh: true })).toEqual({});
     }
-    vi.stubGlobal("fetch", async () => Response.json(summary));
+    vi.stubGlobal("fetch", async () => Response.json({ ...summary, eligible_count: 1000 }));
     const valid = await engine.getCachedGasPrice({ forceRefresh: true });
-    expect(valid.summary).toBeDefined();
-    vi.stubGlobal("fetch", async () => new Response("{"));
-    expect(await engine.getCachedGasPrice({ forceRefresh: true })).toEqual(valid);
+    expect(valid.summary.fits).toBe(false);
+    for (const response of [
+      ...[429, 500, 502, 503, 504].map((status) => new Response("", { status })),
+      new Response("{"), new DOMException("Aborted", "AbortError"), new DOMException("Timed out", "TimeoutError"),
+    ]) {
+      const fetch = vi.fn(async () => {
+        if (response instanceof DOMException) throw response;
+        return response;
+      });
+      vi.stubGlobal("fetch", fetch);
+      expect(await engine.getCachedGasPrice({ forceRefresh: true })).toEqual(valid);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
   });
 
   // Lena's, three rounds: the extension's unstake paid gas price 2 where the web wallet's paid 1. Sozu's operator
   // sends its activation at 2 just after a stake, and the extension read the median of the mempool while that waited
   // there alone. What waits is read as the web wallet reads it, for app-core's rule to work the price out from.
-  it.each([501, 404, 405])("falls back to the mempool on HTTP %i and caches it for 30 seconds", async (status) => {
+  it.each([501, 404, 405, "TypeError"])("falls back to the mempool on %s and caches it for 30 seconds", async (status) => {
     await unlockOn(TESTNET);
     const asked = [];
     const fetch = node.fetch;
@@ -249,6 +263,7 @@ describe("the network's gas price", () => {
       const path = new URL(String(input), "https://wallet.invalid").pathname;
       if (path === "/on/node/fee-summary") {
         asked.push("fee-summary");
+        if (status === "TypeError") throw new TypeError("Failed to fetch");
         return new Response("", { status });
       }
       if (path === "/on/blocks/gas-price") asked.push("gas-price");
@@ -361,10 +376,10 @@ describe("a public payment from Send handed over without a clear answer", () => 
   });
   afterEach(() => engine.setHandOverHook(null));
 
-  it("keeps a transaction already confirmed at preverification without another broadcast", async () => {
+  it("keeps a transaction already known at preverification without another broadcast", async () => {
     await unlockOn(TESTNET);
     node.refusesAt = /\/preverify$/;
-    node.refuses = JSON.stringify({ code: "already_confirmed", error: "Unknown wording" });
+    node.refuses = JSON.stringify({ code: "already_known", error: "Unknown wording" });
     await expect(engine.sendTransaction(payment("known"))).rejects.toMatchObject({
       message: "The network has this transaction already. Check Activity.", data: { sent: "unknown", hash: expect.any(String) },
     });
@@ -372,6 +387,38 @@ describe("a public payment from Send handed over without a clear answer", () => 
     node.refuses = null;
     await engine.sendTransaction(payment("next"));
     expect(nonces).toEqual(["known 1", "next 2"]);
+  });
+
+  it.each(["cancel", "lock", "failed handover"])("reserves a confirmed nonce despite %s during preverification", async (event) => {
+    await unlockOn(TESTNET);
+    const sendId = "confirmed";
+    vi.stubGlobal("fetch", async (input, init) => {
+      if (String(input).endsWith("/preverify")) {
+        if (event === "cancel") expect(engine.cancelSend({ sendId })).toEqual({ cancelled: true });
+        if (event === "lock") {
+          engine.lock();
+          await engine.unlockWithMnemonic(MNEMONIC);
+        }
+        if (event === "failed handover") engine.setHandOverHook(() => { throw new Error("Storage is full"); });
+        return Response.json({ code: "already_confirmed" }, { status: 400 });
+      }
+      return node.fetch(input, init);
+    });
+    const error = await engine.sendTransaction(payment(sendId)).catch((e) => e);
+    expect(error.message).toBe("The network has this transaction already. Check Activity.");
+    expect(error.data).toMatchObject({ sent: "unknown", hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(error.data.cancelled).toBeUndefined();
+    expect(engine.cancelSend({ sendId })).toEqual({ cancelled: false });
+    expect(node.signed).toHaveLength(0);
+    if (event === "cancel") expect(nonces).toEqual(["confirmed 1"]);
+
+    vi.stubGlobal("fetch", node.fetch);
+    if (event === "lock") {
+      await expect(engine.resendSend({ sendId })).rejects.toMatchObject({ data: { sent: false, gone: true } });
+    }
+    engine.setHandOverHook(({ nonce }) => nonces.push(nonce));
+    await engine.sendTransaction(payment("next"));
+    expect(nonces.at(-1)).toBe("2");
   });
 
   it("releases a rejected nonce but reserves one after a lost admission reply", async () => {
