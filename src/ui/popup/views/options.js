@@ -6,6 +6,7 @@ import { NETWORK_PRESETS } from "../../../shared/networkPresets.js";
 import { detectPresetId, detectPresetIdFromNodeUrl } from "../../../shared/network.js";
 import { endpointProblem } from "../../../shared/securityPolicy.js";
 import { AUTO_LOCK_OPTIONS, SITE_LASTS_OPTIONS, normalizeCustomGas, normalizeSiteLasts } from "../../../shared/settings.js";
+import { DEFAULT_TRANSFER_GAS_BY_PRIVACY } from "../../../shared/txDefaults.js";
 import { MAX_ACCOUNT_COUNT } from "../../../shared/constants.js";
 import { setAccountName } from "../../../shared/accountNames.js";
 import { siteLastSeen } from "../../../shared/siteRecords.js";
@@ -905,7 +906,7 @@ export function optionsView(ov, { state, actions } = {}) {
   const gasToggle = h("input", { type: "checkbox", id: "custom-gas", checked: gasOn });
   // What's typed stays through a redraw (a sync or status push) until it's saved.
   const draft = st.customGasDraft ?? null;
-  const limitInput = integerInput({ "aria-label": "Gas limit", placeholder: "Gas limit", value: draft?.limit ?? custom?.limit ?? "2500000" });
+  const limitInput = integerInput({ "aria-label": "Gas limit", placeholder: "Gas limit", value: draft?.limit ?? custom?.limit ?? DEFAULT_TRANSFER_GAS_BY_PRIVACY.public.limit });
   const priceInput = integerInput({ "aria-label": "Gas price (LUX)", placeholder: "Gas price (LUX)", value: draft?.price ?? custom?.price ?? "1" });
   const gasNote = h("p", { class: "settings-note" });
   const gasError = formError();

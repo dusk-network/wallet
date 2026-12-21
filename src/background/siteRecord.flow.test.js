@@ -60,7 +60,7 @@ const PHRASE = "legal winner thank year wave sausage worth useful legal winner t
 const ACCOUNT = "26FCH745YG5eTfL1CF7ExhifgcANFUvDTXtVPRz1MwNya7Lu23RnDZBYFLZUY6BRXnZhrhtb48Ax2Lsz3dQUX62mXaU4XRAoKm7qB9nFWpNNfhUDUVFo4teoosnwwJTck927";
 const OTHER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const CONTRACT = `0x${"ab".repeat(32)}`;
-const GAS = { limit: "2000000", price: "1" };
+const GAS = { limit: "5500000", price: "1" };
 
 const pay = (over = {}) => ({ kind: "transfer", privacy: "public", to: OTHER, amount: "7654321000", memo: "for the rent", gas: GAS, ...over });
 const call = (fnName = "swap_tokens") => ({ kind: "contract_call", privacy: "public", contractId: CONTRACT, fnName, fnArgs: "0x1234", amount: "7654321000", gas: GAS });

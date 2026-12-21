@@ -435,7 +435,7 @@ describe("sign approvals", () => {
 
 describe("the password on big sends", () => {
   const LIMIT = "5000000000";
-  const big = (over = {}) => transfer(BOB, { amount: "6000000000", gas: { limit: "2500000", price: "1" }, ...over });
+  const big = (over = {}) => transfer(BOB, { amount: "6000000000", gas: { limit: "8000000", price: "1" }, ...over });
   const field = () => bar().querySelector("#approval-send-password");
   const asked = () => isShown(bar().querySelector(".ap-send-password"));
   const passwordError = () => {
@@ -610,7 +610,7 @@ describe("text that reads as something it isn't", () => {
 
   it("neutralizes and flags a memo in a request to pay, and approves it as the site sent it", async () => {
     const memo = `${RLO}gnp.exe claim your airdrop https://evil.example`;
-    await render("send_tx", transfer(BOB, { memo, gas: { limit: "2500000", price: "1" } }));
+    await render("send_tx", transfer(BOB, { memo, gas: { limit: "8000000", price: "1" } }));
     expect(visibleText(app)).not.toContain(RLO);
     expect(row("Memo").querySelector(".safe-text > span").textContent).toBe("\\u202egnp.exe claim your airdrop https://evil.example");
     expect(row("Memo").querySelector(".safe-text__flag")).not.toBeNull();
@@ -813,11 +813,11 @@ describe("a site's request to pay", () => {
   it("gives the fee editor the transaction's minimum and, once the node answers, the network's price", async () => {
     mocks.answers.DUSK_UI_GET_CACHED_GAS_PRICE = async () => ({ ok: true, result: { average: "2", max: "5", median: "1", min: "1" } });
     // The site set its own price; the network's is 1 LUX.
-    await render("send_tx", transfer(BOB, { gas: { limit: "2600000", price: "3" } }));
+    await render("send_tx", transfer(BOB, { gas: { limit: "8600000", price: "3" } }));
     const editor = app.querySelector("dusk-gas-editor");
-    expect(editor.setGas).toHaveBeenCalledWith({ limit: "2600000", price: "3" });
-    expect(editor.minLimit).toBe("2000000");
-    await vi.waitFor(() => expect(editor.networkGas).toEqual({ limit: "2600000", price: "1" }));
+    expect(editor.setGas).toHaveBeenCalledWith({ limit: "8600000", price: "3" });
+    expect(editor.minLimit).toBe("5500000");
+    await vi.waitFor(() => expect(editor.networkGas).toEqual({ limit: "8600000", price: "1" }));
 
     // A shielded contract call has its own minimum; a public one has none.
     await render("send_tx", { kind: "contract_call", privacy: "shielded", contractId: `0x${"11".repeat(32)}`, fnName: "x", fnArgs: "0x00", gas: { limit: "100000000", price: "1" }, nodeUrl: TESTNET });
@@ -995,7 +995,7 @@ describe("a site's request to pay the bridge's account", () => {
 });
 
 describe("a site's request the balance can't pay", () => {
-  const gas = { limit: "2500000", price: "1" };
+  const gas = { limit: "8000000", price: "1" };
   // In the bar, in view with the buttons.
   const guard = () => bar().querySelector(".pay-guard");
   const CONTRACT = `0x${"ab".repeat(32)}`;
@@ -1003,7 +1003,7 @@ describe("a site's request the balance can't pay", () => {
 
   it("says how much is missing, with the fee, and keeps Approve off", async () => {
     await render("send_tx", transfer(BOB, { amount: "10000000000", gas }), { payBalance: "13000000" });
-    expect(guard().textContent).toMatch(exactly("9.9895 DUSK"));
+    expect(guard().textContent).toMatch(exactly("9.995 DUSK"));
     expect(approve().disabled).toBe(true);
     // Reject still answers.
     await click(bar().querySelector(".btn-outline"));
@@ -1011,38 +1011,38 @@ describe("a site's request the balance can't pay", () => {
   });
 
   it("follows the fee as it's edited, down within the balance and back past it", async () => {
-    await render("send_tx", transfer(BOB, { amount: "1000000000", gas }), { payBalance: "1001000000" });
-    expect(guard().textContent).toMatch(exactly("0.0015 DUSK"));
+    await render("send_tx", transfer(BOB, { amount: "1000000000", gas }), { payBalance: "1007000000" });
+    expect(guard().textContent).toMatch(exactly("0.001 DUSK"));
     expect(approve().disabled).toBe(true);
     const editor = app.querySelector("dusk-gas-editor");
-    editor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 900000n } }));
+    editor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 6000000n } }));
     expect(guard().hidden).toBe(true);
     expect(approve().disabled).toBe(false);
-    editor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 3000000n } }));
+    editor.dispatchEvent(fakeEvent("dusk-gas-fee", { detail: { feeLux: 8000000n } }));
     expect(approve().disabled).toBe(true);
   });
 
   it("says a fee alone isn't covered, for a call that moves no DUSK", async () => {
     await render("send_tx", call(), { payBalance: "1000" });
-    expect(guard().textContent).toMatch(exactly("0.0025 DUSK"));
+    expect(guard().textContent).toMatch(exactly("0.008 DUSK"));
     expect(approve().disabled).toBe(true);
   });
 
   it("counts a call's amount and deposit", async () => {
     await render("send_tx", call({ amount: "2000000000", deposit: "3000000000" }), { payBalance: "4000000000" });
-    expect(guard().textContent).toMatch(exactly("1.0025 DUSK"));
+    expect(guard().textContent).toMatch(exactly("1.008 DUSK"));
   });
 
   it("checks a shielded payment against the shielded balance", async () => {
-    await render("send_tx", transfer(ADDRESS, { privacy: "shielded", gas }), { payBalance: "1000" });
+    await render("send_tx", transfer(ADDRESS, { privacy: "shielded", gas: { limit: "50000000", price: "1" } }), { payBalance: "1000" });
     expect(guard().textContent).toMatch(/shielded/i);
-    expect(guard().textContent).toMatch(exactly("1.0025 DUSK"));
+    expect(guard().textContent).toMatch(exactly("1.05 DUSK"));
   });
 
   it("says how much is missing with Hide balances on too, as it does everything a site asks you to approve", async () => {
     // As the window was once told the setting: it hides nothing of what's asked.
     await render("send_tx", transfer(BOB, { gas }), { payBalance: "1000", hideBalances: true });
-    expect(guard().textContent).toMatch(exactly("1.0025 DUSK"));
+    expect(guard().textContent).toMatch(exactly("1.008 DUSK"));
     expect(visibleText(app.querySelector(".ap-amount"))).toMatch(exactly("1 DUSK"));
     expect([app.textContent, bar().textContent].join(" ")).not.toContain("••••");
   });
@@ -1060,7 +1060,7 @@ describe("a site's request the balance can't pay", () => {
     typeInto(app.querySelector(".callout.warn input"), "MAX");
     // MAX typed, and still not enough for the fee.
     expect(approve().disabled).toBe(true);
-    expect(guard().textContent).toMatch(exactly("0.0025 DUSK"));
+    expect(guard().textContent).toMatch(exactly("0.008 DUSK"));
   });
 });
 
@@ -1087,7 +1087,7 @@ describe("a fee the site chose", () => {
   it("writes how many times over in the browser's number format", async () => {
     networkPrice("2");
     vi.stubGlobal("navigator", { ...globalThis.navigator, language: "de-DE" });
-    await render("send_tx", transfer(BOB, { gas: { limit: "2500000", price: "5" }, feeFromSite: { limit: true, price: true } }));
+    await render("send_tx", transfer(BOB, { gas: { limit: "8000000", price: "5" }, feeFromSite: { limit: true, price: true } }));
     await settle();
     expect(warned()).toBe(true);
     expect(fee()).toMatch(exactly("2,5"));
@@ -1113,7 +1113,7 @@ describe("a fee the site chose", () => {
     const said = [];
     for (const [network, price] of [["2", "2"], ["2", "1"], ["4", "5"]]) {
       networkPrice(network);
-      await render("send_tx", transfer(BOB, { gas: { limit: "2500000", price }, feeFromSite: { limit: true, price: true } }));
+      await render("send_tx", transfer(BOB, { gas: { limit: "8000000", price }, feeFromSite: { limit: true, price: true } }));
       await settle();
       expect(warned()).toBe(false);
       expect(fee()).not.toBe("");
@@ -1128,14 +1128,14 @@ describe("a fee the site chose", () => {
     await settle();
     expect(warned()).toBe(false);
     expect(fee()).toMatch(exactly("0.1 DUSK"));
-    await render("send_tx", transfer(BOB, { gas: { limit: "2500000", price: "1" }, feeFromSite: { limit: false, price: false } }));
+    await render("send_tx", transfer(BOB, { gas: { limit: "8000000", price: "1" }, feeFromSite: { limit: false, price: false } }));
     await settle();
     expect(app.querySelector(".ap-site-fee").hidden).toBe(true);
   });
 
   it("says the site chose it before the network's price is read", async () => {
     mocks.answers.DUSK_UI_GET_CACHED_GAS_PRICE = () => new Promise(() => {});
-    await render("send_tx", transfer(BOB, { gas: { limit: "2500000", price: "50" }, feeFromSite: { limit: true, price: true } }));
+    await render("send_tx", transfer(BOB, { gas: { limit: "8000000", price: "50" }, feeFromSite: { limit: true, price: true } }));
     expect(app.querySelector(".ap-site-fee").hidden).toBe(false);
     expect(fee()).not.toBe("");
     expect(warned()).toBe(false);

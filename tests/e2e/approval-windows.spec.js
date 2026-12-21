@@ -39,7 +39,7 @@ const pendingFor = (kind, params, over = {}) => ({
   permissionAccountIndex: 0,
   ...over,
 });
-const pay = { kind: "transfer", privacy: "public", to: SHOP, amount: "1000000000", memo: "Order 1042", gas: { limit: "2500000", price: "1" }, chainId: "dusk:2", nodeUrl: TESTNET, networkName: "Testnet" };
+const pay = { kind: "transfer", privacy: "public", to: SHOP, amount: "1000000000", memo: "Order 1042", gas: { limit: "8000000", price: "1" }, chainId: "dusk:2", nodeUrl: TESTNET, networkName: "Testnet" };
 
 // `held`: the page's clock stopped before the window draws, for the test to move.
 async function open(page, pending, { held = false } = {}) {
@@ -154,7 +154,7 @@ test("a Review keeps Confirm, and what stops it, in view at the popup's size as 
 
   const confirm = page.locator("#app button.btn-primary");
   const reason = page.locator(".pay-guard");
-  await expect(reason).toHaveText(exactly("0.0025 DUSK"));
+  await expect(reason).toHaveText(exactly("0.008 DUSK"));
   await expect(confirm).toBeDisabled();
   const scroller = page.locator(".panel-content");
   // It does go on under the fold.
@@ -238,9 +238,9 @@ test("a gas limit under the transaction's minimum, or a price of 0, keeps Approv
   const approve = approveButton(page);
   const error = page.locator("dusk-gas-editor .field-error").filter({ visible: true });
   await page.getByLabel("Gas limit", { exact: true }).fill("1500000");
-  await expect(error).toHaveText(exactly("2,000,000"));
+  await expect(error).toHaveText(exactly("5,500,000"));
   await expect(approve).toBeDisabled();
-  await page.getByLabel("Gas limit", { exact: true }).fill("2000000");
+  await page.getByLabel("Gas limit", { exact: true }).fill("5500000");
   await page.getByLabel("Gas price (LUX)", { exact: true }).fill("0");
   await expect(error).toHaveCount(1);
   // The floor: 1 LUX.
@@ -249,11 +249,11 @@ test("a gas limit under the transaction's minimum, or a price of 0, keeps Approv
   expect(await page.evaluate(() => window.decisions)).toEqual([]);
   await page.getByLabel("Gas price (LUX)", { exact: true }).fill("1");
   await expect(error).toHaveCount(0);
-  await expect(page.locator("dusk-gas-editor .gas-max")).toHaveText(exactly("0.002 DUSK"));
+  await expect(page.locator("dusk-gas-editor .gas-max")).toHaveText(exactly("0.0055 DUSK"));
   await page.clock.runFor(500);
   await approve.click();
   await expect.poll(() => page.evaluate(() => window.decisions.map((d) => [d.decision, d.approvedParams?.gas?.limit]))).toEqual([
-    ["approve", "2000000"],
+    ["approve", "5500000"],
   ]);
 });
 

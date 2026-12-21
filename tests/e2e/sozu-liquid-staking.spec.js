@@ -231,9 +231,9 @@ test.describe("Sozu liquid staking", () => {
     await page.getByLabel("Stake amount").fill("5000");
     await expect(page.locator(".amount-field__error")).toHaveText(/^Your public balance is [\d,.]+ DUSK short, with this fee and the fee to unstake later\.$/);
     await expect(page.getByRole("button", { name: "Review stake" })).toBeDisabled();
-    // Max keeps the fee, and the fee to unstake later: 0.005 and 0.01 DUSK.
+    // Max keeps the fee, and the fee to unstake later: 0.035 and 0.06 DUSK.
     await page.getByRole("button", { name: "Max" }).click();
-    await expect(page.getByLabel("Stake amount")).toHaveValue("4999.985");
+    await expect(page.getByLabel("Stake amount")).toHaveValue("4999.905");
 
     // Too little for any stDUSK after Sozu's fee says so; Review stays off.
     await page.getByLabel("Stake amount").fill("0.000000001");

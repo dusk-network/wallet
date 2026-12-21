@@ -24,7 +24,7 @@ describe("shield and unshield", () => {
     vi.unstubAllGlobals();
   });
 
-  // 1482.9383 DUSK public and 25 DUSK shielded; either way the fee is at most 0.05 DUSK.
+  // 1482.9383 DUSK public and 25 DUSK shielded; fees are at most 0.07 and 0.05 DUSK respectively.
   const ov = {
     nodeUrl: "https://testnet.nodes.dusk.network",
     accounts: ["acct"],
@@ -65,8 +65,8 @@ describe("shield and unshield", () => {
     const available = () => visibleText(body().querySelector(".amount-avail__text"));
     const fee = () => visibleText(body().querySelector(".amount-fee-note"));
     expect(flow()).toMatch(/public.*shielded/);
-    expect(available()).toMatch(exactly("1,482.8883 DUSK"));
-    expect(fee()).toMatch(upTo("0.05 DUSK"));
+    expect(available()).toMatch(exactly("1,482.8683 DUSK"));
+    expect(fee()).toMatch(upTo("0.07 DUSK"));
     // The other way, picked on the switch.
     body().querySelector("[role=tab][aria-selected=false]").click();
     expect(state.draft.kind).toBe(TX_KIND.UNSHIELD);
@@ -109,8 +109,8 @@ describe("shield and unshield", () => {
   });
 
   it("sets aside the fee Review starts from, with custom gas from Settings", async () => {
-    // Price 3 and the shield's own 50M limit, as the custom 2.5M is under its minimum.
-    const custom = { ...ov, customGas: { limit: "2500000", price: "3" } };
+    // Price 3 and the shield's own 70M limit, as the custom 8M is under its minimum.
+    const custom = { ...ov, customGas: { limit: "8000000", price: "3" } };
     const state = { route: "convert", draft: { kind: TX_KIND.SHIELD } };
     const show = () =>
       dom.document.body.replaceChildren(
@@ -120,13 +120,13 @@ describe("shield and unshield", () => {
         })
       );
     show();
-    expect(visibleText(body().querySelector(".amount-avail__text"))).toMatch(exactly("1,482.7883 DUSK"));
-    expect(visibleText(body().querySelector(".amount-fee-note"))).toMatch(upTo("0.15 DUSK"));
+    expect(visibleText(body().querySelector(".amount-avail__text"))).toMatch(exactly("1,482.7283 DUSK"));
+    expect(visibleText(body().querySelector(".amount-fee-note"))).toMatch(upTo("0.21 DUSK"));
     button("Max").click();
-    expect(body().querySelector("input.amount-field__input").value).toBe("1482.7883");
+    expect(body().querySelector("input.amount-field__input").value).toBe("1482.7283");
     await click(button("Review"));
     // The fee at most, and the total at most.
-    expect(reviewed()).toMatchObject({ fee: "up to 0.15 DUSK", total: "up to 1,482.9383 DUSK" });
+    expect(reviewed()).toMatchObject({ fee: "up to 0.21 DUSK", total: "up to 1,482.9383 DUSK" });
   });
 
   it("reviews the amount, the profile it moves within, and the fee, with Back and Confirm", async () => {
@@ -135,7 +135,7 @@ describe("shield and unshield", () => {
     await settle();
     // The amount, the profile's two balances it moves between, the fee at most and the total at most, with a fee of
     // your own on offer.
-    expect(reviewed()).toEqual({ amount: "1 DUSK", from: "alice.dusk · Public", to: "alice.dusk · Shielded", fee: "up to 0.05 DUSK", total: "up to 1.05 DUSK" });
+    expect(reviewed()).toEqual({ amount: "1 DUSK", from: "alice.dusk · Public", to: "alice.dusk · Shielded", fee: "up to 0.07 DUSK", total: "up to 1.07 DUSK" });
     expect(body().querySelector("details.gas-custom")).toBeTruthy();
     expect(isShown(body().querySelector(".subnav-back"))).toBe(true);
     expect(confirm().disabled).toBe(false);

@@ -4,61 +4,17 @@
 // safe enough for most interactions without scaring users with huge "max fee"
 // values.
 //
-// Values are expressed in LUX (1 LUX = 10^-9 DUSK) as decimal strings.
+// Limits are in gas units and prices in LUX per gas, both as decimal strings.
 
-import { GAS_PRICE_BUSY, GAS_PRICE_CEILING_TIMES, GAS_PRICE_MINIMUM, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, U64_MAX, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
+import { GAS_PRICE_BUSY, SHIELDED_TRANSFER_GAS, SHIELD_GAS, STAKE_GAS, SOZU_GAS as PACKAGE_SOZU_GAS, TRANSFER_GAS, U64_MAX, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
 
 import { TX_KIND } from "./constants.js";
 
-/**
- * Default gas settings by transaction kind.
- *
- * Rationale (a failed transaction, out of gas included, is charged its whole
- * limit, so defaults need clear headroom; the public, shield and staking
- * figures are gas spent on mainnet and testnet under Rusk 1.7.1, October
- * 2026):
- * - Public/Moonlight transfers: 1.81-1.87M gas used, memos included
- * - Shielded/Phoenix transfers: 10.7-11.7M gas used on testnet under 1.7.1,
- *   and ~23.7M on Rusk master (10M for PLONK verification plus ~13.7M for
- *   Merkle/Poseidon work and bookkeeping). Rusk's unreleased
- *   admission rules (rusk-private #594, not in 1.7.1) also enforce a Phoenix
- *   spend-gas admission floor of ~24M plus the transaction's data charge, so
- *   an under-gassed shielded send is rejected at submission (GasLimitTooLow)
- *   or runs out of gas mid-execution.
- * - Shield: 28.5M gas used. Unshield is a Phoenix spend, as above.
- * - Public stake: 31.2-31.3M gas used; unstake and reward withdrawal:
- *   33.0-33.2M.
- * - Shielded staking operations pay from Phoenix notes and are deliberately
- *   kept at the same conservative envelope as shielded contract calls.
- *
- * So:
- * - transfer defaults are privacy-aware: public defaults to 2.5M (1.3x the
- *   highest public transfer), shielded defaults to 50M to clear the ~24M
- *   admission floor plus data charge (~25.7M real total on data-charging
- *   networks) with margin. 50M matches the shield/unshield defaults and the
- *   CLI wallet's transfer default.
- * - shield and public staking default to 50M (1.5x to 1.8x what they
- *   spend), and unshield to the shielded transfer default.
- * - 500,000,000 for contract_call is a conservative default safety cap.
- *
- * Minimums are client-side safety floors. They are not a substitute for
- * node-side simulation/admission checks, but they prevent the wallet from
- * submitting obviously under-gassed transactions that can leave Phoenix
- * reservations stuck until mempool expiry/removal. The shielded transfer
- * floor is 30M: above that ~24M Phoenix admission floor plus data charge,
- * yet below the 50M default so an advanced user can still dial a tighter
- * manual limit. Unshield shares it. The public transfer (2M), shield
- * (30M) and public staking (35M) floors sit 5% to 12% above the highest
- * spend measured.
- *
- * The web wallet uses the same numbers; the public transfer's come from
- * @dusk-network/primitives.
- */
 /** What a Review says while the default gas price is held under a busy network's median. */
 export { GAS_PRICE_BUSY };
 
-// Until dusk-node and primitives publish feeSummary() and defaultGasPrice({ summary }).
-// Keep just the inputs to the price rule, in a form that survives extension messaging.
+// Keep validated decimals as strings until the summary crosses extension messaging.
+const PRICE_FIELDS = ["min", "median", "p50", "p75", "p90", "max", "average"];
 export function feeSummaryStats(text) {
   // The published exact parser quotes large bare integers. Check original JSON
   // types as well so those cannot stand in for quoted u64/u128 fields.
@@ -76,25 +32,41 @@ export function feeSummaryStats(text) {
     !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) || limits.block_gas === "0" ||
     !count(limits.block_transactions, exact.limits.block_transactions) || !count(limits.block_bytes, exact.limits.block_bytes) ||
     limits.block_transactions === 0 || limits.block_bytes === 0 ||
-    (prices !== null && !["min", "median", "p50", "p75", "p90", "max", "average"].every((key) => decimal(prices?.[key])))
+    (prices !== null && !PRICE_FIELDS.every((key) => decimal(prices?.[key])))
   ) throw new Error("Invalid fee summary");
 
-  const fits = s.eligible_count < limits.block_transactions &&
-    BigInt(s.eligible_gas) < BigInt(limits.block_gas) && s.eligible_bytes < limits.block_bytes;
-  return { fits, median: prices?.median ?? null, minimum: limits.min_gas_price };
+  return {
+    version: s.version,
+    tipHeight: s.tip_height,
+    admissionHeight: s.admission_height,
+    queuedCount: s.queued_count,
+    eligibleCount: s.eligible_count,
+    eligibleBytes: s.eligible_bytes,
+    eligibleGas: s.eligible_gas,
+    gasPrice: prices === null ? null : Object.fromEntries(PRICE_FIELDS.map((key) => [key, prices[key]])),
+    limits: {
+      blockTransactions: limits.block_transactions,
+      blockBytes: limits.block_bytes,
+      blockGas: limits.block_gas,
+      minGasPrice: limits.min_gas_price,
+    },
+  };
 }
 
 /** Use the eligible summary first. Older nodes supply a mempool page or just a median. */
 export function defaultGasPriceOf(stats) {
   if (stats?.summary) {
-    const { fits, median, minimum } = stats.summary;
-    // The published helper raises a ceiling below its minimum. Bound the node first.
-    const ceiling = GAS_PRICE_MINIMUM * GAS_PRICE_CEILING_TIMES;
-    if (BigInt(minimum) > ceiling) {
-      return { busy: true, ceiling, median: median === null ? null : BigInt(median), minimum: GAS_PRICE_MINIMUM, price: ceiling };
-    }
-    const rule = defaultGasPrice({ ceiling, median, minimum });
-    return fits ? { ...rule, busy: false, price: rule.minimum } : rule;
+    const { tipHeight, admissionHeight, eligibleGas, gasPrice, limits } = stats.summary;
+    return defaultGasPrice({
+      summary: {
+        ...stats.summary,
+        tipHeight: BigInt(tipHeight),
+        admissionHeight: BigInt(admissionHeight),
+        eligibleGas: BigInt(eligibleGas),
+        gasPrice: gasPrice === null ? null : Object.fromEntries(PRICE_FIELDS.map((key) => [key, BigInt(gasPrice[key])])),
+        limits: { ...limits, blockGas: BigInt(limits.blockGas), minGasPrice: BigInt(limits.minGasPrice) },
+      },
+    });
   }
   if (Array.isArray(stats?.mempool)) return defaultGasPrice({ mempool: stats.mempool });
   const median = String(stats?.median ?? "").trim();
@@ -108,13 +80,21 @@ export function defaultGasPriceOf(stats) {
  */
 export const gasStatsRead = (stats) => !!stats?.summary || Array.isArray(stats?.mempool) || /^\d+$/.test(String(stats?.median ?? "").trim());
 
+/**
+ * @dusk-network/primitives supplies the Cerberus limits and client-side
+ * floors. Typical gas spent is 4.2M for a public transfer, 42M for shield,
+ * and 46.2M, 49.3M and 55.3M for public stake, unstake and reward withdrawal.
+ * Defaults leave headroom because a failed transaction can cost its full limit.
+ * Phoenix transfers and unshield need 28.7M plus data for admission.
+ * Shielded staking keeps the wallet's conservative shielded contract limits.
+ */
 export const DEFAULT_TRANSFER_GAS_BY_PRIVACY = Object.freeze({
   public: Object.freeze({
     limit: String(TRANSFER_GAS.limit),
     price: "1",
   }),
   shielded: Object.freeze({
-    limit: "50000000",
+    limit: String(SHIELDED_TRANSFER_GAS.limit),
     price: "1",
   }),
 });
@@ -124,7 +104,7 @@ export const MIN_TRANSFER_GAS_BY_PRIVACY = Object.freeze({
     limit: String(TRANSFER_GAS.minimum),
   }),
   shielded: Object.freeze({
-    limit: "30000000",
+    limit: String(SHIELDED_TRANSFER_GAS.minimum),
   }),
 });
 
@@ -133,23 +113,23 @@ export const DEFAULT_GAS_BY_KIND = Object.freeze({
     ...DEFAULT_TRANSFER_GAS_BY_PRIVACY.public,
   }),
   [TX_KIND.SHIELD]: Object.freeze({
-    limit: "50000000",
+    limit: String(SHIELD_GAS.limit),
     price: "1",
   }),
   [TX_KIND.UNSHIELD]: Object.freeze({
-    limit: "50000000",
+    limit: String(SHIELDED_TRANSFER_GAS.limit),
     price: "1",
   }),
   [TX_KIND.STAKE]: Object.freeze({
-    limit: "50000000",
+    limit: String(STAKE_GAS.stake.limit),
     price: "1",
   }),
   [TX_KIND.UNSTAKE]: Object.freeze({
-    limit: "50000000",
+    limit: String(STAKE_GAS.unstake.limit),
     price: "1",
   }),
   [TX_KIND.WITHDRAW_REWARD]: Object.freeze({
-    limit: "50000000",
+    limit: String(STAKE_GAS.withdrawReward.limit),
     price: "1",
   }),
   [TX_KIND.CONTRACT_CALL]: Object.freeze({
@@ -168,19 +148,19 @@ export const MIN_GAS_BY_KIND = Object.freeze({
     ...MIN_TRANSFER_GAS_BY_PRIVACY.public,
   }),
   [TX_KIND.SHIELD]: Object.freeze({
-    limit: "30000000",
+    limit: String(SHIELD_GAS.minimum),
   }),
   [TX_KIND.UNSHIELD]: Object.freeze({
-    limit: "30000000",
+    limit: String(SHIELDED_TRANSFER_GAS.minimum),
   }),
   [TX_KIND.STAKE]: Object.freeze({
-    limit: "35000000",
+    limit: String(STAKE_GAS.stake.minimum),
   }),
   [TX_KIND.UNSTAKE]: Object.freeze({
-    limit: "35000000",
+    limit: String(STAKE_GAS.unstake.minimum),
   }),
   [TX_KIND.WITHDRAW_REWARD]: Object.freeze({
-    limit: "35000000",
+    limit: String(STAKE_GAS.withdrawReward.minimum),
   }),
 });
 

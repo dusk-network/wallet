@@ -8,7 +8,7 @@ import { screenShown } from "../lib/clickGuard.js";
 import { invalidateReview, txReview } from "./txReview.js";
 
 const ACCOUNT = "account-of-profile-1";
-const OWN_GAS = { limit: "5000000", price: "1" };
+const OWN_GAS = { limit: "7000000", price: "1" };
 const dusk = (n) => BigInt(n) * 1_000_000_000n;
 
 let body;
@@ -113,12 +113,12 @@ async function retryWhileLocked(t, feeLux = 2_500_000n) {
 describe("a Review's Confirm", () => {
   it("sends once for a double-click, and keeps the gas it went with on the draft", async () => {
     const t = await review({ sendTx: () => new Promise(() => {}) });
-    t.gasEditor.setGas({ limit: "3000000", price: "2" });
+    t.gasEditor.setGas({ limit: "6000000", price: "2" });
     t.confirm.click();
     await click(t.confirm);
-    expect(t.sent().map((m) => m.params.gas)).toEqual([{ limit: "3000000", price: "2" }]);
-    expect(t.draft.gas).toEqual({ limit: "3000000", price: "2" });
-    expect(t.state.sent.feeCapLux).toBe("6000000");
+    expect(t.sent().map((m) => m.params.gas)).toEqual([{ limit: "6000000", price: "2" }]);
+    expect(t.draft.gas).toEqual({ limit: "6000000", price: "2" });
+    expect(t.state.sent.feeCapLux).toBe("12000000");
   });
 
   it("ignores a click in the moment the Review comes up", async () => {
@@ -149,7 +149,7 @@ describe("a Review's Confirm", () => {
 
   it("sends nothing on gas that won't do, says why and stays on", async () => {
     const t = await review();
-    t.gasEditor.setGas({ limit: "3000000", price: "" });
+    t.gasEditor.setGas({ limit: "6000000", price: "" });
     t.confirm.disabled = false;
     await t.click();
     expect(t.sent()).toEqual([]);
@@ -160,7 +160,7 @@ describe("a Review's Confirm", () => {
   it("reads and keeps no gas when what's pressed isn't this Review any more", async () => {
     const beforeSend = vi.fn(async () => true);
     const t = await review({ onPress: () => false, beforeSend });
-    t.gasEditor.setGas({ limit: "3000000", price: "2" });
+    t.gasEditor.setGas({ limit: "6000000", price: "2" });
     await t.click();
     expect(t.draft).toEqual({});
     expect(beforeSend).not.toHaveBeenCalled();
@@ -170,9 +170,9 @@ describe("a Review's Confirm", () => {
   it("sends nothing until its last check says so, with the gas kept and Confirm off meanwhile", async () => {
     let answer;
     const t = await review({ beforeSend: () => new Promise((resolve) => (answer = resolve)) });
-    t.gasEditor.setGas({ limit: "3000000", price: "2" });
+    t.gasEditor.setGas({ limit: "6000000", price: "2" });
     await t.click();
-    expect([t.sent(), t.confirm.disabled, t.draft.gas]).toEqual([[], true, { limit: "3000000", price: "2" }]);
+    expect([t.sent(), t.confirm.disabled, t.draft.gas]).toEqual([[], true, { limit: "6000000", price: "2" }]);
     // A delayed gas-fee refresh while beforeSend is pending must not re-enable Confirm or allow a duplicate submit.
     await retryWhileLocked(t, 6_000_000n);
     expect(t.sent()).toEqual([]);
@@ -522,7 +522,7 @@ describe("a Review's Confirm", () => {
       expect(t.sent()[0].params.gas).toBeUndefined();
       return [t.state.sent.capGas, t.state.sent.feeCapLux];
     };
-    expect(await capped({ emptyGas: () => OWN_GAS })).toEqual([OWN_GAS, "5000000"]);
+    expect(await capped({ emptyGas: () => OWN_GAS })).toEqual([OWN_GAS, "7000000"]);
     // Without one, by the wallet's default for the transaction.
     const [cap, fee] = await capped({});
     expect(cap).not.toEqual(OWN_GAS);

@@ -92,7 +92,7 @@ const NAMES = {
   "listed.dusk": { ok: true, name: "listed.dusk", account: networks.testnet.display.blocklist[0].account },
 };
 
-// 177.9865 DUSK public, 25 DUSK shielded; the fee caps are 0.0025 and 0.05 DUSK.
+// 177.9865 DUSK public, 25 DUSK shielded; the fee caps are 0.008 and 0.05 DUSK.
 const overview = (over = {}) => ({
   hasVault: true,
   isUnlocked: true,
@@ -274,7 +274,7 @@ describe("send to a .dusk name with both addresses", () => {
     expect(form.picked()).toEqual(["true", "false"]);
     // The cards make the choice: no pill.
     expect(form.pill()).toBe("");
-    expect(form.balanceLine()).toEqual(saying("177.984 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9785 DUSK"));
     expect(form.review.disabled).toBe(false);
   });
 
@@ -284,8 +284,8 @@ describe("send to a .dusk name with both addresses", () => {
     typeInto(form.amount, "1");
 
     // Sending that much more must be enough: the amount and the whole fee.
-    expect(form.amountError()).toBe(shortfallText({ missingLux: 1_002_500_000n }));
-    expect(form.amountError()).toEqual(saying("1.0025 DUSK"));
+    expect(form.amountError()).toBe(shortfallText({ missingLux: 1_008_000_000n }));
+    expect(form.amountError()).toEqual(saying("1.008 DUSK"));
     expect(form.amountError()).toEqual(ONLY_PUBLIC);
   });
 
@@ -300,7 +300,7 @@ describe("send to a .dusk name with both addresses", () => {
 
     form.radios()[0].click();
     expect(form.picked()).toEqual(["true", "false"]);
-    expect(form.balanceLine()).toEqual(saying("177.984 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9785 DUSK"));
   });
 
   // Lena's and Chen's: opened with no signal, the shielded balance said 0 where it couldn't be read.
@@ -310,7 +310,7 @@ describe("send to a .dusk name with both addresses", () => {
     expect(form.pill()).toBe("Shielded");
     expect(isShown(dom.document.body.querySelector(".amount-avail"))).toBe(false);
     typeInto(form.to, ALICE.account);
-    expect(form.balanceLine()).toEqual(saying("177.984 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9785 DUSK"));
   });
 
   it("shows the pill for a pasted account or address, where it is the only sign of the transfer type", () => {
@@ -337,7 +337,7 @@ describe("send to a .dusk name with both addresses", () => {
 
     typeInto(form.to, "bob.dusk");
     expect(form.picked()).toEqual(["true", "false"]);
-    expect(form.balanceLine()).toEqual(saying("177.984 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9785 DUSK"));
 
     // A pick for bob.dusk doesn't take alice.dusk's place.
     form.radios()[1].click();
@@ -531,21 +531,21 @@ describe("what Max fills in, with Hide balances", () => {
     dom.document.body.querySelector(".amount-avail .mini-btn").click();
     // In the one field, as typed: a send being made shows its figures.
     expect(dom.document.body.querySelectorAll(".amount-field input")).toHaveLength(1);
-    expect([form.amount.value, isShown(form.amount)]).toEqual(["177.9840", true]);
+    expect([form.amount.value, isShown(form.amount)]).toEqual(["177.9785", true]);
 
     await click(form.review);
     expect(state.route).toBe("confirm");
-    expect(state.draft.amountLux).toBe("177984000000");
+    expect(state.draft.amountLux).toBe("177978500000");
     mount(state, ov);
-    expect(visibleText(dom.document.body.querySelector(".balance-amount"))).toBe("177.984 DUSK");
-    expect(feeAndTotal()).toEqual([saying("0.0025 DUSK"), saying("177.9865 DUSK")]);
-    expect(visibleText(confirmButton())).toBe("Send 177.984 DUSK");
+    expect(visibleText(dom.document.body.querySelector(".balance-amount"))).toBe("177.9785 DUSK");
+    expect(feeAndTotal()).toEqual([saying("0.008 DUSK"), saying("177.9865 DUSK")]);
+    expect(visibleText(confirmButton())).toBe("Send 177.9785 DUSK");
     expect(dom.document.body.textContent).not.toContain("••••");
 
     // Back on the form, it's there to change, as typed.
     state.route = "send";
     const back = mount(state, ov);
-    expect(back.amount.value).toBe("177.9840");
+    expect(back.amount.value).toBe("177.9785");
     typeInto(back.amount, "1");
     expect(state.draft.amountDusk).toBe("1");
   });
@@ -765,13 +765,13 @@ describe("a memo too long for the network", () => {
 });
 
 describe("send's amount", () => {
-  // Amélie's and Lena's: Send said up to 0.0025, its Review up to 0.005, the node asking 2 LUX.
+  // Amélie's and Lena's: Send said up to 0.008, its Review up to 0.016, the node asking 2 LUX.
   it("says the fee its Review will, at the node's gas price, and keeps it from Max", async () => {
     const state = newState();
     const form = mount(state, overview(), async (message) => (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "2", max: "5" } : {}));
     await type(form.to, ALICE.account);
-    expect(form.feeNote()).toEqual(saying("0.005 DUSK"));
-    expect(form.balanceLine()).toEqual(saying("177.9815 DUSK"));
+    expect(form.feeNote()).toEqual(saying("0.016 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9705 DUSK"));
 
     // Its Review: the same fee.
     typeInto(form.amount, "1");
@@ -779,7 +779,7 @@ describe("send's amount", () => {
     Object.assign(state.draft, { privacy: "public", amountLux: "1000000000" });
     mount(state, overview(), async (message) => (message.type === "DUSK_UI_GET_CACHED_GAS_PRICE" ? { min: "1", median: "2", max: "5" } : {}));
     await settle();
-    expect(feeAndTotal()).toEqual([saying("0.005 DUSK"), saying("1.005 DUSK")]);
+    expect(feeAndTotal()).toEqual([saying("0.016 DUSK"), saying("1.016 DUSK")]);
   });
 
   it("says what's available after fees, fills Max, and says under the field what's wrong", () => {
@@ -788,17 +788,17 @@ describe("send's amount", () => {
     // No recipient yet: nothing to measure against.
     expect(isShown(dom.document.body.querySelector(".amount-avail"))).toBe(false);
     typeInto(form.to, ALICE.account);
-    expect(form.balanceLine()).toEqual(saying("177.984 DUSK"));
-    expect(form.feeNote()).toEqual(saying("0.0025 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9785 DUSK"));
+    expect(form.feeNote()).toEqual(saying("0.008 DUSK"));
 
     // Max fills a fourth decimal where three would ask "1 or 1000?", so the field reads it back as it is.
     dom.document.body.querySelector(".amount-avail button").click();
-    expect(form.amount.value).toBe("177.9840");
+    expect(form.amount.value).toBe("177.9785");
     expect(form.amountError()).toBe("");
 
     typeInto(form.amount, "500");
-    expect(form.amountError()).toBe(shortfallText({ missingLux: 322_016_000_000n }));
-    expect(form.amountError()).toEqual(saying("322.016 DUSK"));
+    expect(form.amountError()).toBe(shortfallText({ missingLux: 322_021_500_000n }));
+    expect(form.amountError()).toEqual(saying("322.0215 DUSK"));
     expect(form.amountError()).toEqual(ONLY_PUBLIC);
     typeInto(form.amount, "0");
     expect(form.amountError()).toEqual(saying());
@@ -863,8 +863,8 @@ describe("send's amount", () => {
     // 2125: read as that, which is more than there is.
     choices()[1].click();
     expect([form.amount.value, choices().length]).toEqual(["2125", 0]);
-    expect(form.amountError()).toBe(shortfallText({ missingLux: 1_947_016_000_000n }));
-    expect(form.amountError()).toEqual(saying("1,947.016 DUSK"));
+    expect(form.amountError()).toBe(shortfallText({ missingLux: 1_947_021_500_000n }));
+    expect(form.amountError()).toEqual(saying("1,947.0215 DUSK"));
     expect(form.amountError()).toEqual(ONLY_PUBLIC);
     typeInto(form.amount, "2.125");
     choices()[0].click();
@@ -903,41 +903,41 @@ describe("send's amount", () => {
   });
 
   it("sets aside the fee Review starts from, with custom gas from Settings", async () => {
-    // Price 3: a public transfer keeps the custom 2.5M limit; a shielded one
-    // its own 50M, as 2.5M is under its minimum.
-    const ov = overview({ customGas: { limit: "2500000", price: "3" } });
+    // Price 3: a public transfer keeps the custom 6M limit; a shielded one
+    // its own 50M, as 6M is under its minimum.
+    const ov = overview({ customGas: { limit: "6000000", price: "3" } });
     const state = newState();
     const form = mount(state, ov);
     typeInto(form.to, "alice.dusk");
-    expect([form.balanceLine(), form.feeNote()]).toEqual([saying("177.979 DUSK"), saying("0.0075 DUSK")]);
+    expect([form.balanceLine(), form.feeNote()]).toEqual([saying("177.9685 DUSK"), saying("0.018 DUSK")]);
     form.radios()[1].click();
     expect([form.balanceLine(), form.feeNote()]).toEqual([saying("24.85 DUSK"), saying("0.15 DUSK")]);
     form.radios()[0].click();
     typeInto(form.amount, "177.98");
-    expect(form.amountError()).toBe(shortfallText({ missingLux: 1_000_000n }));
-    expect(form.amountError()).toEqual(saying("0.001 DUSK"));
+    expect(form.amountError()).toBe(shortfallText({ missingLux: 11_500_000n }));
+    expect(form.amountError()).toEqual(saying("0.0115 DUSK"));
     expect(form.amountError()).toEqual(ONLY_PUBLIC);
     dom.document.body.querySelector(".amount-avail button").click();
-    expect(form.amount.value).toBe("177.9790");
+    expect(form.amount.value).toBe("177.9685");
 
     // Review asks that fee: Max and the fee make up the whole balance.
     await click(form.review);
     expect(state.route).toBe("confirm");
     mount(state, ov);
     await settle();
-    expect(feeAndTotal()).toEqual([saying("0.0075 DUSK"), saying("177.9865 DUSK")]);
+    expect(feeAndTotal()).toEqual([saying("0.018 DUSK"), saying("177.9865 DUSK")]);
   });
 
   it("says what's available with Hide balances too, public and shielded, and how much is short", () => {
     const form = mount(newState(), overview({ hideBalances: true }));
     typeInto(form.to, "alice.dusk");
-    expect([form.balanceLine(), form.feeNote()]).toEqual([saying("177.984 DUSK"), saying("0.0025 DUSK")]);
+    expect([form.balanceLine(), form.feeNote()]).toEqual([saying("177.9785 DUSK"), saying("0.008 DUSK")]);
     form.radios()[1].click();
     expect([form.balanceLine(), form.feeNote()]).toEqual([saying("24.95 DUSK"), saying("0.05 DUSK")]);
     form.radios()[0].click();
     typeInto(form.amount, "177.99");
-    expect(form.amountError()).toBe(shortfallText({ missingLux: 6_000_000n }));
-    expect(form.amountError()).toEqual(saying("0.006 DUSK"));
+    expect(form.amountError()).toBe(shortfallText({ missingLux: 11_500_000n }));
+    expect(form.amountError()).toEqual(saying("0.0115 DUSK"));
     expect(dom.document.body.textContent).not.toContain("••••");
   });
 });
@@ -1207,16 +1207,16 @@ describe("review", () => {
     expect([isShown(guard), confirm.disabled]).toEqual([false, false]);
 
     const editor = body.querySelector("dusk-gas-editor");
-    editor.setGas({ limit: "2500000", price: "10" });
+    editor.setGas({ limit: "8000000", price: "10" });
     await settle();
-    expect(guard.textContent).toBe(shortfallText({ missingLux: 15_000_000n }));
-    expect(guard.textContent).toEqual(saying("0.015 DUSK"));
+    expect(guard.textContent).toBe(shortfallText({ missingLux: 70_000_000n }));
+    expect(guard.textContent).toEqual(saying("0.07 DUSK"));
     expect(guard.textContent).toEqual(ONLY_PUBLIC);
     expect(isShown(guard)).toBe(true);
     expect(confirm.disabled).toBe(true);
 
     // Back within it.
-    editor.setGas({ limit: "2500000", price: "1" });
+    editor.setGas({ limit: "8000000", price: "1" });
     await settle();
     expect([isShown(guard), confirm.disabled]).toEqual([false, false]);
   });
@@ -1326,7 +1326,7 @@ describe("review", () => {
     const view = review({ to: ALICE.account, privacy: "public" }, overview(), send);
     await settle();
     const body = dom.document.body;
-    expect(feeAndTotal()).toEqual([saying("0.005 DUSK"), saying("1.005 DUSK")]);
+    expect(feeAndTotal()).toEqual([saying("0.016 DUSK"), saying("1.016 DUSK")]);
 
     // A gas price of your own, under Custom fee, is what Confirm sends.
     const price = body.querySelectorAll("dusk-gas-editor input")[1];
@@ -1334,11 +1334,11 @@ describe("review", () => {
     await click(confirmButton());
     expect(view.actions.send).toHaveBeenLastCalledWith({
       type: "DUSK_UI_SEND_TX",
-      params: expect.objectContaining({ to: ALICE.account, privacy: "public", gas: { limit: "2500000", price: "1" } }),
+      params: expect.objectContaining({ to: ALICE.account, privacy: "public", gas: { limit: "8000000", price: "1" } }),
       walletId: overview().accounts[0],
       // A payment that can wait for the network, called off by its ID, with the most its fee costs.
       sendId: expect.stringMatching(/^[\w-]{8,64}$/),
-      feeCapLux: "2500000",
+      feeCapLux: "8000000",
       toName: undefined,
     });
   });
@@ -1354,19 +1354,19 @@ describe("review", () => {
     const inputs = () => dom.document.body.querySelectorAll("dusk-gas-editor input").map((input) => input.value);
     custom().open = true;
     custom().dispatchEvent(fakeEvent("toggle"));
-    typeInto(dom.document.body.querySelectorAll("dusk-gas-editor input")[0], "3000000");
+    typeInto(dom.document.body.querySelectorAll("dusk-gas-editor input")[0], "6000000");
     typeInto(dom.document.body.querySelectorAll("dusk-gas-editor input")[1], "4");
     // Drawn again, as across the layout's edge.
     mount(state, overview(), send);
     await settle();
-    expect([inputs(), custom().open]).toEqual([["3000000", "4"], true]);
-    expect(feeAndTotal()).toEqual([saying("0.012 DUSK"), saying("1.012 DUSK")]);
+    expect([inputs(), custom().open]).toEqual([["6000000", "4"], true]);
+    expect(feeAndTotal()).toEqual([saying("0.024 DUSK"), saying("1.024 DUSK")]);
 
     // Use network price: the network's again, drawn again too.
     dom.document.body.querySelector("dusk-gas-editor .gas-reset").click();
     mount(state, overview(), send);
     await settle();
-    expect(inputs()).toEqual(["2500000", "2"]);
+    expect(inputs()).toEqual(["8000000", "2"]);
   });
 
   // Marek's: the default followed the mempool's median with no ceiling, so a spammed mempool could raise every
@@ -1381,7 +1381,7 @@ describe("review", () => {
     // A median of 900 over the ceiling of 5: the ceiling, and why.
     review({ to: ALICE.account, privacy: "public" }, overview(), at("900"));
     await settle();
-    expect(feeAndTotal()).toEqual([saying("0.0125 DUSK"), saying("1.0125 DUSK")]);
+    expect(feeAndTotal()).toEqual([saying("0.04 DUSK"), saying("1.04 DUSK")]);
     expect(busy()).toBe(GAS_PRICE_BUSY);
     expect(busy()).toMatch(/\bbusy\b/i);
     // Raised to the median or over: the price is theirs, and nothing more is said.
@@ -1391,7 +1391,7 @@ describe("review", () => {
     // A median of 2: the median, nothing said.
     review({ to: ALICE.account, privacy: "public" }, overview(), at("2"));
     await settle();
-    expect([...feeAndTotal(), busy()]).toEqual([saying("0.005 DUSK"), saying("1.005 DUSK"), ""]);
+    expect([...feeAndTotal(), busy()]).toEqual([saying("0.016 DUSK"), saying("1.016 DUSK"), ""]);
   });
 
   it.each([
@@ -2735,7 +2735,7 @@ describe("a payment's amount in your own currency", () => {
 describe("a payment waiting to go out, as the network didn't answer", () => {
   // Marek's: the same send made again while the first waited offline got no word on Review. Chen's: Max and
   // Available ignored the send that waited.
-  const waiting = (over = {}) => ({ sendId: "s1", profileIndex: 0, privacy: "public", to: ALICE.account, lux: "13000000", feeLux: "2500000", memo: "Order 1044", at: Date.now() - 60_000, waiting: true, waits: true, ...over });
+  const waiting = (over = {}) => ({ sendId: "s1", profileIndex: 0, privacy: "public", to: ALICE.account, lux: "13000000", feeLux: "8000000", memo: "Order 1044", at: Date.now() - 60_000, waiting: true, waits: true, ...over });
   const draft = (over = {}) => ({ to: ALICE.account, privacy: "public", amountDusk: "0.013", amountLux: "13000000", memo: "Order 1044", ...over });
   const contacts = { loaded: true, items: [{ name: "Alice", address: ALICE.account }] };
   const text = (selector) => {
@@ -2765,28 +2765,28 @@ describe("a payment waiting to go out, as the network didn't answer", () => {
   });
 
   it("is left out of Available and Max, with its fee, which say so", () => {
-    // 177.9865 DUSK public, the fee cap 0.0025: 0.013 and its fee wait.
+    // 177.9865 DUSK public, the fee cap 0.008: 0.013 and its fee wait.
     const form = mount(newState(), overview({ waitingSends: [waiting()] }));
     typeInto(form.to, ALICE.account);
-    expect(form.balanceLine()).toEqual(saying("177.9685 DUSK"));
+    expect(form.balanceLine()).toEqual(saying("177.9575 DUSK"));
     // The fee, and that what's available is after the payments waiting.
-    expect(form.feeNote()).toEqual(saying("0.0025 DUSK"));
+    expect(form.feeNote()).toEqual(saying("0.008 DUSK"));
     expect(form.feeNote()).toMatch(/waiting/i);
     dom.document.body.querySelector(".amount-avail button").click();
-    expect(form.amount.value).toBe("177.9685");
+    expect(form.amount.value).toBe("177.9575");
 
     // Another profile's, or one not waiting any more, takes nothing.
     const other = mount(newState(), overview({ waitingSends: [waiting({ profileIndex: 1 }), waiting({ sendId: "s2", waiting: false, ended: "locked" })] }));
     typeInto(other.to, ALICE.account);
-    expect(other.balanceLine()).toEqual(saying("177.984 DUSK"));
+    expect(other.balanceLine()).toEqual(saying("177.9785 DUSK"));
     expect(other.feeNote()).not.toMatch(/waiting/i);
   });
 
   // Astra's: Send it too opened Review for the held payment, which still counted as waiting till this one went in
-  // its place: Review took its amount and fee twice, so 0.013 with its 0.0025 fee couldn't go from 0.02, and it said
+  // its place: Review took its amount and fee twice, so 0.013 with its 0.008 fee couldn't go from 0.03, and it said
   // the same payment waited, to be sent again.
   it("leaves the held payment a Review sends in its place out of what it takes, and says nothing of it as the same", () => {
-    const ov = overview({ balance: { value: "20000000" }, waitingSends: [waiting({ waits: false, held: true })] });
+    const ov = overview({ balance: { value: "30000000" }, waitingSends: [waiting({ waits: false, held: true })] });
     // As Send it too opens it (waiting.js againDraft): for this wallet, profile and network.
     const inPlace = draft({ replaces: "s1", reviewedFor: `${ov.accounts[0]} 0 ${ov.nodeUrl}` });
     mount({ route: "confirm", addressBook: contacts, draft: inPlace }, ov);
@@ -2795,7 +2795,7 @@ describe("a payment waiting to go out, as the network didn't answer", () => {
     expect(confirmButton().textContent).not.toMatch(/again/i);
     // Back on the form it came from: Available as the balance allows, the held one left out.
     const form = mount({ route: "send", addressBook: contacts, draft: inPlace }, ov);
-    expect([form.balanceLine(), text(".send-again")]).toEqual([saying("0.0175 DUSK"), ""]);
+    expect([form.balanceLine(), text(".send-again")]).toEqual([saying("0.022 DUSK"), ""]);
     // Any other payment of the account's: as before, sent again.
     mount({ route: "confirm", addressBook: contacts, draft: draft() }, ov);
     expect(confirmButton().textContent).toMatch(/again/i);

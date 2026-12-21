@@ -17,7 +17,7 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const HOSTILE = "https://hostile-node.example";
 const TESTNET = "https://testnet.nodes.dusk.network";
 const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const GAS = { limit: "2500000", price: "1" };
+const GAS = { limit: "100000000", price: "1" };
 const CONTRACT = `0x${"ab".repeat(32)}`;
 
 // The core's calls that sign: public ones run; shielded ones need real notes,
@@ -214,10 +214,12 @@ describe("the network's gas price", () => {
       [{ limits: { ...summary.limits, min_gas_price: "18446744073709551615" }, gas_price: null }, 5n, true, 1n],
       [{ limits: { ...summary.limits, min_gas_price: "5" } }, 5n, false, 5n],
       [{}, 2n, false], [{ eligible_count: 1001 }, 5n, true], [{ eligible_bytes: 1048320 }, 5n, true],
+      [{ eligible_gas: "900000000" }, 2n, false], [{ eligible_gas: "10000000000" }, 5n, true],
       [{ eligible_gas: "3000000000" }, 5n, true], [{ gas_price: null }, 2n, false],
     ]) {
       body = { ...summary, ...changes };
       const stats = JSON.parse(JSON.stringify(await engine.getCachedGasPrice({ forceRefresh: true })));
+      expect(stats.summary.eligibleGas).toBe(body.eligible_gas);
       expect(gasStatsRead(stats)).toBe(true);
       expect(defaultGasPriceOf(stats)).toEqual({ busy, price, minimum, ceiling: 5n, median: body.gas_price ? 15n : null });
       expect(await engine.getCachedGasPrice()).toEqual(stats);
@@ -237,7 +239,8 @@ describe("the network's gas price", () => {
     }
     vi.stubGlobal("fetch", async () => Response.json({ ...summary, eligible_count: 1000 }));
     const valid = await engine.getCachedGasPrice({ forceRefresh: true });
-    expect(valid.summary.fits).toBe(false);
+    const { defaultGasPriceOf } = await import("./txDefaults.js");
+    expect(defaultGasPriceOf(valid)).toMatchObject({ price: 5n, busy: true });
     for (const response of [
       ...[429, 500, 502, 503, 504].map((status) => new Response("", { status })),
       new Response("{"), new DOMException("Aborted", "AbortError"), new DOMException("Timed out", "TimeoutError"),
