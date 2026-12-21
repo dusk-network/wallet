@@ -1,3 +1,4 @@
+import { makeUiPaymentLink } from "../../lib/paymentLink.js";
 import { entropyToMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { h } from "../../lib/dom.js";
@@ -20,7 +21,7 @@ import { NETWORK_PRESETS } from "../../../shared/networkPresets.js";
 import { detectPresetId } from "../../../shared/network.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { openInPhoneBrowser } from "../../../platform/native.js";
-import { chainLabel, makePaymentLink } from "@dusk-network/protocols/payment-links";
+import { chainLabel } from "@dusk-network/protocols/payment-links";
 import { clockText } from "../../lib/time.js";
 import { readRequestLink } from "../../lib/requestLink.js";
 
@@ -147,7 +148,7 @@ function webLinkOf(url) {
   if (text.startsWith("https://")) return text;
   const link = readRequestLink(text)?.link;
   if (!link) return "";
-  return makePaymentLink({ to: link.to, amountLux: link.lux === null ? "" : String(link.lux), memo: link.memo, network: link.chainId }).https ?? "";
+  return makeUiPaymentLink({ to: link.to, amountLux: link.lux === null ? "" : String(link.lux), memo: link.memo, network: link.chainId }).https ?? "";
 }
 
 /**

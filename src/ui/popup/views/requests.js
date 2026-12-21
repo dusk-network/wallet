@@ -1,3 +1,4 @@
+import { makeUiPaymentLink } from "../../lib/paymentLink.js";
 // The requests this profile made in Receive on this network, kept on this
 // device (shared/paymentRequests.js), each marked by what came in after it
 // (app-core's matchRequests) in the words the web wallet uses: Waiting, Paid,
@@ -7,7 +8,6 @@
 // shielded too once its notes synced: one paid can be paid again.
 
 import { formatDuskPlain } from "@dusk-network/primitives";
-import { makePaymentLink } from "@dusk-network/protocols/payment-links";
 import { CLOCK_SKEW_MS, matchRequests, refundOf, sentAlready } from "@dusk-network/protocols/requests";
 
 import { amountForInput, formatDuskExact } from "../../../shared/amount.js";
@@ -443,7 +443,7 @@ export function requestsSection(ov, { state, actions, message = null, share = nu
   // A request's link, as it was copied: on the network it was made on, this one.
   const chainId = Number.isInteger(ov?.chainId) ? ov.chainId : chainIdFromNodeUrl(String(ov?.nodeUrl ?? ""));
   const linkOf = ({ lux, memo, to }) => {
-    const made = makePaymentLink({ amountLux: lux === null ? "" : String(lux), memo, network: chainId, to });
+    const made = makeUiPaymentLink({ amountLux: lux === null ? "" : String(lux), memo, network: chainId, to });
     return made.ok ? (made.https ?? made.dusk) : "";
   };
   return h("section", { class: "box receive-requests" }, [
