@@ -306,6 +306,10 @@ function webHtmlAndAssetsPlugin(base) {
 
 export default defineConfig(() => {
   const base = normalizeWebBase(process.env.DUSK_WEB_BASE);
+  const defaultNetwork = process.env.DUSK_WEB_DEFAULT_NETWORK ?? "mainnet";
+  if (!["mainnet", "testnet", "devnet"].includes(defaultNetwork)) {
+    throw new TypeError(`Invalid DUSK_WEB_DEFAULT_NETWORK: ${defaultNetwork}`);
+  }
   return {
     appType: "mpa",
     base,
@@ -322,6 +326,7 @@ export default defineConfig(() => {
     },
     define: {
       __DUSK_BACKEND__: JSON.stringify("local"),
+      __DUSK_DEFAULT_NETWORK__: JSON.stringify(defaultNetwork),
       __DUSK_TARGET__: JSON.stringify("web"),
     },
     preview: {

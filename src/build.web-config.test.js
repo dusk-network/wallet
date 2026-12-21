@@ -24,6 +24,42 @@ afterEach(() => {
 });
 
 describe("standalone build:web config", () => {
+  it.each(["mainnet", "testnet", "devnet"])("starts and resets on the %s deployment, respecting saved choices", async (name) => {
+    vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", name);
+    const defined = webConfigFactory().define.__DUSK_DEFAULT_NETWORK__;
+    expect(JSON.parse(defined)).toBe(name);
+    vi.stubGlobal("__DUSK_DEFAULT_NETWORK__", JSON.parse(defined));
+    const store = new Map();
+    vi.stubGlobal("localStorage", {
+      getItem: key => store.get(key),
+      setItem: (key, value) => store.set(key, value),
+      removeItem: key => store.delete(key),
+    });
+    vi.resetModules();
+    const { networks } = await import("@dusk-network/networks");
+    const { urls, chainId } = networks[name];
+    const expected = { nodeUrl: urls.node, proverUrl: urls.prover, archiverUrl: urls.archive };
+    const { DEFAULT_SETTINGS, getSettings, setSettings } = await import("./shared/settings.js");
+    expect(DEFAULT_SETTINGS).toMatchObject(expected);
+    expect(await getSettings()).toMatchObject({ ...expected, chainId });
+    const nodeUrl = "https://node.example";
+    await setSettings({ nodeUrl });
+    expect(await getSettings()).toMatchObject({ nodeUrl });
+    const { storagePolicies } = await import("./shared/walletReset.js");
+    const { STORAGE_KEYS } = await import("./shared/storage.js");
+    await storagePolicies().find(store => store.keys?.includes(STORAGE_KEYS.SETTINGS)).reset();
+    expect(await getSettings()).toMatchObject({ ...expected, chainId });
+  });
+
+  it("defaults only an absent deployment network to mainnet", () => {
+    vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", undefined);
+    expect(webConfigFactory().define.__DUSK_DEFAULT_NETWORK__).toBe('"mainnet"');
+    for (const bad of ["", " testnet", "Mainnet", "local", "constructor"]) {
+      vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", bad);
+      expect(() => webConfigFactory()).toThrow(TypeError);
+    }
+  });
+
   it("normalizes DUSK_WEB_BASE and rejects schemes, traversal, percent-encoding, HTML/quote chars, and whitespace", () => {
     expect(normalizeWebBase(undefined)).toBe("/");
     expect(normalizeWebBase("")).toBe("/");

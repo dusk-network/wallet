@@ -1,7 +1,6 @@
-import { networks } from "@dusk-network/networks";
 import { storage, STORAGE_KEYS } from "./storage.js";
 import { withStorageLock } from "./storageLock.js";
-import { NETWORK_PRESETS } from "./networkPresets.js";
+import { DEFAULT_ENDPOINTS, NETWORK_PRESETS } from "./networkPresets.js";
 import { detectPresetIdFromNodeUrl } from "./network.js";
 import { listedChainId, noteChainId, pinnedChainOf } from "./nodeNetwork.js";
 import { MAX_ACCOUNT_COUNT } from "./constants.js";
@@ -49,10 +48,7 @@ export function normalizeCustomGas(value) {
 }
 
 export const DEFAULT_SETTINGS = {
-  // Default to Mainnet, at its endpoints in @dusk-network/networks.
-  nodeUrl: networks.mainnet.urls.node,
-  proverUrl: networks.mainnet.urls.prover,
-  archiverUrl: networks.mainnet.urls.archive,
+  ...DEFAULT_ENDPOINTS,
   /**
    * The chain ID the node signs for (nodeNetwork.js): a network's own node's
    * from its file, without asking; another's as it gave it in /on/node/info
@@ -299,7 +295,7 @@ export function setSettings(patch) {
 }
 
 /**
- * Every setting back to its default, for a wallet reset: Mainnet's own node,
+ * Every setting back to its default, for a wallet reset: the build's own node,
  * and none of the nodes added before. The next read starts from DEFAULT_SETTINGS.
  */
 export function clearSettings() {
