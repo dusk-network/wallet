@@ -45,15 +45,25 @@ jobs:
         with:
           days: "0.5"
 
+      - name: Validate deploy package release ages
+        uses: dusk-network/.github/actions/verify-package-release-ages@ed1d64a0017f28a8b9abc85b0345763e56a4b07c
+        with:
+          days: "0.5"
+          lockfile: deploy/package-lock.json
+
       - name: Pin npm
         run: npm install --global npm@11.18.0 --ignore-scripts
         working-directory: ${{ runner.temp }}
 
       - name: Install dependencies without lifecycle scripts
-        run: npm ci --ignore-scripts
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix deploy
 
       - name: Verify registry signatures
-        run: npm audit signatures
+        run: |
+          npm audit signatures
+          cd deploy && npm audit signatures
 
       - name: Run tests
         run: npm run test:run
@@ -63,6 +73,12 @@ jobs:
 
       - name: Build Firefox extension
         run: npm run build:firefox
+
+      - name: Build and stage standalone web
+        run: |
+          DUSK_WEB_BASE=/wallet/ DUSK_WEB_DEFAULT_NETWORK=testnet npm run build:web
+          NETWORK=testnet node deploy/stage.js
+          deploy/node_modules/.bin/wrangler deploy --dry-run --env testnet
 
   typed-data-renderer:
     # The minimal core runner cannot install Chromium's system libraries.

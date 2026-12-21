@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { stage } from "../deploy/stage.js";
-import { HEADERS } from "../deploy/worker.js";
 import { WEB_PUBLIC_ROUTES } from "../src/web/routes.js";
 import { MANIFEST, readWebManifest, writeWebManifest } from "./build-web.js";
-import { attestationArgs, compareSite, fetchFrom, sourceRefs } from "./verify-web-build.js";
+import { attestationArgs, compareSite, fetchFrom, manifestsMatch, sourceRefs } from "./verify-web-build.js";
 
 const site = "https://apps.testnet.dusk.network/wallet/";
 const main = "https://apps.dusk.network/wallet/";
-const immutable = "public, max-age=31536000, immutable";
 const entries = ["index.html", "connect.html", "index.js", "connect.js", "theme-init.js", "service-worker.js",
   "exu-sandbox-worker.js", "ui.css", "notification.css", ...WEB_PUBLIC_ROUTES.map(({ path }) => path + "/index.html")];
 const hashed = ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "wallet_core-1.7.1.wasm"];
@@ -35,26 +33,13 @@ function fixture(network = "testnet") {
   return { build, dest, manifest };
 }
 
-it.each(["testnet", "devnet", "mainnet"])("stages only the %s build, with one cache rule per entry", network => {
+it.each(["testnet", "devnet", "mainnet"])("stages only the verified %s build without duplicate _headers", network => {
   const { build, dest, manifest } = fixture(network);
   expect(manifest.files[MANIFEST]).toBeUndefined();
   expect(manifest.files["index.html"]).toBe(createHash("sha256").update("page").digest("hex"));
   stage(build, dest, network);
   expect(readFileSync(join(dest, "wallet", MANIFEST))).toEqual(readFileSync(join(build, MANIFEST)));
-  const rules = readFileSync(join(dest, "_headers"), "utf8");
-  for (const [key, value] of Object.entries(HEADERS)) expect(rules).toContain(`  ${key}: ${value}\n`);
-  if (network === "mainnet") expect(rules).not.toContain("X-Robots-Tag");
-  else expect(rules).toMatch(/^\/\*\n(?:  .*\n)*  X-Robots-Tag: noindex$/m);
-
-  // Cloudflare joins all matching values. Its single splat also matches '/'.
-  const patterns = [...rules.matchAll(/^([^\s#]+)\n  Cache-Control: (.*)$/gm)];
-  const cache = path => patterns.filter(([, pattern]) =>
-    new RegExp("^" + pattern.replaceAll(".", "\\.").replace("*", ".*") + "$").test("/wallet/" + path)
-  ).map(([, , value]) => value);
-  for (const path of ["", ...entries, MANIFEST, ...WEB_PUBLIC_ROUTES.flatMap(({ path }) => [path, path + "/"])]) {
-    expect(cache(path), path).toEqual(["no-cache"]);
-  }
-  for (const path of hashed) expect(cache(path), path).toEqual([immutable]);
+  expect(existsSync(join(dest, "_headers"))).toBe(false);
 });
 
 it("refuses a missing, mismatched or stale manifest before replacing the site", () => {
@@ -84,6 +69,15 @@ it("rejects untrusted environment overrides, file paths, hashes and source metad
   ]) expect(() => readWebManifest(JSON.stringify({ ...manifest, ...patch }))).toThrow();
 });
 
+it("allows clean rebuilds across different Node/npm patch versions while rejecting file or metadata drift", () => {
+  const { manifest } = fixture();
+  expect(manifestsMatch(manifest, { ...manifest, node: "v24.99.0", npm: "11.99.0" })).toBe(true);
+  expect(manifestsMatch(manifest, { ...manifest, version: "9.9.9" })).toBe(false);
+  expect(manifestsMatch(manifest, { ...manifest, commit: "a".repeat(40) })).toBe(false);
+  expect(manifestsMatch(manifest, { ...manifest, settings: { ...manifest.settings, DUSK_WEB_DEFAULT_NETWORK: "mainnet" } })).toBe(false);
+  expect(manifestsMatch(manifest, { ...manifest, files: { ...manifest.files, "index.js": "b".repeat(64) } })).toBe(false);
+});
+
 it("checks both route spellings, query-bearing Send and exact assets without following redirects", async () => {
   const digest = createHash("sha256").update("page").digest("hex");
   const files = { "dashboard/send/index.html": digest, "connect.html": digest };
@@ -97,10 +91,10 @@ it("checks both route spellings, query-bearing Send and exact assets without fol
   await expect(compareSite(site, files, async () => new Response("wrong"))).rejects.toThrow(/differs/);
 });
 
-it("binds attestations to the gated deployment workflow, source commit and eligible refs", () => {
-  const tags = ["v1", "wallet-web-v2", "web-wallet-v1", "v1/other"];
+it("binds attestations to the gated deployment workflow, source commit and wallet-web-v* tags only", () => {
+  const tags = ["v1", "wallet-web-v2", "web-wallet-v1", "wallet-web-v2/other"];
   expect(sourceRefs(site, tags)).toEqual(["refs/heads/main"]);
-  expect(sourceRefs(main, tags)).toEqual(["refs/tags/v1", "refs/tags/wallet-web-v2"]);
+  expect(sourceRefs(main, tags)).toEqual(["refs/tags/wallet-web-v2"]);
   expect(sourceRefs("https://preview.example/", tags)).toEqual([]);
   expect(attestationArgs("file", "commit", "ref")).toEqual([
     "attestation", "verify", "file", "--repo", "dusk-network/wallet", "--signer-workflow",
@@ -110,7 +104,7 @@ it("binds attestations to the gated deployment workflow, source commit and eligi
   const workflow = readFileSync(new URL("../.github/workflows/deploy-web.yml", import.meta.url), "utf8");
   const gate = workflow.split("    if: >-")[1].split("    strategy:")[0].trim().replace(/\s+/g, " ");
   expect(gate).toBe("(github.ref == 'refs/heads/main' && vars.DEPLOY_WEB_TESTNET == 'true') || " +
-    "(github.ref_type == 'tag' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'wallet-web-v')) && vars.DEPLOY_WEB_MAINNET == 'true')");
+    "(github.ref_type == 'tag' && startsWith(github.ref_name, 'wallet-web-v') && vars.DEPLOY_WEB_MAINNET == 'true')");
   expect(workflow).toContain(`github.ref_type == 'tag' && '["mainnet"]' || '["testnet", "devnet"]'`);
   expect(workflow).toContain("subject-path: dist-web/build-manifest.json");
 });

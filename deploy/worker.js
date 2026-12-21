@@ -38,7 +38,7 @@ export default {
         },
       }]));
     }
-    if (/^\/explorer(\/|$)/.test(path)) return redirect(env.EXPLORER + path + url.search);
+    if (/^\/explorer(\/|$)/.test(path)) return env.EXPLORER ? redirect(env.EXPLORER + path + url.search) : answer(404);
     if (path !== "/wallet" && !path.startsWith(BASE)) return answer(404);
     if (env.MAINTENANCE === "true") {
       return answer(503, { "Retry-After": "300", "Content-Type": "text/plain; charset=utf-8" },
@@ -46,13 +46,13 @@ export default {
     }
 
     const rel = path.slice(BASE.length);
-    if (/^dashboard\/(?:bridge(?:\/.*)?|migrate\/?)$/.test(rel)) return redirect(env.BRIDGE + "/");
+    if (/^dashboard\/(?:bridge(?:\/.*)?|migrate\/?)$/.test(rel)) return redirect(env.BRIDGE ? env.BRIDGE + "/" : BASE);
     if (/^(?:setup(?:\/.*)?|(?:unlock|forced-logout|maintenance|wallets\/add)\/?)$/.test(rel)) return redirect(BASE);
     if (/^settings\/(?:password|check-words|remove-wallet)\/?$/.test(rel)) return redirect(BASE + "settings");
 
     const connect = path === webConnectPath(BASE);
     const page = isAllowedWebRoutePath(path, BASE);
-    if (connect && request.url.includes("?")) return answer(404);
+    if (connect && url.search) return answer(404);
     if (!page && !connect && !isAllowedBuiltWebAsset(rel)) return answer(404);
 
     if (page) url.pathname = path.replace(/\/?$/, "/index.html");
@@ -61,7 +61,8 @@ export default {
 
     const response = new Response(asset.body, asset);
     for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
-    if (page || connect) response.headers.set("Cache-Control", "no-cache");
+    const immutable = !page && !connect && (/^(?:chunks|assets)\//.test(rel) || /^wallet_core-[A-Za-z0-9._-]+\.wasm$/.test(rel));
+    response.headers.set("Cache-Control", immutable ? "public, max-age=31536000, immutable" : "no-cache");
     if (connect) response.headers.delete("Cross-Origin-Opener-Policy");
     return response;
   },

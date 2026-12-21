@@ -20,7 +20,20 @@ export function sourceRefs(site, tags) {
   const network = deployments[site]?.DUSK_WEB_DEFAULT_NETWORK;
   if (!network) return [];
   if (network !== "mainnet") return ["refs/heads/main"];
-  return tags.filter(tag => /^(?:v|wallet-web-v)[^/]*$/.test(tag)).map(tag => "refs/tags/" + tag);
+  return tags.filter(tag => /^wallet-web-v[^/]*$/.test(tag)).map(tag => "refs/tags/" + tag);
+}
+
+// Reproducibility compares the built artifacts and settings, not the verifier's
+// local Node or npm patch version.
+export function manifestsMatch(served, rebuilt) {
+  return (
+    served.commit === rebuilt.commit &&
+    served.version === rebuilt.version &&
+    served.source === rebuilt.source &&
+    served.mode === rebuilt.mode &&
+    isDeepStrictEqual(served.settings, rebuilt.settings) &&
+    isDeepStrictEqual(served.files, rebuilt.files)
+  );
 }
 
 export const attestationArgs = (file, commit, ref) => [
@@ -101,31 +114,46 @@ async function verify(args) {
   if (settings.DUSK_WEB_BASE !== url.pathname) throw new Error("Site path differs from build base");
 
   const known = () => git("for-each-ref", "--format=%(refname)", "--contains", commit, "refs/heads", "refs/remotes/origin", "refs/tags");
-  let local = false;
-  try { local = Boolean(known()); } catch { /* Ref may be newer than this clone. */ }
-  if (!local || args.includes("--attested")) git("fetch", "--quiet", "--tags", "origin");
-  if (!known()) throw new Error(`${commit} is on no known branch or tag`);
+  let refs = "";
+  try { refs = known(); } catch { /* Ref may be newer than this clone. */ }
+  if (!refs || args.includes("--attested")) {
+    git("fetch", "--quiet", "--tags", "origin");
+    refs = known();
+  }
+  if (!refs) throw new Error(`${commit} is on no known branch or tag`);
   if (args.includes("--attested")) verifyAttestation(site, commit, bytes);
 
   const dir = mkdtempSync(join(tmpdir(), "wallet-web-verify-"));
   git("-c", "core.autocrlf=false", "worktree", "add", "--quiet", "--detach", dir, commit);
   try {
+    const { engines } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const floor = engines?.npm?.match(/^>=\s*(\d+\.\d+\.\d+)$/)?.[1];
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !/^(DUSK_|VITE_|NODE_ENV$|NODE_OPTIONS$)/.test(key)));
-    const npm = (...args) => execFileSync(...npmCommand(undefined, args), {
+    const npm = (...npmArgs) => execFileSync(...npmCommand(floor, npmArgs), {
       cwd: dir, env: { ...env, ...settings }, stdio: "inherit",
     });
-    console.log(`Rebuilding ${commit} with Node ${manifest.node} and npm ${manifest.npm} required for an exact match`);
+    if (manifest.node !== process.version) {
+      console.warn(`The site was built with Node ${manifest.node}, not ${process.version}.`);
+    }
+    console.log(`Rebuilding ${commit} (${manifest.version}) in ${dir}`);
     npm("ci", "--ignore-scripts", "--no-audit", "--no-fund");
     npm("run", "build:web");
     const build = join(dir, "dist-web");
     const rebuilt = readWebManifest(readFileSync(join(build, MANIFEST)), settings);
+    if (manifest.npm !== rebuilt.npm) {
+      console.warn(`The site was built with npm ${manifest.npm}, rebuilt with npm ${rebuilt.npm}.`);
+    }
     const files = hashFiles(build);
-    if (!isDeepStrictEqual(manifest, rebuilt) || !isDeepStrictEqual(files, manifest.files)) {
+    if (!manifestsMatch(manifest, rebuilt) || !isDeepStrictEqual(files, manifest.files)) {
       throw new Error("Served manifest differs from clean build");
     }
     const count = await compareSite(site, files);
-    console.log(`All ${count} addresses match the build of ${commit}.`);
+    const containing = refs.split("\n").filter(Boolean).join(", ");
+    console.log(`All ${count} addresses match the build of ${commit} (${containing}).`);
+    if (!args.includes("--attested")) {
+      console.log("Pass --attested to also verify GitHub build provenance for this manifest.");
+    }
   } finally {
     if (args.includes("--keep")) console.log(`Kept rebuild in ${dir}`);
     else git("worktree", "remove", "--force", dir);

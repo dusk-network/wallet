@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
+import { networks } from "@dusk-network/networks";
 import worker, { HEADERS } from "../deploy/worker.js";
 import deployments from "../deploy/deployments.json" with { type: "json" };
 import { WEB_PUBLIC_ROUTES } from "../src/web/routes.js";
@@ -8,6 +9,7 @@ import { WEB_SECURITY_HEADERS } from "../src/web/site.js";
 const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url)));
 const vars = config.env.testnet.vars;
 const origin = "https://apps.testnet.dusk.network";
+const immutable = "public, max-age=31536000, immutable";
 const asset = vi.fn(async request => new Response(request.method === "HEAD" ? null : "asset", {
   headers: { "Cross-Origin-Opener-Policy": "same-origin", ETag: '"etag"' },
 }));
@@ -20,19 +22,24 @@ function strict(response, status, cache = "no-store") {
   for (const [key, value] of Object.entries(HEADERS)) expect(response.headers.get(key)).toBe(value);
 }
 
-it("runs before every asset with exact HTML handling on the existing domains", () => {
+it("runs before every asset with exact HTML handling and registry-backed hosts", () => {
   expect(config.assets).toMatchObject({ run_worker_first: true, html_handling: "none", not_found_handling: "none", binding: "ASSETS" });
   expect(HEADERS).toEqual({ ...WEB_SECURITY_HEADERS, "Strict-Transport-Security": "max-age=31536000" });
   expect(HEADERS["X-Content-Type-Options"]).toBe("nosniff");
   expect(HEADERS["Content-Security-Policy"]).toContain("connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;");
   for (const [site, settings] of Object.entries(deployments)) {
     const network = settings.DUSK_WEB_DEFAULT_NETWORK;
-    const host = new URL(site).host;
+    const net = networks[network];
+    expect(site).toBe(net.apps.wallet + "/");
     expect(config.env[network]).toMatchObject({
       name: "web-wallet-" + network,
-      routes: [{ pattern: host, custom_domain: true }],
-      vars: { NETWORK: network, MAINTENANCE: "false",
-        EXPLORER: "https://" + host.replace("apps.", "explorer."), BRIDGE: "https://" + host.replace("apps.", "bridge.") },
+      routes: [{ pattern: new URL(net.apps.wallet).host, custom_domain: true }],
+      vars: {
+        NETWORK: network,
+        MAINTENANCE: "false",
+        EXPLORER: net.apps.explorer,
+        BRIDGE: net.apps.bridge ?? "",
+      },
     });
   }
 });
@@ -59,6 +66,17 @@ it.each(["GET", "HEAD"])("serves only public routes and keeps the query for %s",
   }
 });
 
+it("sets no-cache on unhashed entries and immutable on hashed bundles and versioned wasm", async () => {
+  for (const path of ["index.js", "connect.js", "theme-init.js", "service-worker.js",
+    "exu-sandbox-worker.js", "ui.css", "notification.css", "build-manifest.json",
+    "drivers/transfer.wasm", "fonts/inter.woff2", "icons/dusk-32.png"]) {
+    strict(await ask("/wallet/" + path), 200, "no-cache");
+  }
+  for (const path of ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "wallet_core-1.7.1.wasm"]) {
+    strict(await ask("/wallet/" + path), 200, immutable);
+  }
+});
+
 it.each(["mainnet", "testnet", "devnet"])("exempts only the exact connect window on %s", async network => {
   const response = await ask("/wallet/connect.html", "GET", config.env[network].vars);
   expect(response.status).toBe(200);
@@ -73,10 +91,10 @@ it.each(["mainnet", "testnet", "devnet"])("exempts only the exact connect window
   strict(await ask("/wallet/connect.html", "GET", { ASSETS: { fetch: () => new Response(null, { status: 404 }) } }), 404);
 });
 
-it("rejects unknown pages, extension files, aliases and even empty popup queries before asset lookup", async () => {
+it("rejects unknown pages, extension files, aliases and query-bearing connect URLs before asset lookup", async () => {
   asset.mockClear();
   for (const path of ["/", "/explorers", "/walletish", "/wallet/index.html", "/wallet/dashboard/send/index.html",
-    "/wallet/connect.html?", "/wallet/connect.html?state=1", "/wallet/connect", "/wallet/connect.html/",
+    "/wallet/connect.html?state=1", "/wallet/connect", "/wallet/connect.html/",
     "/wallet/%63onnect.html", "/wallet//connect.html", "/wallet/dashboard/SEND", "/wallet/dashboard/send//",
     "/wallet/settings/unknown", "/wallet/dashboard/bridges", "/wallet/dashboard/migrate/child", "/wallet/manifest.json",
     "/wallet/popup.html", "/wallet/nope.wasm", "/wallet/nope.css", "/wallet/bad.js", "/wallet/chunks/file.js.map"]) {
@@ -87,22 +105,25 @@ it("rejects unknown pages, extension files, aliases and even empty popup queries
   for (const path of ["chunks/lost.js", "assets/lost.css", "drivers/lost.wasm"]) strict(await ask("/wallet/" + path, "GET", missing), 404);
 });
 
-it("redirects legacy routes without forwarding wallet parameters", async () => {
-  for (const { vars } of Object.values(config.env)) {
+it("redirects legacy routes without forwarding wallet parameters, falling back to /wallet/ where no bridge exists", async () => {
+  for (const { vars: envVars } of Object.values(config.env)) {
+    const bridgeTarget = envVars.BRIDGE ? envVars.BRIDGE + "/" : "/wallet/";
     for (const [location, paths] of [
-      [vars.BRIDGE + "/", ["dashboard/bridge", "dashboard/bridge/in", "dashboard/migrate"]],
+      [bridgeTarget, ["dashboard/bridge", "dashboard/bridge/in", "dashboard/migrate"]],
       ["/wallet/", ["setup", "setup/create/phrase", "unlock", "forced-logout", "maintenance", "wallets/add"]],
       ["/wallet/settings", ["settings/password", "settings/check-words", "settings/remove-wallet"]],
     ]) {
       for (const path of paths) {
         for (const suffix of ["", "/"]) {
-          const response = await ask("/wallet/" + path + suffix + "?to=alice.dusk", "GET", vars);
+          const response = await ask("/wallet/" + path + suffix + "?to=alice.dusk", "GET", envVars);
           strict(response, 302);
           expect(response.headers.get("Location")).toBe(location);
         }
       }
     }
   }
+  // Misconfigured missing EXPLORER fails closed with 404 instead of redirecting to "undefined/...".
+  strict(await ask("/explorer", "GET", { EXPLORER: "" }), 404);
 });
 
 it("keeps explorer redirects and Android statements live during maintenance", async () => {

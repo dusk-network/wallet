@@ -41,7 +41,7 @@
         "ANDROID_CERTS": "",
         "EXPLORER": "https://explorer.devnet.dusk.network",
         "NETWORK": "devnet",
-        "BRIDGE": "https://bridge.devnet.dusk.network",
+        "BRIDGE": "",
         "MAINTENANCE": "false"
       }
     },

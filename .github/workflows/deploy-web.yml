@@ -5,7 +5,7 @@ name: Deploy web
 on:
   push:
     branches: ["main"]
-    tags: ["v*", "wallet-web-v*"]
+    tags: ["wallet-web-v*"]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     if: >-
       (github.ref == 'refs/heads/main' && vars.DEPLOY_WEB_TESTNET == 'true') ||
       (github.ref_type == 'tag' &&
-       (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'wallet-web-v')) &&
+       startsWith(github.ref_name, 'wallet-web-v') &&
        vars.DEPLOY_WEB_MAINNET == 'true')
     strategy:
       fail-fast: false
