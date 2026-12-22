@@ -60,6 +60,8 @@ export function keptBalances(before, next, now = Date.now()) {
 }
 
 let overviewGeneration = 0;
+let overviewRequestSeq = 0;
+let latestOverviewSeq = 0;
 
 /**
  * Advance the overview generation so any in-flight `refreshOverview()` reply
@@ -71,6 +73,8 @@ export function invalidateOverviewReads() {
 }
 
 export async function refreshOverview(send, { force = false } = {}) {
+  const seq = ++overviewRequestSeq;
+  const gen = overviewGeneration;
   const context = state.context;
   const origin = await getActiveOrigin();
   const originChanged = origin !== state.lastOrigin;
@@ -79,10 +83,15 @@ export async function refreshOverview(send, { force = false } = {}) {
     return false;
   }
 
-  const gen = ++overviewGeneration;
+  // Bail before issuing a request or claiming latest if superseded while resolving origin.
+  if (gen !== overviewGeneration || context !== state.context || seq < latestOverviewSeq) {
+    return false;
+  }
+  latestOverviewSeq = seq;
+
   const fresh = await send({ type: "DUSK_UI_OVERVIEW", origin, route: state.route });
   // Discard stale reply if a newer overview read, lock, or context switch happened while awaiting.
-  if (gen !== overviewGeneration || context !== state.context) {
+  if (gen !== overviewGeneration || context !== state.context || seq !== latestOverviewSeq) {
     return false;
   }
   state.overview = keptBalances(state.overview, fresh);
