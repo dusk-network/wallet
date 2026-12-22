@@ -54,6 +54,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
 - Showed the shielded balance as soon as its sync ends on the web and in the app, rather than "reading…" for up to half a minute, and said when that sync failed.
 - Drew the web wallet's bridge and migration links as its other text links, tall enough to tap.
+- Said a profile was selected, in Settings and for a site, only once the wallet has switched, and why when it hasn't.
 
 ## [0.4.1] - 2026-11-24
 

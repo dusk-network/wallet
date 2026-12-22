@@ -614,6 +614,35 @@ describe("settings", () => {
     expect(new Set([before, ...asked.map(([, context]) => context)]).size).toBe(5);
   });
 
+  it.each([
+    ["the active profile", () => dom.document.body.querySelector("select#account"), "DUSK_UI_SET_ACCOUNT_INDEX", "Profile selected."],
+    [
+      "the profile a site sees",
+      () => dom.document.body.querySelectorAll("select").find((s) => accessibleName(s) === "Profile for app.example"),
+      "DUSK_UI_SET_ORIGIN_ACCOUNT",
+      "app.example now sees Profile 2.",
+    ],
+  ])("says %s changed only once it did, and goes back to what it was when the wallet refuses", async (_, select, type, done) => {
+    const view = await settings({ permissions: [{ origin: "https://app.example", walletId: ACCOUNTS[0], accountIndex: 0 }] });
+    view.actions.render.mockImplementation(async () => view.draw());
+    const pick = async () => {
+      select().value = "1";
+      select().dispatchEvent(fakeEvent("change"));
+      await settle();
+    };
+    view.actions.send.mockResolvedValueOnce({ error: { message: "Wallet locked" } });
+    await pick();
+    expect(view.actions.send).toHaveBeenLastCalledWith(expect.objectContaining({ type }));
+    expect(view.actions.showToast.mock.calls.map(([text]) => text)).toEqual(["Wallet locked"]);
+    expect(select().value).toBe("0");
+    // Read again, as a wallet that locked meanwhile asks for the unlock.
+    expect(view.actions.render).toHaveBeenLastCalledWith({ forceRefresh: true });
+
+    view.actions.showToast.mockClear();
+    await pick();
+    expect(view.actions.showToast.mock.calls.map(([text]) => text)).toEqual([done]);
+  });
+
   it("offers auto-lock after 5 or 15 minutes, or Off, and keeps a new choice through a redraw", async () => {
     const view = await settings({ autoLockTimeoutMinutes: 15 });
     const select = () => dom.document.body.querySelector("select#auto-lock");
