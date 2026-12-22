@@ -32,13 +32,17 @@ export function legacyRecords() {
   const wallets = v2?.version === 2 && Array.isArray(v2.wallets) ? v2.wallets : [];
   const valid = wallets.filter(w => sealed(w) && typeof w.id === "string" &&
     /^[a-zA-Z0-9_-]+$/.test(w.id) && !(w.id in Object.prototype) && Number.isSafeInteger(w.n) && w.n > 0);
-  return { wallets: valid, v1: sealed(v1) ? v1 : null };
+  const single = sealed(v1) ? v1 : null;
+  const invalidCount = wallets.length - valid.length +
+    Number(!single && localStorage.getItem(LOGIN) !== null) +
+    Number(localStorage.getItem(LOGIN_V2) !== null && (v2?.version !== 2 || !Array.isArray(v2.wallets)));
+  return { wallets: valid, v1: single, invalidCount };
 }
 
 export function inspectLegacyWalletState() {
   // A reset must leave the old site's keys intact without offering them again.
   if (!globalThis.localStorage || hasNativeVault() || localStorage.getItem(K.RESET_PENDING) !== null ||
-      readJson(K.WEB_SESSION)?.resetEpoch > 0) return {};
+      readJson(K.WEB_SESSION)?.resetEpoch > 0 || Number(readJson(K.TXS_EPOCH)) > 0) return {};
   const hasPasskey = localStorage.getItem("web-wallet-login-passkey") !== null;
   const { wallets, v1 } = legacyRecords();
   const hasLegacyVault = Boolean(wallets.length || v1);

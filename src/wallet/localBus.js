@@ -50,8 +50,9 @@ import {
   removeWallet,
   walletIdOf,
 } from "../shared/walletEngine.js";
+import { remainingCommand } from "../web/legacy/keys.js";
 import { legacyOverview } from "../web/legacy/state.js";
-import { importLegacyVault } from "../web/legacy/vaultImport.js";
+import { importLegacyVault, importRemaining } from "../web/legacy/vaultImport.js";
 import { createWebSessionController } from "../web/session.js";
 
 // Build-time target guard so web multi-tab coordination tree-shakes cleanly out of Tauri/extension builds.
@@ -789,8 +790,27 @@ export async function localSend(message) {
         siteWalletId: webSiteWalletId, changed: () => webSession.notifyOtherTabs(),
       });
     }
-    if (IS_WEB_BUILD && message?.type === "DUSK_UI_REMEMBER_REQUEST") {
-      return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
+    if (IS_WEB_BUILD) {
+      if (message?.type === "DUSK_UI_REMEMBER_REQUEST") {
+        return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
+      }
+      if (message?.type === remainingCommand) {
+        assertEntryOwner();
+        return await runWebOwner(async () => {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          await importRemaining(message, {
+            held: status.wallets.map(w => w.key),
+            mutate: fn => webSession.withVaultMutation("add_wallet", fn),
+            assertOwner: assertEntryOwner,
+            add: params => localEngineCall("engine_addWallet", params),
+          });
+          assertEntryOwner();
+          followHandedOver(waitingHost).catch(() => {});
+          tellPage({ type: "DUSK_UI_WALLETS_CHANGED" });
+          return { ok: true };
+        }, { notify: true, expectedSessionId: entrySession });
+      }
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_SEND_PASSWORD") {
       assertEntryOwner();

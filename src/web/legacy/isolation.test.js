@@ -9,7 +9,7 @@ for (const dir of ["dist", "dist-firefox", "dist-tauri"]) {
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       const code = readFileSync(join(dir, file), "utf8");
-      expect(code.match(/web-wallet-|@dusk-network\/kept-sends|dusk_web_legacy_migration|WEB_LEGACY_MIGRATION|legacyPendingSends|Bridge \/ Migrate/), file).toBeNull();
+      expect(code.match(/web-wallet-|@dusk-network\/kept-sends|dusk_web_legacy_migration|WEB_LEGACY_MIGRATION|legacyPendingSends|legacyLandedSends|DUSK_UI_IMPORT_REMAINING|wallet_add_remaining|Bridge \/ Migrate/), file).toBeNull();
     }
   });
 }

@@ -1,22 +1,27 @@
 import "fake-indexeddb/auto";
 import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { installPopupDom } from "../../ui/testing/fakeDom.js";
 import { memoryStorage } from "../../shared/fixtures/memoryStorage.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../../shared/storageLock.js";
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { inspectLegacyWalletState, legacyOverview, LOGIN, LOGIN_V2, readJson } from "./state.js";
 
-vi.mock("../../shared/walletEngine.js", () => ({ accountsOfMnemonic: async phrase => ["account-" + phrase.split(" ")[0]] }));
+vi.mock("../../shared/walletEngine.js", () => ({
+  addressesOfMnemonic: async phrase => ({
+    accounts: ["account-" + phrase.trim().split(" ")[0]], firstAddress: "address-" + phrase.trim().split(" ")[0],
+  }),
+}));
 
 const password = "test password";
 const first = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const second = "plastic trap symbol wealth random raven lamp health planet idea lounge direct";
 const put = (k, value) => localStorage.setItem(k, JSON.stringify(value));
 
-function seal(phrase, version) {
+function seal(phrase, version, pass = password) {
   const salt = randomBytes(32);
   const iv = randomBytes(12);
-  const key = pbkdf2Sync(password, salt, version ? 600000 : 10000, 32, "sha256");
+  const key = pbkdf2Sync(pass, salt, version ? 600000 : 10000, 32, "sha256");
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const data = Buffer.concat([cipher.update(phrase), cipher.final(), cipher.getAuthTag()]);
   return { version, salt: salt.toString("base64"), iv: iv.toString("base64"), data: data.toString("base64") };
@@ -81,7 +86,7 @@ it("opens mixed KDFs, deduplicates normalized v1 and verifies account identity b
     { ...seal(first, 1), id: "a", n: 2 }, { ...seal(second), id: "b", n: 4 },
   ] });
   put(LOGIN, seal("  " + first));
-  put("web-wallet-wallets", { wallets: { b: { walletId: "wrong" } } });
+  put("web-wallet-wallets", { wallets: { a: { walletId: "wrong" }, b: { walletId: "wrong" } } });
   await expect(migrate()).rejects.toThrow(/mismatch/);
   expect(readJson(K.VAULT_V2)).toBeNull();
   put("web-wallet-wallets", { wallets: { b: { walletId: "account-plastic" } } });
@@ -141,7 +146,7 @@ it("resumes a failed data write on next native unlock and merges only once", asy
 
   const set = localStorage.setItem;
   const fail = vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
-    if (k === K.PAYMENT_REQUESTS) throw new Error("quota");
+    if (k === K.WALLETS) throw new Error("quota");
     set(k, v);
   });
   await expect(migrate()).rejects.toThrow("quota");
@@ -168,3 +173,162 @@ it("resumes a failed data write on next native unlock and merges only once", asy
   expect(localStorage.getItem(K.ADDRESS_BOOK)).toBeNull();
   expect(readJson("web-wallet-contacts")).toEqual({ d, invalid: {} });
 }, 15000);
+
+const previous = "previous password";
+const journal = () => readJson(K.WEB_LEGACY_MIGRATION);
+
+async function remaining(previousPassword = previous, current = password) {
+  const { importRemaining } = await import("./vaultImport.js");
+  return withStorageLock(WALLET_LIFECYCLE_LOCK, () => importRemaining({ password: current, previousPassword }, {
+    held: readJson(K.VAULT_V2).wallets.map(w => w.id), mutate: fn => fn({}), assertOwner: vi.fn(), add: vi.fn(),
+  }));
+}
+
+it.each(["v1", "v2"])("imports a differently sealed %s wallet with its original storage suffix", async version => {
+  const wallets = [{ ...seal(first), id: "a", n: 1 }];
+  const other = seal(second, 1, previous);
+  if (version === "v1") put(LOGIN, other);
+  else wallets.push({ ...other, id: "b", n: 2 });
+  put(LOGIN_V2, { version: 2, wallets });
+  const sourceId = version === "v1" ? "v1-" + createHash("sha256").update(other.salt).digest("hex").slice(0, 32) : "b";
+  const suffix = version === "v1" ? "" : ":b";
+  put("web-wallet-wallets", { wallets: { [sourceId]: { name: "Savings" } } });
+  const request = { lux: "1", network: "mainnet", id: "req", to: "account-plastic", memo: "", at: 1 };
+  put("web-wallet-payment-requests" + suffix, [request]);
+  await migrate();
+  expect(journal()).toMatchObject({ stage: "complete", unopenedIds: [sourceId], migratedIds: ["a"] });
+  expect(readJson(K.PAYMENT_REQUESTS)).toBeNull();
+  await remaining();
+  const native = readJson(K.VAULT_V2).wallets;
+  expect(native).toHaveLength(2);
+  expect(native[1].iterations).toBe(900000);
+  const id = native[1].id;
+  expect(journal()).toMatchObject({
+    unopenedIds: [], migratedIds: ["a", id], suffixes: { a: ":a", [id]: suffix }, walletIds: { [id]: request.to },
+  });
+  expect(readJson(K.WALLETS).wallets[id].name).toBe("Savings");
+  expect(readJson(K.PAYMENT_REQUESTS)[request.to]).toEqual([request]);
+  expect((await migrate()).wallets.map(w => w.mnemonic)).toEqual([first, second]);
+}, 15000);
+
+it("checks both credentials against the same backoff and deduplicates phrases across passwords", async () => {
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first), id: "a", n: 1 }, { ...seal("  " + first, undefined, previous), id: "b", n: 2 },
+  ] });
+  await migrate();
+  const now = vi.spyOn(Date, "now").mockReturnValue(10000);
+  await expect(remaining("wrong")).rejects.toThrow("Incorrect password");
+  await expect(remaining()).rejects.toThrow("Too many attempts");
+  now.mockReturnValue(12000);
+  await expect(remaining(previous, "wrong")).rejects.toThrow("Incorrect password");
+  expect(readJson(K.UNLOCK_GUARD).failures).toBe(2);
+  expect(journal().unopenedIds).toEqual(["b"]);
+  now.mockReturnValue(15000);
+  await remaining();
+  expect(readJson(K.UNLOCK_GUARD)).toBeNull();
+  expect(journal().unopenedIds).toEqual([]);
+  expect(readJson(K.VAULT_V2).wallets).toHaveLength(1);
+}, 15000);
+
+it("keeps a partial addition retryable after a failed directory write", async () => {
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first), id: "a", n: 1 }, { ...seal(second, undefined, previous), id: "b", n: 2 },
+  ] });
+  await migrate();
+  const set = localStorage.setItem;
+  const fail = vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
+    if (k === K.WALLETS) throw new Error("quota");
+    set(k, v);
+  });
+  await expect(remaining()).rejects.toThrow("quota");
+  fail.mockRestore();
+  expect(journal().unopenedIds).toEqual(["b"]);
+  const vault = readJson(K.VAULT_V2);
+  expect(vault.wallets).toHaveLength(2);
+  await remaining();
+  expect(readJson(K.VAULT_V2)).toEqual(vault);
+  expect(journal().unopenedIds).toEqual([]);
+  expect(journal().suffixes[vault.wallets[1].id]).toBe(":b");
+}, 15000);
+
+it("separates invalid and mismatched entries and upgrades only verified wallets", async () => {
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first), id: "a", n: 1 }, { ...seal(second), id: "b", n: 2 }, { id: "broken", n: 3 },
+  ] });
+  put("web-wallet-wallets", { active: "b", wallets: { b: { walletId: "wrong" } } });
+  await migrate();
+  expect(journal()).toMatchObject({ invalidCount: 1, unopenedIds: [], mismatchedIds: ["b"], migratedIds: ["a"] });
+  expect(readJson(K.VAULT_V2).wallets.map(w => w.id)).toEqual(["a"]);
+  expect(readJson(K.WALLETS).active).toBe("a");
+});
+
+it("reuses the wallet number of a broken v2 copy of v1", async () => {
+  const v1 = seal(first);
+  const id = "v1-" + createHash("sha256").update(v1.salt).digest("hex").slice(0, 32);
+  put(LOGIN, v1);
+  put(LOGIN_V2, { version: 2, wallets: [{ ...seal(first, undefined, previous), id, n: 7 }] });
+  expect((await migrate()).wallets).toEqual([{ id, n: 7, mnemonic: first }]);
+  expect(journal().unopenedIds).toEqual([]);
+});
+
+it("finishes and unlocks when IndexedDB fails, recording the skipped import", async () => {
+  put(LOGIN, seal(first));
+  vi.spyOn(indexedDB, "databases").mockRejectedValue(new DOMException("store missing", "NotFoundError"));
+  const opened = await migrate();
+  expect(opened.wallets[0].mnemonic).toBe(first);
+  expect(journal()).toMatchObject({ stage: "complete", skippedImports: ["sends"] });
+  expect((await migrate()).wallets).toEqual(opened.wallets);
+});
+
+it("gates on the send policy and isolates contacts and request quota errors", async () => {
+  put(LOGIN_V2, { version: 2, wallets: [{ ...seal(first), id: "a", n: 1 }] });
+  put("web-wallet-payment-requests:a", [{ lux: "1", network: "mainnet", id: "r", to: "account-abandon", memo: "", at: 1 }]);
+  put("web-wallet-contacts", { c: { id: "c", name: "C", address: "address" } });
+  localStorage.setItem("web-wallet-send-password", "5");
+  const blocked = new Set([K.ADDRESS_BOOK, K.PAYMENT_REQUESTS, K.SEND_PASSWORD]);
+  const set = localStorage.setItem;
+  vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
+    if (blocked.has(k)) throw new Error("quota");
+    set(k, v);
+  });
+  await expect(migrate()).rejects.toThrow("quota");
+  expect(journal().stage).toBe("vault_migrated");
+  blocked.delete(K.SEND_PASSWORD);
+  await migrate();
+  expect(readJson(K.SEND_PASSWORD)).toBe("5");
+  expect(journal()).toMatchObject({ stage: "complete", skippedImports: ["contacts", "requests"] });
+});
+
+it("uses the first shielded address to recover unsuffixed v2 data without a directory", async () => {
+  const { recoveryLinks } = await import("./recovery.js");
+  installPopupDom();
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first), id: "a", n: 1 }, { ...seal(second), id: "b", n: 2 },
+  ] });
+  put("web-wallet-preferences", { userId: "address-plastic" });
+  const request = { lux: "1", network: "mainnet", id: "r", to: "account-plastic", memo: "", at: 1 };
+  put("web-wallet-payment-requests", [request]);
+  put("web-wallet-unsent-sends", [{ ...request, account: request.to }]);
+  const hash = "0x" + "a".repeat(64);
+  put("web-wallet-migrations", [{ routeId: "ethereum-to-dusk", hash }]);
+  await migrate();
+  expect(journal().suffixes).toEqual({ a: ":a", b: "" });
+  expect(readJson(K.PAYMENT_REQUESTS)).toEqual({ [request.to]: [request] });
+  expect(journal().legacyPendingSends).toMatchObject([{ id: "b", walletId: request.to }]);
+  const box = document.createElement("div");
+  box.append(...recoveryLinks({ walletKey: "b", nodeUrl: "https://nodes.dusk.network" }));
+  expect(box.querySelectorAll("a").map(a => a.getAttribute("href"))).toContain("https://bridge.dusk.network/#/transfer/" + hash);
+});
+
+it("retains the core journal even when optional payment summaries exceed quota", async () => {
+  put(LOGIN, seal(first));
+  put("web-wallet-sent-after-dont-send", { ["a".repeat(64)]: 123 });
+  const set = localStorage.setItem;
+  vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
+    if (k === K.WEB_LEGACY_MIGRATION && JSON.parse(v).legacyLandedSends?.length) throw new Error("quota");
+    set(k, v);
+  });
+  const { wallets } = await migrate();
+  expect(journal()).toMatchObject({ stage: "complete", skippedImports: ["sends"], migratedIds: [wallets[0].id] });
+  expect((await migrate()).wallets).toEqual(wallets);
+});

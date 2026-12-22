@@ -91,3 +91,17 @@ it("shows a landed payment as a dismissible Explorer notice without a retry", as
   box.querySelector("button").click();
   await vi.waitFor(() => expect(render().querySelector("section")).toBeNull());
 });
+
+it("keeps incomplete upgrades visible after dismissing an optional import failure", async () => {
+  put(K.WEB_LEGACY_MIGRATION, {
+    stage: "complete", migratedIds: ["a"], unopenedIds: ["b"], invalidCount: 1, mismatchedIds: ["c"], skippedImports: ["sends"],
+  });
+  const box = render(undefined, "another");
+  expect(box.textContent).toContain("3 previous wallets");
+  expect(box.textContent).toContain("2 wallets couldn’t be read or verified");
+  expect(box.textContent).toContain("Add wallet");
+  expect(box.textContent).toContain("sends");
+  box.querySelectorAll("button").find(b => b.textContent === "Dismiss").click();
+  await vi.waitFor(() => expect(render().textContent).not.toContain("sends"));
+  expect(render().textContent).toContain("Import remaining wallet");
+});

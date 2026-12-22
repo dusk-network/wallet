@@ -1047,6 +1047,10 @@ export async function walletIdOf(mnemonic) {
 }
 
 export async function accountsOfMnemonic(mnemonic, count = 1) {
+  return (await addressesOfMnemonic(mnemonic, count, false)).accounts;
+}
+
+export async function addressesOfMnemonic(mnemonic, count = 1, includeShielded = true) {
   const phrase = String(mnemonic ?? "").trim().replace(/\s+/g, " ");
   const { wordlist } = await import("@scure/bip39/wordlists/english");
   if (!validateMnemonic(phrase, wordlist)) throw new Error("That isn't a valid recovery phrase.");
@@ -1058,7 +1062,7 @@ export async function accountsOfMnemonic(mnemonic, count = 1) {
     while (profiles.length < Math.min(count, MAX_ACCOUNT_COUNT)) profiles.push(await pg.next());
     const accounts = profiles.map(p => p?.account?.toString?.() ?? "");
     if (accounts.some(id => !id)) throw new Error("Derived profile has no wallet ID");
-    return accounts;
+    return { accounts, firstAddress: includeShielded ? profiles[0].address.toString() : null };
   } finally {
     seed.fill(0);
   }

@@ -6,6 +6,7 @@ import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../../shared/storageLock.js";
 import { h } from "../../ui/lib/dom.js";
 import { shortAddress } from "../../ui/lib/strings.js";
+import { remainingRoute } from "./remaining.js";
 import { readJson } from "./state.js";
 
 const link = (href, text) => h("a", { class: "text-btn chain-link", href, text, target: "_blank", rel: "noopener noreferrer" });
@@ -62,13 +63,33 @@ function transfers(suffix, net) {
   return pending;
 }
 
-export function recoveryLinks(ov, hidden) {
+export function recoveryLinks(ov, hidden, { state, actions } = {}) {
   const nodes = [];
   const net = networkForNode(ov.nodeUrl);
   const bridge = !isLocalNode(ov.nodeUrl) && net?.apps?.bridge;
   if (bridge) nodes.push(link(bridge + "/", "Bridge / Migrate"));
   const journal = readJson(K.WEB_LEGACY_MIGRATION);
-  if (journal?.stage !== "complete" || !journal.migratedIds?.includes(ov.walletKey)) return nodes;
+  if (journal?.stage !== "complete") return nodes;
+  const unopened = journal.unopenedIds?.length ?? 0;
+  const unreadable = (journal.mismatchedIds?.length ?? 0) + (journal.invalidCount ?? 0);
+  const count = unopened + unreadable;
+  if (count) nodes.push(h("section", { class: "callout home-waiting" }, [
+    h("div", { class: "callout-title", text: count + (count === 1 ? " previous wallet wasn’t upgraded" : " previous wallets weren’t upgraded") }),
+    unopened ? h("p", { text: "A different password may open " + unopened + (unopened === 1 ? " wallet." : " wallets.") }) : null,
+    unopened ? h("button", {
+      type: "button", class: "text-btn", text: unopened === 1 ? "Import remaining wallet" : "Import remaining wallets",
+      onclick: () => {
+        state.route = remainingRoute;
+        actions.render();
+      },
+    }) : null,
+    unreadable ? h("p", { text: unreadable + (unreadable === 1 ? " wallet" : " wallets") +
+      " couldn’t be read or verified. Use Add wallet → Import wallet with each recovery phrase." }) : null,
+  ]));
+  if (journal.skippedImports?.length) nodes.push(callout("Some previous wallet data couldn’t be imported", [
+    h("p", { text: "Your wallet is ready. The original data is still on this device (" + journal.skippedImports.join(", ") + ")." }),
+  ], journal, "skipped:" + journal.skippedImports.join(",")));
+  if (!journal.migratedIds?.includes(ov.walletKey)) return nodes.filter(Boolean);
   const suffix = journal.suffixes?.[ov.walletKey];
   if (bridge && typeof suffix === "string") {
     const items = transfers(suffix, net);

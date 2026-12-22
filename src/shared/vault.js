@@ -806,14 +806,19 @@ export function initializeVault(password, open, beforeCommit) {
 
 /**
  * Every wallet the password opens, moving v1's vault over first.
+ * Optional additional checks share the same guard. Reset failures only
+ * after all credentials are verified.
  * @param {string} password
+ * @param {{ held?: string[], verify?: () => Promise<boolean> }} [checks]
  * @returns {Promise<{ wallets: Array<{ id: string, n: number, mnemonic: string }> }>}
  */
-export function unlockVault(password) {
+export function unlockVault(password, { held = [], verify } = {}) {
   return vaultLock(async () => {
     const p = String(password ?? "");
     const { opened, migratedV2 } = await backend().open(p);
-    if (!opened.length) throw await incorrectPassword();
+    if (!opened.length || held.some(id => !opened.some(w => w.id === id)) || (verify && !await verify())) {
+      throw await incorrectPassword();
+    }
     await resetUnlockFailures();
     const result = { wallets: opened };
     if (IS_WEB_BUILD && migratedV2) committedVaultRecords.set(result, migratedV2);

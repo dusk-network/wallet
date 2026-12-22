@@ -19,8 +19,8 @@ export function encrypted(key, text, aad) {
   return { iv: iv.toString("base64"), data: data.toString("base64") };
 }
 
-export function sealLegacy(phrase, salt, version) {
-  const key = pbkdf2Sync(TEST_PASS, salt, version ? 600000 : 10000, 32, "sha256");
+export function sealLegacy(phrase, salt, version, password = TEST_PASS) {
+  const key = pbkdf2Sync(password, salt, version ? 600000 : 10000, 32, "sha256");
   return { version, salt: salt.toString("base64"), ...encrypted(key, phrase) };
 }
 

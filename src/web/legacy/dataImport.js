@@ -1,26 +1,25 @@
 import { MAX_ACCOUNT_COUNT } from "../../shared/constants.js";
 import { isObject, keyedStore } from "../../shared/keyedStore.js";
 import { isRequest, MAX_REQUESTS, sameRequest, trimmed } from "../../shared/paymentRequests.js";
-import { setSettings } from "../../shared/settings.js";
 import { STORAGE_KEYS as K, storage } from "../../shared/storage.js";
-import { accountsOfMnemonic } from "../../shared/walletEngine.js";
+import { addressesOfMnemonic } from "../../shared/walletEngine.js";
 import { normalizeWalletName } from "../../shared/wallets.js";
 import { importSends } from "./sends.js";
 import { readJson } from "./state.js";
 
-// A v1-only wallet predates the directory and always used unsuffixed keys.
 export const suffixOf = (id, legacy) => !id || id === legacy ? "" : ":" + id;
 
-export async function verifiedProfiles(wallets) {
+export async function verifiedProfiles(wallets, journal = {}) {
   const dir = readJson("web-wallet-wallets");
-  const profiles = [];
+  const userId = readJson("web-wallet-preferences")?.userId;
+  const profiles = [], mismatchedIds = [];
   for (const { id, mnemonic } of wallets) {
     const old = dir?.wallets?.[id];
-    const count = Array.isArray(old?.accounts) ? old.accounts.length : 0;
-    const accounts = await accountsOfMnemonic(mnemonic, Math.min(MAX_ACCOUNT_COUNT, Math.max(2, count)));
+    const { accounts, firstAddress } = await addressesOfMnemonic(mnemonic, MAX_ACCOUNT_COUNT, Boolean(userId));
     const walletId = accounts[0];
     if (old?.walletId && old.walletId !== walletId) {
-      throw new Error("Wallet account mismatch. Check your recovery phrase before restoring.");
+      mismatchedIds.push(id);
+      continue;
     }
     const name = typeof old?.name === "string" ? normalizeWalletName(old.name) : "";
     const names = {};
@@ -30,12 +29,19 @@ export async function verifiedProfiles(wallets) {
         if (label) names[i] = label;
       });
     }
-    profiles.push({
-      id, walletId, accounts, count, names, name, active: dir?.active === id,
-      suffix: suffixOf(id, dir?.legacy ?? (id.startsWith("v1-") ? id : "")),
-    });
+    profiles.push({ id, walletId, accounts, firstAddress, names, name, active: dir?.active === id });
   }
-  return profiles;
+  if (!profiles.length && mismatchedIds.length && !journal.migratedIds) {
+    throw new Error("Wallet account mismatch. Check your recovery phrase before restoring.");
+  }
+  // The old directory takes precedence. A missing directory can be rebuilt
+  // from the first shielded address saved in preferences.
+  const legacy = Object.values(journal.suffixes ?? {}).includes("") ? null :
+    profiles.find(p => p.id === dir?.legacy) ??
+    profiles.find(p => userId && p.firstAddress === userId) ??
+    profiles.find(p => p.id.startsWith("v1-"));
+  for (const profile of profiles) profile.suffix = suffixOf(profile.id, legacy?.id);
+  return { profiles, mismatchedIds };
 }
 
 async function directory(profiles) {
@@ -53,7 +59,6 @@ async function directory(profiles) {
     }
     if (Object.keys(all).length) return save(all);
   });
-  if (active.count > 2) await setSettings({ accountCount: Math.min(active.count, MAX_ACCOUNT_COUNT) });
 }
 
 async function contacts() {
@@ -82,8 +87,7 @@ async function requests({ walletId, suffix }) {
   });
 }
 
-// Every merge is restartable. Only unlock the matching native vault, and
-// leave the journal pending on any error (especially a send-limit write).
+// Only the matching native vault can resume a pending policy or directory write.
 export async function finishImport(wallets, profiles) {
   const journal = readJson(K.WEB_LEGACY_MIGRATION);
   if (journal?.version !== 1 || journal.stage !== "vault_migrated") return;
@@ -91,15 +95,54 @@ export async function finishImport(wallets, profiles) {
   if (!Array.isArray(ids) || ids.length !== wallets.length || !wallets.every(w => ids.includes(w.id))) {
     throw new Error("Could not verify the wallet upgrade.");
   }
-  profiles ??= await verifiedProfiles(wallets);
+  profiles ??= (await verifiedProfiles(wallets)).profiles;
+  if (profiles.length !== wallets.length) throw new Error("Could not verify the wallet upgrade.");
   const limit = localStorage.getItem("web-wallet-send-password");
   if (limit !== null && localStorage.getItem(K.SEND_PASSWORD) === null) {
     await storage.set({ [K.SEND_PASSWORD]: /^\d+$/.test(limit) ? limit : "0" });
   }
-  await directory(profiles);
-  await contacts();
-  for (const profile of profiles) await requests(profile);
-  const sends = await importSends(profiles);
-  const suffixes = Object.fromEntries(profiles.map(p => [p.id, p.suffix]));
-  await storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...journal, stage: "complete", suffixes, ...sends } });
+  await mergeProfiles(journal, profiles);
+}
+
+export async function mergeProfiles(journal, profiles) {
+  if (profiles.length) await directory(profiles);
+  const skipped = new Set(journal.skippedImports);
+  async function optional(name, work) {
+    try {
+      return await work();
+    } catch {
+      skipped.add(name);
+    }
+  }
+  const suffixes = { ...journal.suffixes };
+  const walletIds = { ...journal.walletIds };
+  const migratedIds = new Set(journal.migratedIds);
+  for (const { id, walletId, suffix } of profiles) {
+    suffixes[id] = suffix;
+    walletIds[id] = walletId;
+    migratedIds.add(id);
+  }
+  const complete = { ...journal, stage: "complete", migratedIds: [...migratedIds], suffixes, walletIds };
+  // Reserve the core journal before optional writes can fill the origin's
+  // quota. If interrupted here, Home can still explain what may be missing.
+  const save = (data, names) => storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...data, skippedImports: [...names] } });
+  if (!profiles.length) return save(complete, skipped);
+  const fallback = new Set([...skipped, "contacts", "requests", "sends"]);
+  await save(complete, fallback);
+  await optional("contacts", contacts);
+  for (const profile of profiles) await optional("requests", () => requests(profile));
+  const sends = await optional("sends", () => importSends(profiles));
+  if (sends) {
+    const next = { ...complete };
+    for (const key of ["legacyPendingSends", "legacyLandedSends"]) {
+      next[key] = [...(journal[key] ?? []), ...sends[key]];
+    }
+    try {
+      await save(next, skipped);
+      return;
+    } catch {
+      skipped.add("sends");
+    }
+  }
+  await save(complete, skipped).catch(() => {}); // The reserved notice still stands.
 }

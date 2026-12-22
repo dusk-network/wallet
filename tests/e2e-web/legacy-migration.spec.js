@@ -162,3 +162,52 @@ test("two tabs racing to upgrade leave one verified owner and a single vault", a
   }).toEqual([{ ready: "false", revocations: ["other_tab"] }, { ready: "true", revocations: [] }]);
   expect(await page.evaluate(() => JSON.parse(localStorage.dusk_vault_v2).wallets.length)).toBe(1);
 });
+
+test("imports a second wallet with a different previous password into the current session", async ({ page }) => {
+  const previous = "OtherPass123!";
+  await page.evaluate(({ wallets, dir }) => {
+    localStorage.setItem("web-wallet-login-v2", JSON.stringify({ version: 2, wallets }));
+    localStorage.setItem("web-wallet-wallets", JSON.stringify(dir));
+  }, {
+    wallets: [
+      { id: a, n: 1, ...sealLegacy(TEST_MNEMONIC, randomBytes(32), 1) },
+      { id: b, n: 2, ...sealLegacy(OTHER, randomBytes(32), 1, previous) },
+    ],
+    dir: { active: a, wallets: { [a]: { name: "Expenses" }, [b]: { name: "Savings" } } },
+  });
+  const before = await legacySnapshot(page);
+  await page.reload();
+  await unlockWallet(page);
+  expect(await page.evaluate(() => JSON.parse(localStorage.dusk_web_legacy_migration_v1))).toMatchObject({
+    migratedIds: [a], unopenedIds: [b],
+  });
+  await page.getByRole("button", { name: "Import remaining wallet" }).click();
+  await page.getByLabel("Previous wallet password").fill(previous);
+  await page.getByLabel("Current Dusk Wallet password").fill(TEST_PASS);
+  await page.getByRole("button", { name: "Import wallets" }).click();
+  await expect(page.locator(".chip-wallet")).toHaveText("Expenses");
+  await expect(page.getByText(/wasn’t upgraded/)).toHaveCount(0);
+  await page.locator("#header-actions .account-chip").click();
+  await page.locator(".acct-menu-wallet").filter({ hasText: "Savings" }).getByRole("menuitemradio").first().click();
+  await expect(page.locator(".chip-wallet")).toHaveText("Savings");
+  await page.reload();
+  await unlockWallet(page);
+  await expect(page.locator(".chip-wallet")).toHaveText("Savings");
+  expect(await legacySnapshot(page)).toEqual(before);
+});
+
+test("Forgot password restores from the legacy unlock screen and keeps previous data", async ({ page }) => {
+  await page.evaluate(v => localStorage.setItem("web-wallet-login", JSON.stringify(v)), sealLegacy(TEST_MNEMONIC, randomBytes(32)));
+  const before = await legacySnapshot(page);
+  await page.reload();
+  await page.getByText("Forgot password?").click();
+  await page.getByLabel("Word 1", { exact: true }).fill(TEST_MNEMONIC);
+  const next = "Replacement123!";
+  for (const field of await page.locator('#app input[type="password"]').all()) await field.fill(next);
+  await page.getByRole("button", { name: "Restore wallet" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-wallet-ready", "true");
+  await page.reload();
+  await expect(page.getByText(/unlock and upgrade/)).toHaveCount(0);
+  await unlockWallet(page, next);
+  expect(await legacySnapshot(page)).toEqual(before);
+});

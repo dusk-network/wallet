@@ -335,7 +335,7 @@ export function homeView(ov, { state, actions } = {}) {
         actionBar,
       ]),
       // Payments from Send waiting for the network, and those that weren't sent.
-      ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden) : []),
+      ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden, { state, actions }) : []),
       waitingSection(ov, { state, actions }),
       // Activity first, then the assets, as on a bank app's home.
       recentActivitySection(ov, { state, actions }),
@@ -456,7 +456,7 @@ function homeDesk(ov, { state, actions, hidden, label, total, parts, shieldStatu
   const rail = activityRail(ov, { state, actions });
   return [
     h("div", { class: rail.classList.contains("is-folded") ? "home-desk is-folded" : "home-desk" }, [
-      h("div", { class: "home-main" }, [h("h1", { class: "sr-only", text: "Dusk Wallet" }), hero, homeActions, ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden) : []), waiting, cards, ...sections].filter(Boolean)),
+      h("div", { class: "home-main" }, [h("h1", { class: "sr-only", text: "Dusk Wallet" }), hero, homeActions, ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden, { state, actions }) : []), waiting, cards, ...sections].filter(Boolean)),
       rail,
     ]),
   ];
