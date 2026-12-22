@@ -326,27 +326,38 @@ export function installKeyboardRoom({ win = globalThis.window } = {}) {
       markSideways(el);
     });
   };
+  let pressEnds = 0;
   const finishPress = () => {
+    clearTimeout(pressEnds);
     if (!pressingOther) return;
     pressingOther = false;
-    setTimeout(() => markSideways(doc.activeElement), 0);
+    markSideways(doc.activeElement);
+  };
+  const pressEnding = (wait) => () => {
+    if (!pressingOther) return;
+    clearTimeout(pressEnds);
+    pressEnds = setTimeout(finishPress, wait);
   };
   // A field tapped, focused already or not: its keyboard may come now.
   // Tapping a control while sideways defers restoring top chrome until after
-  // pointerup/click so focusout does not shift the button away mid-tap.
+  // click (on touch, pointerup fires before mousedown/focusout/click) so
+  // focusout does not shift the button away mid-tap.
   doc.addEventListener(
     "pointerdown",
     (e) => {
       if (isTyped(e.target)) {
+        clearTimeout(pressEnds);
         pressingOther = false;
         noteTapped(win);
       } else if (root?.hasAttribute?.("data-typing-sideways")) {
+        clearTimeout(pressEnds);
         pressingOther = true;
       }
     },
     true
   );
-  win.addEventListener?.("pointerup", finishPress, true);
+  win.addEventListener?.("pointerup", pressEnding(500), true);
+  win.addEventListener?.("click", pressEnding(0), true);
   win.addEventListener?.("pointercancel", finishPress, true);
   win.addEventListener?.("blur", finishPress);
   doc.addEventListener("focusin", (e) => {
@@ -404,6 +415,7 @@ export function installKeyboardRoom({ win = globalThis.window } = {}) {
   return {
     reset() {
       before = null;
+      clearTimeout(pressEnds);
       pressingOther = false;
       // The field typed in goes with its screen, which tells nothing as it does.
       markSideways(null);

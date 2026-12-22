@@ -5884,6 +5884,10 @@ button.chain-link.text-btn--inline:not(:disabled):hover {
   --strip-height: 0px;
 }
 
+:root[data-typing-sideways] body.page--full .panel-header {
+  position: static;
+}
+
 /* =======================================================
    Desktop pages: the full view from 861 px (src/ui/lib/layout.js draws
    them there; the popup, the approval window and a phone keep their column)

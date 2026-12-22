@@ -72,3 +72,39 @@ test("mobile upgrade, payment link, recovery notices, navigation and reset", asy
   expect(await legacySnapshot(page)).toEqual(before);
   assertCleanLogs("mobile", logs);
 });
+
+test("landscape touch tap unlocks on first tap across phone widths", async ({ page }) => {
+  const logs = watchPageErrors(page);
+  const { width, height } = page.viewportSize();
+  // Exercise both <=860px (iPhone 14: 844x390) and >860px (Pixel 7: 915x412) landscape widths.
+  const landscape = { width: width < 400 ? 844 : 915, height: Math.min(width, height) };
+  await page.setViewportSize(landscape);
+  await page.addInitScript(() => {
+    Object.defineProperty(ScreenOrientation.prototype, "type", { configurable: true, get: () => "landscape-primary" });
+  });
+  await page.route(/\.dusk\.network\//, r => r.abort());
+  await page.goto(BASE_URL);
+  await expect(page.getByRole("button", { name: /Import wallet/i })).toBeVisible();
+  await seedLegacyWallets(page);
+  await page.reload();
+
+  const pwd = page.locator("#unlock-password");
+  await expect(pwd).toBeVisible();
+  await pwd.fill(TEST_PASS);
+  await expect.poll(() => page.evaluate(() => document.documentElement.hasAttribute("data-typing-sideways"))).toBe(true);
+  // Header must scroll away (not stick over the focused field) at landscape widths >860px too.
+  await expect.poll(() => page.evaluate(() => {
+    const p = document.getElementById("unlock-password")?.getBoundingClientRect();
+    const h = document.querySelector(".panel-header")?.getBoundingClientRect();
+    return Boolean(p && p.top >= 0 && (!h || h.bottom <= p.top + 1 || h.height === 0));
+  })).toBe(true);
+
+  const unlock = page.getByRole("button", { name: "Unlock", exact: true });
+  await expect(unlock).toBeInViewport();
+  const box = await unlock.boundingBox();
+  expect(box).toBeTruthy();
+  // Real touch tap exercises WebKit touch order (pointerup -> touchend -> mousedown -> focusout -> click).
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.locator("body")).toHaveAttribute("data-wallet-ready", "true", { timeout: 45_000 });
+  assertCleanLogs("mobile-landscape-touch", logs);
+});

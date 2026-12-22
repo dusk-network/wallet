@@ -59,7 +59,37 @@ describe("keyboard room sideways handling", () => {
 
     dom.window.dispatchEvent(fakeEvent("pointerup", { target: button }));
     expect(root.hasAttribute("data-typing-sideways")).toBe(true);
-    vi.runAllTimers();
+    dom.window.dispatchEvent(fakeEvent("click", { target: button }));
+    expect(root.hasAttribute("data-typing-sideways")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(root.hasAttribute("data-typing-sideways")).toBe(false);
+
+    // Touch order (WebKit/iOS): pointerdown -> pointerup -> mousedown -> focusout -> click.
+    input.focus();
+    dom.document.dispatchEvent(fakeEvent("focusin", { target: input }));
+    expect(root.hasAttribute("data-typing-sideways")).toBe(true);
+
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { target: button }));
+    dom.window.dispatchEvent(fakeEvent("pointerup", { target: button }));
+    // Compatibility mouse/focusout arrives asynchronously after pointerup; must stay deferred until click.
+    vi.advanceTimersByTime(50);
+    button.focus();
+    dom.document.dispatchEvent(fakeEvent("focusout", { target: input, relatedTarget: button }));
+    expect(root.hasAttribute("data-typing-sideways")).toBe(true);
+    dom.window.dispatchEvent(fakeEvent("click", { target: button }));
+    expect(root.hasAttribute("data-typing-sideways")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(root.hasAttribute("data-typing-sideways")).toBe(false);
+
+    // If no click ever follows pointerup (e.g. a cancelled drag), the fallback timer still clears.
+    input.focus();
+    dom.document.dispatchEvent(fakeEvent("focusin", { target: input }));
+    dom.document.dispatchEvent(fakeEvent("pointerdown", { target: button }));
+    dom.window.dispatchEvent(fakeEvent("pointerup", { target: button }));
+    button.focus();
+    dom.document.dispatchEvent(fakeEvent("focusout", { target: input, relatedTarget: button }));
+    expect(root.hasAttribute("data-typing-sideways")).toBe(true);
+    vi.advanceTimersByTime(500);
     expect(root.hasAttribute("data-typing-sideways")).toBe(false);
 
     // A non-pointer blur (e.g. dismissing the keyboard) still clears synchronously.
