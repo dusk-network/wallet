@@ -1924,13 +1924,16 @@ describe("a request for another network", () => {
   });
 
   it.each([
-    ["typed", (state, form) => typeInto(form.to, BOB.account), BOB.account],
-    ["typed and taken out again", (state, form) => [BOB.account, ""].forEach((value) => typeInto(form.to, value)), ""],
-    ["chosen from a contact's page", (state) => (state.draft = { ...state.draft, to: BOB.account }), BOB.account],
-  ])("leaves the link it refused out for good once another recipient is %s", (_way, choose, to) => {
+    ["typed", (state, form) => typeInto(form.to, BOB.account), [BOB.account, "", ""]],
+    ["typed and taken out again", (state, form) => [BOB.account, ""].forEach((value) => typeInto(form.to, value)), ["", "", ""]],
+    ["chosen from a contact's page", (state) => (state.draft = { ...state.draft, to: BOB.account }), [BOB.account, "", ""]],
+    ["replaced by a typed amount", (_state, form) => typeInto(form.amount, "5"), ["", "5", ""]],
+    ["replaced by a typed memo", (_state, form) => typeInto(form.memo, "Coffee"), ["", "", "Coffee"]],
+    ["replaced by a typed and cleared amount", (_state, form) => ["5", ""].forEach((value) => typeInto(form.amount, value)), ["", "", ""]],
+  ])("leaves the link it refused out for good once another payment is %s", (_way, choose, expected) => {
     const state = forMainnet();
     choose(state, mount(state));
-    expect(holds(state, mount(state, MAINNET))).toEqual([to, "", ""]);
+    expect(holds(state, mount(state, MAINNET))).toEqual(expected);
   });
 
   it("can't be confirmed, however it reached Review", () => {

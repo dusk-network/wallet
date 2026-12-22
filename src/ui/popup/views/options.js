@@ -235,6 +235,7 @@ export function optionsView(ov, { state, actions } = {}) {
     try {
       const response = await actions?.send?.(message);
       if (response?.error) throw new Error(response.error.message ?? failed);
+      if (response?.ok !== true) throw new Error(failed);
       actions?.showToast?.(done);
     } catch (e) {
       actions?.showToast?.(e?.message ?? String(e), 2500);

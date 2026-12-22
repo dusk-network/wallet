@@ -101,7 +101,9 @@ export function sendFormView(ov, { state, actions } = {}) {
   // fills in with it (refusedDraft) once the wallet is on its network, unless
   // another recipient was chosen meanwhile.
   const refused = state.draft?.refusedDraft;
-  if (refused && !state.draft.to && !chainMismatchText(refused.requestChainId, ov?.nodeUrl)) state.draft = refused;
+  if (refused && !state.draft.to && !state.draft.amountDusk && !state.draft.memo && !chainMismatchText(refused.requestChainId, ov?.nodeUrl)) {
+    state.draft = refused;
+  }
   if (state.draft?.requestChainId && chainMismatchText(state.draft.requestChainId, ov?.nodeUrl)) {
     state.draft = { ...refusedRequest(state.draft), amountDusk: "", memo: "", refusedDraft: state.draft };
   }
@@ -362,6 +364,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   const typedOver = (name) => {
     const d = state.draft;
     if (Array.isArray(d?.carried)) d.carried = d.carried.filter((each) => each !== name);
+    if (d?.refusedDraft) d.refusedDraft = undefined;
   };
   sayRefused({ chainId: state.draft?.refusedChainId, problem: state.draft?.refusedProblem });
   sayFilled(state.draft?.filledFrom);

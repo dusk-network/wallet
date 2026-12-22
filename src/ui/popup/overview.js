@@ -71,6 +71,7 @@ export function invalidateOverviewReads() {
 }
 
 export async function refreshOverview(send, { force = false } = {}) {
+  const context = state.context;
   const origin = await getActiveOrigin();
   const originChanged = origin !== state.lastOrigin;
 
@@ -78,10 +79,10 @@ export async function refreshOverview(send, { force = false } = {}) {
     return false;
   }
 
-  const gen = overviewGeneration;
+  const gen = ++overviewGeneration;
   const fresh = await send({ type: "DUSK_UI_OVERVIEW", origin, route: state.route });
-  // Discard stale reply if a lock or context switch happened while awaiting.
-  if (gen !== overviewGeneration) {
+  // Discard stale reply if a newer overview read, lock, or context switch happened while awaiting.
+  if (gen !== overviewGeneration || context !== state.context) {
     return false;
   }
   state.overview = keptBalances(state.overview, fresh);

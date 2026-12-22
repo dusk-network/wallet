@@ -1584,18 +1584,50 @@ describe("a page opened from its tab", () => {
     expect(t.state.needsRefresh).toBe(false);
   });
 
-  it("stays on the tab pressed last, whichever read comes in last", async () => {
-    const { held, answer } = holding();
-    const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, answer, { nav: true });
-    held.on = true;
+  it("stays on the tab pressed last and keeps the newer overview when reads finish out of order", async () => {
+    const replies = [];
+    const t = await popupOn(
+      "home",
+      { addressBook: { loaded: true, items: [] } },
+      (message) => (replies.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => replies.push(resolve)) : undefined),
+      { nav: true }
+    );
+    replies.on = true;
     await open(t, "activity");
-    await open(t, "contacts");
-    expect([held.length, title(t)]).toEqual([2, "Contacts"]);
-    for (const read of held.splice(0).reverse()) {
-      read();
-      await flush();
-      expect([t.state.route, title(t)]).toEqual(["contacts", "Contacts"]);
-    }
+    await open(t, "home");
+    expect([replies.length, title(t)]).toEqual([2, "Dusk Wallet"]);
+
+    // Second read resolves first with a newer profile & balance; first read resolves late with stale data.
+    const newer = { ...t.open, selectedAccountIndex: 1, balance: { value: "2750000000000" } };
+    const stale = { ...t.open, selectedAccountIndex: 0, balance: { value: "900000000000" } };
+    replies[1](newer);
+    await flush();
+    expect([t.state.route, t.state.overview.selectedAccountIndex, t.app.querySelector(".balance-amount").textContent]).toEqual(["home", 1, "2,750 DUSK"]);
+
+    replies[0](stale);
+    await flush();
+    expect([t.state.route, t.state.overview.selectedAccountIndex, t.app.querySelector(".balance-amount").textContent]).toEqual(["home", 1, "2,750 DUSK"]);
+  });
+
+  it("discards an in-flight overview read after a context switch without clearing needsRefresh", async () => {
+    const { switchContext } = await import("./context.js");
+    const replies = [];
+    const t = await popupOn(
+      "activity",
+      { addressBook: { loaded: true, items: [] } },
+      (message) => (replies.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => replies.push(resolve)) : undefined),
+      { nav: true }
+    );
+    replies.on = true;
+    await open(t, "home");
+    expect(replies.length).toBe(1);
+
+    switchContext(t.state);
+    t.state.needsRefresh = true;
+    replies[0]({ ...t.open, selectedAccountIndex: 1, balance: { value: "900000000000" } });
+    await flush();
+    expect(t.state.overview.balance.value).toBe("1500000000000");
+    expect(t.state.needsRefresh).toBe(true);
   });
 });
 
