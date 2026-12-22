@@ -2689,20 +2689,25 @@ function setShieldedStatus(patch = {}) {
   return state.shielded.status;
 }
 
+// How the wallet's pages are told: over the extension's messages, unless the host has its own way (localBus.js).
+let tellPages = (message) => runtimeSendMessage(message, { allowLastError: true }).catch(() => {});
+
+/** @param {(message: object) => void} hook */
+export function setShieldedStatusHook(hook) {
+  tellPages = hook;
+}
+
 function broadcastShieldedStatus(reason = "") {
-  // Best-effort UI push for extension pages (popup/full view).
+  // Best-effort UI push for the wallet's pages (popup/full view).
   try {
-    runtimeSendMessage(
-      {
-        type: "DUSK_UI_SHIELDED_STATUS",
-        reason,
-        status: getShieldedStatus(),
-        walletId: getWalletId(),
-        networkKey: getNetworkKey(),
-        profileIndex: getSelectedProfileIndex(),
-      },
-      { allowLastError: true }
-    ).catch(() => {});
+    tellPages({
+      type: "DUSK_UI_SHIELDED_STATUS",
+      reason,
+      status: getShieldedStatus(),
+      walletId: getWalletId(),
+      networkKey: getNetworkKey(),
+      profileIndex: getSelectedProfileIndex(),
+    });
   } catch {
     // ignore
   }
@@ -3127,6 +3132,8 @@ export async function startShieldedSync({ force = false } = {}) {
         if (epoch !== state.shielded.epoch || e instanceof StaleShieldedEpochError) return;
         setShieldedStatus({
           state: "error",
+          // What was kept, not the preview: a page tries again at once only after a scan that got further.
+          cursorBookmark: lastBookmark.toString(),
           lastError: e?.message ? String(e.message) : String(e),
         });
         broadcastShieldedStatus("error");

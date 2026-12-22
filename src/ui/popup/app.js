@@ -981,18 +981,18 @@ function scheduleArrivalCheck(ov) {
 
 // --- Runtime pushes (from background) --------------------------------------
 let txStatusListenerInstalled = false;
-let lastShieldedStatusKey = "";
 let shieldedStatusRefreshTimer = null;
 
+// What a scan came to. How far a failed one had read ahead isn't part of it:
+// one that fails the same way each time is news once, not a read and another
+// try on every failure.
 function shieldedStatusKey(status) {
   if (!status || typeof status !== "object") return "";
   try {
     return JSON.stringify({
       state: status.state ?? "",
-      progress: Math.round(Number(status.progress ?? 0) * 1000) / 1000,
       notes: Number(status.notes ?? 0) || 0,
       cursorBookmark: String(status.cursorBookmark ?? ""),
-      cursorBlock: String(status.cursorBlock ?? ""),
       lastError: String(status.lastError ?? ""),
     });
   } catch {
@@ -1162,8 +1162,8 @@ function installTxStatusListener() {
 
         if (msg?.type === "DUSK_UI_SHIELDED_STATUS") {
           const nextKey = shieldedStatusKey(msg.status);
-          if (nextKey && nextKey === lastShieldedStatusKey) return;
-          lastShieldedStatusKey = nextKey;
+          const shown = () => shieldedStatusKey(state.overview?.shieldedSync) === nextKey;
+          if (nextKey && shown()) return;
 
           // Shielded sync finished (or status changed) in offscreen.
           // Trigger an overview refresh so the UI updates without requiring
@@ -1182,6 +1182,8 @@ function installTxStatusListener() {
           if (shieldedStatusRefreshTimer) clearTimeout(shieldedStatusRefreshTimer);
           shieldedStatusRefreshTimer = setTimeout(() => {
             shieldedStatusRefreshTimer = null;
+            // An overview read since says so itself, its balance read after it.
+            if (state.overview?.shieldedSync !== msg.status && shown()) return;
             refreshOverview(send, { force: true })
               .then(() => render())
               .catch(() => {});

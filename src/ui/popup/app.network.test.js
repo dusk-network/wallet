@@ -1,6 +1,7 @@
 import { restoreDom } from "../test-helpers/dom.js";
-import { warmPopup } from "../test-helpers/popup.js";
-import { ACCOUNT } from "../test-helpers/wallet.js";
+import { mountPopupApp, warmPopup } from "../test-helpers/popup.js";
+import { ACCOUNT, makeOverview } from "../test-helpers/wallet.js";
+import { WALLET_MESSAGE_EVENT } from "../../shared/constants.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -230,5 +231,77 @@ describe("money coming in while the wallet shows", () => {
     } finally {
       view.state.route = "options";
     }
+  });
+});
+
+describe("a shielded scan that ends while Home shows", () => {
+  const idle = { state: "idle", progress: 0, notes: 0, cursorBookmark: "0", cursorBlock: "0", lastError: "" };
+  const done = { ...idle, state: "done", progress: 1, cursorBookmark: "9", cursorBlock: "90" };
+  const failed = { ...idle, state: "error", progress: 0.3, cursorBookmark: "5", cursorBlock: "50", lastError: "Node did not provide notes" };
+
+  // Home as `shielded.sync` has it, pushed to as the extension is, or as the web and the app are.
+  async function home(platform, sync) {
+    const shielded = { sync };
+    const read = () => makeOverview({ balance: { value: "1" }, shieldedBalance: { value: "0", spendable: "0" }, shieldedSync: { ...shielded.sync }, txs: [] });
+    const t = await mountPopupApp(installPopupDom(), {
+      initial: { route: "home", addressBook: { loaded: true, items: [] } },
+      browser: platform === "extension" ? {} : undefined,
+      answer: async ({ type }) => (type === "DUSK_UI_OVERVIEW" ? (shielded.held ? new Promise((resolve) => (shielded.answer = () => resolve(read()))) : read()) : {}),
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const reads = t.asked("DUSK_UI_OVERVIEW").length;
+    const tell = (status) => {
+      shielded.sync = status;
+      const message = { type: "DUSK_UI_SHIELDED_STATUS", status: { ...status } };
+      if (platform === "extension") t.deliver(message);
+      else t.dom.window.dispatchEvent(new CustomEvent(WALLET_MESSAGE_EVENT, { detail: message }));
+    };
+    return Object.assign(t, {
+      shielded,
+      tell,
+      push: async (status) => {
+        tell(status);
+        await vi.advanceTimersByTimeAsync(600);
+      },
+      reads: () => t.asked("DUSK_UI_OVERVIEW").length - reads,
+      row: () => visibleText(t.app),
+    });
+  }
+
+  describe.each(["extension", "web and app"])("%s", (platform) => {
+    it("shows the 0 it came to, read once however often it's said", async () => {
+      const t = await home(platform, idle);
+      expect(t.row()).toMatch(/reading…/i);
+      await t.push(done);
+      expect(t.row()).not.toMatch(/reading…|Syncing/i);
+      expect(t.reads()).toBe(1);
+      await t.push(done);
+      expect(t.reads()).toBe(1);
+    });
+
+    it("says it failed, and reads again only for one that got further", async () => {
+      const t = await home(platform, idle);
+      await t.push(failed);
+      expect(t.row()).toContain("Sync failed");
+      expect(t.reads()).toBe(1);
+      // The try that read began fails the same way, having read ahead another distance.
+      await t.push({ ...failed, progress: 0.7, cursorBlock: "70" });
+      expect(t.reads()).toBe(1);
+      await t.push({ ...failed, cursorBookmark: "8" });
+      expect(t.reads()).toBe(2);
+    });
+
+    it("isn't read again when the overview under way says it itself", async () => {
+      const t = await home(platform, idle);
+      t.shielded.held = true;
+      const drawn = t.render({ forceRefresh: true });
+      await vi.advanceTimersByTimeAsync(0);
+      t.tell(done);
+      t.shielded.answer();
+      await drawn;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(t.reads()).toBe(1);
+      expect(t.row()).not.toMatch(/reading…|Syncing/i);
+    });
   });
 });

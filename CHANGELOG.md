@@ -48,6 +48,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Kept a pending or queued transaction's nonce reserved and detected consecutive pending sends even beyond the first 100 mempool entries by querying `mempoolTx(hash)` directly and reading `next_nonce` from account status.
 - Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
 - Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
+- Showed the shielded balance as soon as its sync ends on the web and in the app, rather than "reading…" for up to half a minute, and said when that sync failed.
 
 ## [0.4.1] - 2026-11-24
 

@@ -64,7 +64,9 @@ async function readBalances({ engineCall, configure, sync, fallbackSync = null }
     data.shieldedError = data.balanceError;
     return data;
   }
-  await sync(data.shieldedSync).catch(() => {});
+  const synced = (await sync(data.shieldedSync).catch(() => null))?.status;
+  // A follow-up scan that only just began doesn't take back what the last one came to: its own end is pushed.
+  if (synced && !(synced.state === "syncing" && ["done", "error"].includes(data.shieldedSync?.state))) data.shieldedSync = synced;
   try {
     await configure?.();
     const balance = await engineCall("dusk_getShieldedBalance");

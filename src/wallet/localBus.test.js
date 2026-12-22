@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import vaults from "../shared/fixtures/vault-v1.json";
 
-const engine = vi.hoisted(() => ({ sendTransaction: vi.fn(), resendSend: vi.fn(), handedOverTx: vi.fn(() => null), rebroadcastTx: vi.fn(), unlocked: true, generation: 1, wallet: "wallet A", key: "", held: [], addFails: false, switchFails: false, checkpoints: [], handedOver: new Set(), balance: null, balanceRead: null }));
+const engine = vi.hoisted(() => ({ sendTransaction: vi.fn(), resendSend: vi.fn(), handedOverTx: vi.fn(() => null), rebroadcastTx: vi.fn(), unlocked: true, generation: 1, wallet: "wallet A", key: "", held: [], addFails: false, switchFails: false, checkpoints: [], handedOver: new Set(), balance: null, balanceRead: null, shielded: null, afterSync: null }));
 
 // The engine's contacts key for the unlocked wallet, made as walletEngine.js
 // makes it: from its seed (here, a hash of its phrase), at its own place.
@@ -112,7 +112,8 @@ vi.mock("../shared/walletEngine.js", () => ({
     if (!engine.balance) throw new TypeError("Failed to fetch");
     return { nonce: 4n, value: engine.balance };
   },
-  getShieldedStatus: () => ({ state: "done", progress: 1, notes: 0 }),
+  // What the last shielded scan came to, and what a sync leaves it at, where a test says (`engine.shielded`, `engine.afterSync`).
+  getShieldedStatus: () => ({ ...(engine.shielded ?? { state: "done", progress: 1, notes: 0 }) }),
   getShieldedBalance: async () => ({ value: 0n, spendable: 0n }),
   sendTransaction: engine.sendTransaction,
   // A payment from Send called off unless it was handed over, as walletEngine.js settles it.
@@ -133,7 +134,13 @@ vi.mock("../shared/walletEngine.js", () => ({
   // Execution is never seen here, unless a test says when (`engine.executed`).
   waitTxExecuted: () => engine.executed?.promise ?? new Promise(() => {}),
   waitTxRemoved: () => new Promise(() => {}),
-  startShieldedSync: vi.fn(async () => {}),
+  startShieldedSync: vi.fn(async () => {
+    engine.shielded = engine.afterSync ?? engine.shielded;
+    return { started: false, status: { ...engine.shielded } };
+  }),
+  setShieldedStatusHook: (hook) => {
+    engine.shieldedStatusHook = hook;
+  },
 }));
 
 // The phone's notices, as the app's Kotlin would answer: allowed or not, and what was asked.
@@ -202,6 +209,8 @@ beforeEach(() => {
   engine.handedOver = new Set();
   engine.balance = null;
   engine.balanceRead = null;
+  engine.shielded = null;
+  engine.afterSync = null;
   statusChecks.nodeAnswers = true;
 });
 
@@ -936,6 +945,39 @@ describe("the balance in the app", () => {
     await forgetKeptBalances();
     const none = await localSend({ type: "DUSK_UI_OVERVIEW" });
     expect([none.balance, none.balanceStale]).toEqual([null, undefined]);
+  });
+});
+
+describe("the shielded balance on the web and in the app", () => {
+  const idle = { state: "idle", progress: 0, notes: 0, lastError: "" };
+  const syncing = { ...idle, state: "syncing" };
+  const done = { ...idle, state: "done", progress: 1, cursorBookmark: "7" };
+  const failed = { ...idle, state: "error", lastError: "Cannot read chain height" };
+
+  // It said "idle", so "reading…", till the page's next look half a minute on.
+  it.each([
+    ["is the 0 it's synced to at the first read, not one still to be read", idle, done, done],
+    ["is still being read as its first scan goes on", idle, syncing, syncing],
+    ["says a scan that couldn't start failed", idle, failed, failed],
+    // Each read tries again: "syncing" would hide the failure, and have the page read every 1.2 seconds.
+    ["goes on saying the last scan failed as the next one begins", failed, syncing, failed],
+    ["stays as synced as the next scan begins", done, syncing, done],
+    ["says it's synced once a try after a failure is", failed, done, done],
+  ])("%s", async (_, before, after, shown) => {
+    const { localSend } = await import("./localBus.js");
+    engine.balance = 1n;
+    engine.shielded = before;
+    engine.afterSync = after;
+    await expect(localSend({ type: "DUSK_UI_OVERVIEW" })).resolves.toMatchObject({ shieldedSync: shown, shieldedBalance: { value: "0", spendable: "0" } });
+  });
+
+  it("tells the page how a scan in the background ended, synced or failed, and not that one is still to start", async () => {
+    await import("./localBus.js");
+    const told = vi.fn();
+    vi.stubGlobal("window", { dispatchEvent: told });
+    const messages = [idle, done, failed].map((status) => ({ type: "DUSK_UI_SHIELDED_STATUS", status }));
+    for (const message of messages) engine.shieldedStatusHook(message);
+    expect(told.mock.calls.map(([event]) => [event.type, event.detail])).toEqual(messages.slice(1).map((message) => ["dusk-wallet-message", message]));
   });
 });
 

@@ -741,6 +741,31 @@ describe("walletEngine", () => {
     } finally { ahead.resolve(); notes.mockRestore(); query.mockRestore(); }
   });
 
+  it("tells its host how a scan ended, a failed one with the place it kept, not the one it had read ahead to", async () => {
+    await prepareReviewCache(12n);
+    const told = [];
+    engine.setShieldedStatusHook((message) => told.push(message));
+    const scan = (chunks) => vi.spyOn(AddressSyncer.prototype, "notes").mockImplementationOnce(async function () {
+      const event = new Event("synciteration");
+      Object.defineProperty(event, "detail", { value: { bookmarks: { current: 11n }, blocks: { current: 100n }, progress: 0.9 } });
+      return new ReadableStream({ start: (controller) => {
+        for (const position of chunks) controller.enqueue([[new Map()], { bookmark: position, blockHeight: 100n }]);
+        this.dispatchEvent(event);
+        controller.close();
+      } });
+    });
+    const notes = scan([10n]);
+    try {
+      await engine.startShieldedSync();
+      await vi.waitFor(() => expect(told).toHaveLength(1));
+      expect(told[0]).toMatchObject({ type: "DUSK_UI_SHIELDED_STATUS", walletId: WALLET_ID, status: { state: "error", cursorBookmark: "11", lastError: "Node did not provide notes through the scan target" } });
+      scan([11n]);
+      await engine.startShieldedSync();
+      await vi.waitFor(() => expect(told).toHaveLength(2));
+      expect(told[1].status).toMatchObject({ state: "done", cursorBookmark: "12", lastError: "" });
+    } finally { notes.mockRestore(); }
+  });
+
   it("rejects scan data when the captured chain anchor changes mid-scan", async () => {
     await prepareReviewCache(11n);
     const network = await engine.ensureNetwork();

@@ -50,6 +50,7 @@ vi.mock("../shared/walletEngine.js", () => ({
       "rebroadcastTx",
       "lastOwnNonce",
       "setHandOverHook",
+      "setShieldedStatusHook",
       "walletAccountsOf",
       "waitTxExecuted",
       "waitTxRemoved",
