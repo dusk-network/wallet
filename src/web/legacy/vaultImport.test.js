@@ -360,24 +360,33 @@ it("reserves dir.legacy across multi-password batches so an opened v1 wallet can
   expect(readJson(K.PAYMENT_REQUESTS)).toEqual({ "account-plastic": [unsuffixedReq] });
 });
 
-it("aborts remaining-wallet async writes if ownership is revoked mid-import", async () => {
+it("aborts remaining-wallet async writes if ownership is revoked before WAITING_SENDS or contacts save", async () => {
   const { importRemaining } = await import("./vaultImport.js");
+  const { ACCOUNT } = await import("../../ui/test-helpers/wallet.js");
   put(LOGIN_V2, { version: 2, wallets: [
     { ...seal(first), id: "a", n: 1 },
     { ...seal(second, 1, "second-pass"), id: "b", n: 2 },
   ] });
   put("web-wallet-unsent-sends:b", [{
-    id: "send-1", account: "account-plastic", to: "account-abandon", lux: "10", memo: "", network: "mainnet", at: 1,
+    id: "send-1", account: "account-plastic", to: ACCOUNT, lux: "10", memo: "", network: "mainnet", at: 1,
   }]);
   await migrate();
 
   let owned = true;
-  // Simulate external localStorage.clear() + ownership loss during async IndexedDB scan.
-  vi.stubGlobal("indexedDB", {
-    databases: async () => {
+  // Hold the per-send lock asynchronously, then revoke ownership AFTER the send
+  // record is classified (right before WAITING_SENDS.edit saves).
+  const get = localStorage.getItem;
+  vi.spyOn(localStorage, "getItem").mockImplementation(k => {
+    if (k === K.WAITING_SENDS && owned) {
       owned = false;
       localStorage.clear();
-      return [];
+      return null;
+    }
+    return get(k);
+  });
+  vi.stubGlobal("navigator", {
+    locks: {
+      request: async (name, optsOrFn, maybeFn) => (typeof optsOrFn === "function" ? optsOrFn : maybeFn)({ name }),
     },
   });
   await expect(importRemaining(

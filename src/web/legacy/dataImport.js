@@ -51,9 +51,10 @@ export async function verifiedProfiles(wallets, journal = {}) {
   return { profiles, mismatchedIds };
 }
 
-async function directory(profiles) {
+async function directory(profiles, guard = () => {}) {
   const active = profiles.find(p => p.active) ?? profiles[0];
   await keyedStore(K.WALLETS).edit((current, save) => {
+    guard();
     const wallets = { ...current.wallets };
     for (const { id, walletId, accounts, name } of profiles) {
       wallets[id] ??= { walletId, accounts, ...(name && { name }) };
@@ -61,6 +62,7 @@ async function directory(profiles) {
     return save({ active: current.active || active.id, wallets });
   });
   await keyedStore(K.ACCOUNT_NAMES).edit((all, save) => {
+    guard();
     for (const { walletId, names } of profiles) {
       if (Object.keys(names).length) all[walletId] = { ...names, ...all[walletId] };
     }
@@ -68,22 +70,29 @@ async function directory(profiles) {
   });
 }
 
-async function contacts() {
+async function contacts(guard = () => {}) {
   const encrypted = Object.entries(readJson("web-wallet-encrypted-contacts") ?? {}).filter(([key, r]) =>
     /^[0-9a-f]{64}$/.test(key) && r?.v === 1 && typeof r.iv === "string" && typeof r.data === "string");
   if (encrypted.length) {
-    await keyedStore(K.CONTACTS).edit((current, save) => save({ ...Object.fromEntries(encrypted), ...current }));
+    await keyedStore(K.CONTACTS).edit((current, save) => {
+      guard();
+      return save({ ...Object.fromEntries(encrypted), ...current });
+    });
   }
   if (localStorage.getItem(K.ADDRESS_BOOK) !== null) return;
   const plain = Object.entries(readJson("web-wallet-contacts") ?? {}).filter(([, c]) =>
     isObject(c) && ["id", "name", "address"].every(k => typeof c[k] === "string"));
-  if (plain.length) await storage.set({ [K.ADDRESS_BOOK]: Object.fromEntries(plain) });
+  if (plain.length) {
+    guard();
+    await storage.set({ [K.ADDRESS_BOOK]: Object.fromEntries(plain) });
+  }
 }
 
-async function requests({ walletId, suffix }) {
+async function requests({ walletId, suffix }, guard = () => {}) {
   const old = readJson("web-wallet-payment-requests" + suffix);
   if (!Array.isArray(old) || !old.length) return;
   await keyedStore(K.PAYMENT_REQUESTS).edit((all, save) => {
+    guard();
     const list = Array.isArray(all[walletId]) ? all[walletId].filter(isRequest) : [];
     for (const item of old.slice(0, MAX_REQUESTS).filter(isRequest)) {
       const match = sameRequest(list, item);
@@ -112,20 +121,7 @@ export async function finishImport(wallets, profiles) {
 }
 
 export async function mergeProfiles(journal, profiles, guard = () => {}) {
-  guard();
-  if (profiles.length) await directory(profiles);
-  const skipped = new Set(journal.skippedImports);
   const abort = Symbol("abort");
-  async function optional(name, work) {
-    guard();
-    try {
-      return await work();
-    } catch (error) {
-      if (error?.[abort]) throw error;
-      guard();
-      skipped.add(name);
-    }
-  }
   const fencedGuard = () => {
     try {
       guard();
@@ -134,6 +130,19 @@ export async function mergeProfiles(journal, profiles, guard = () => {}) {
       throw error;
     }
   };
+  fencedGuard();
+  if (profiles.length) await directory(profiles, fencedGuard);
+  const skipped = new Set(journal.skippedImports);
+  async function optional(name, work) {
+    fencedGuard();
+    try {
+      return await work();
+    } catch (error) {
+      if (error?.[abort]) throw error;
+      fencedGuard();
+      skipped.add(name);
+    }
+  }
   const suffixes = { ...journal.suffixes };
   const walletIds = { ...journal.walletIds };
   const migratedIds = new Set(journal.migratedIds);
@@ -152,8 +161,8 @@ export async function mergeProfiles(journal, profiles, guard = () => {}) {
   if (!profiles.length) return save(complete, skipped);
   const fallback = new Set([...skipped, "contacts", "requests", "sends"]);
   await save(complete, fallback);
-  await optional("contacts", () => { fencedGuard(); return contacts(); });
-  for (const profile of profiles) await optional("requests", () => { fencedGuard(); return requests(profile); });
+  await optional("contacts", () => contacts(fencedGuard));
+  for (const profile of profiles) await optional("requests", () => requests(profile, fencedGuard));
   const sends = await optional("sends", () => importSends(profiles, fencedGuard));
   if (sends) {
     const next = { ...complete };
