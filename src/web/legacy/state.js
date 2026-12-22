@@ -71,3 +71,29 @@ export function legacyOverview() {
   if (state.passwordlessDetected) return { restoreNotice: "To restore your previous passwordless wallet, import your recovery phrase and set a new password." };
   return {};
 }
+
+export function previousWalletResetNotice() {
+  if (localStorage.getItem(LOGIN) === null && localStorage.getItem(LOGIN_V2) === null) return "";
+  const remaining = readJson(K.WEB_LEGACY_MIGRATION)?.unopenedIds?.length;
+  return " Data from the previous web wallet stays on this device and won’t reopen automatically after reset." +
+    (remaining ? " Wallets you haven’t upgraded won’t be offered again after reset." : "") +
+    " To erase the previous data completely, clear this site’s data in your browser.";
+}
+
+export function forgetMigration(walletId) {
+  const journal = readJson(K.WEB_LEGACY_MIGRATION);
+  if (!journal?.walletIds) return;
+  const { walletIds, suffixes } = journal;
+  for (const [id, account] of Object.entries(walletIds)) {
+    if (account !== walletId) continue;
+    delete walletIds[id];
+    delete suffixes[id];
+    journal.migratedIds = journal.migratedIds.filter(key => key !== id);
+    const pending = new Set(journal.legacyPendingSends?.filter(s => s.id === id).map(s => s.sendId));
+    for (const list of ["legacyPendingSends", "legacyLandedSends"]) {
+      if (journal[list]) journal[list] = journal[list].filter(send => send.id !== id);
+    }
+    journal.dismissed = journal.dismissed?.filter(key => !pending.has(key) && !key.startsWith(id + ":") && !key.startsWith("landed:" + id + ":"));
+    localStorage.setItem(K.WEB_LEGACY_MIGRATION, JSON.stringify(journal));
+  }
+}

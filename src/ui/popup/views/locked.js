@@ -40,7 +40,9 @@ export function lockedView({ state, actions } = {}) {
   });
   // This form is reused across overview refreshes. Another tab can finish
   // the upgrade while this one is still waiting for a password.
-  const upgrade = IS_WEB_BUILD ? h("p", { class: "auth-note", role: "status" }) : null;
+  const upgrade = IS_WEB_BUILD ? h("p", {
+    class: "auth-note", role: "status", text: state?.overview?.upgradeNotice || "", hidden: !state?.overview?.upgradeNotice,
+  }) : null;
   const updateNotice = (text) => {
     if (upgrade) {
       upgrade.textContent = state?.overview?.upgradeNotice || "";
