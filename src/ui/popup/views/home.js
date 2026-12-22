@@ -20,7 +20,6 @@ import { lastReadText, whenAtText } from "./txRow.js";
 import { CANCEL_FAILED_TEXT, NOT_SENT_CHOSEN_TEXT, UNCLEAR_TEXT, WENT_ALREADY_TEXT, appLeaveText, reasonText } from "./sent.js";
 import { isTauriRuntime } from "../../../platform/runtime.js";
 import { isPhone } from "../../lib/device.js";
-
 import { recoveryLinks } from "../../../web/legacy/recovery.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";

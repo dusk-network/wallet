@@ -4,7 +4,7 @@ import { chainIdForChoice } from "../shared/networkStatus.js";
 import { clearAllPermissions } from "../shared/permissions.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../shared/storageLock.js";
 import { recheckTx } from "../shared/txReconcile.js";
-import { checkResetPassword, loadVault, unlockVault } from "../shared/vault.js";
+import { checkResetPassword, loadVault, unlockVault as unlockNativeVault } from "../shared/vault.js";
 import { beginReset, finishReset } from "../shared/walletReset.js";
 import { getWalletDirectory } from "../shared/wallets.js";
 import { walletOverview } from "./overview.js";
@@ -47,7 +47,8 @@ async function unlock(message, host) {
   const current = await host.getEngineStatusStrict();
   if (current?.isUnlocked) return { ok: true, accounts: await host.alreadyOpen(current) };
   const snapshot = host.beforeUnlock?.();
-  const opened = await (host.unlockVault ?? unlockVault)(message.password);
+  const unlockVault = host.unlockVault ?? unlockNativeVault;
+  const opened = await unlockVault(message.password);
   const claim = host.verified?.(snapshot, opened);
   await host.ensureEngineConfigured();
   const { active } = await getWalletDirectory().catch(() => ({}));

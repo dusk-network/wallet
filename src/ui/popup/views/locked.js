@@ -38,7 +38,14 @@ export function lockedView({ state, actions } = {}) {
     text: state?.lockNotice || "",
     hidden: !state?.lockNotice,
   });
+  // This form is reused across overview refreshes. Another tab can finish
+  // the upgrade while this one is still waiting for a password.
+  const upgrade = IS_WEB_BUILD ? h("p", { class: "auth-note", role: "status" }) : null;
   const updateNotice = (text) => {
+    if (upgrade) {
+      upgrade.textContent = state?.overview?.upgradeNotice || "";
+      upgrade.hidden = !upgrade.textContent;
+    }
     const next = String(text ?? "");
     lockNotice.textContent = next;
     lockNotice.hidden = !next;
@@ -159,8 +166,7 @@ export function lockedView({ state, actions } = {}) {
     [
       h("div", { class: "auth-page" }, [
         lockNotice,
-        ...(IS_WEB_BUILD && state?.overview?.upgradeNotice
-          ? [h("p", { class: "auth-note", role: "status", text: state.overview.upgradeNotice })] : []),
+        upgrade,
         h("div", { class: "row" }, [pwd, errLine]),
         btn,
         fingerBtn,

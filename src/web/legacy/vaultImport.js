@@ -1,8 +1,8 @@
 import { base64ToBytes, decryptMnemonicWithKey, deserializeEncryptInfo, utf8ToBytes } from "../../shared/crypto.js";
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { initializeVault, samePhrase, unlockVault, v1WalletId } from "../../shared/vault.js";
-import { finishImport, verifiedProfiles } from "./dataImport.js";
 import { nextWalletNumber } from "../../shared/wallets.js";
+import { finishImport, verifiedProfiles } from "./dataImport.js";
 import { hasNativeVault, inspectLegacyWalletState, legacyRecords, LOGIN, LOGIN_V2 } from "./state.js";
 
 // These weaker keys are decrypt-only. Never pass a legacy work factor to the

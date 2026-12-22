@@ -1,5 +1,5 @@
 import { networks } from "@dusk-network/networks";
-import { classifyDuskIdentifier } from "../../shared/duskIdentifiers.js";
+import { identifierKind } from "@dusk-network/primitives";
 import { keyedStore } from "../../shared/keyedStore.js";
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { readJson } from "./state.js";
@@ -51,15 +51,15 @@ function classify(send, profile, busy) {
       typeof lux !== "string" || !/^\d+$/.test(lux) || typeof memo !== "string") return null;
   const phraseLike = value => typeof value === "string" && /^(?:[a-z]+\s+){11,}[a-z]+$/i.test(value.trim());
   if ([memo, send.typed?.memo, to].some(phraseLike)) return null;
-  const net = Object.values(networks).find(n => n.name === network?.toLowerCase?.());
+  const net = Object.values(networks).find(n => n.name === network);
   const nodeUrl = net?.urls.node;
   const profileIndex = accounts.indexOf(account);
-  const type = to.length <= 140 && classifyDuskIdentifier(to);
+  const type = to.length <= 140 && identifierKind(to);
   const privacy = type === "account" ? "public" : type === "address" ? "shielded" : null;
-  const hash = /^[a-f0-9]{64}$/i.test(handedOver?.hash) ? handedOver.hash.toLowerCase() : "";
+  const hash = typeof handedOver?.hash === "string" && /^[a-f0-9]{64}$/i.test(handedOver.hash) ? handedOver.hash.toLowerCase() : "";
   const sendId = "legacy:" + id + ":" + send.id;
   const uncertain = handedOver !== undefined &&
-    (!hash || privacy !== "public" || handedOver.dismissed || !/^\d+$/.test(handedOver.nonce));
+    (!hash || privacy !== "public" || handedOver.dismissed || typeof handedOver.nonce !== "string" || !/^\d+$/.test(handedOver.nonce));
   if (uncertain || busy || send.sentElsewhere || !privacy || !nodeUrl || profileIndex < 0 || !Number.isFinite(at)) {
     return { summary: { id, sendId, hash, lux, to, nodeUrl } };
   }
