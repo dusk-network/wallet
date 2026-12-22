@@ -148,18 +148,23 @@ const unclearScreen = (text) =>
   );
 
 let neutralClose = null;
+let upgradeHead = null;
 function neutralScreen({ origin, title, sub }) {
-  if (IS_WEB_BUILD && inspectLegacyWalletState().hasLegacyVault) {
+  const upgrade = IS_WEB_BUILD && inspectLegacyWalletState().hasLegacyVault;
+  if (upgrade) {
     title = "Upgrade your wallet first";
     sub = "Open Dusk Wallet to unlock and upgrade it, then try again on this site.";
   }
   return new Promise((resolve) => {
     neutralClose = () => {
       neutralClose = null;
+      upgradeHead = null;
       resolve();
     };
+    const head = requestHead({ title, sub });
+    if (upgrade) upgradeHead = head;
     showScreen(
-      [siteChip(origin), requestHead({ title, sub })],
+      [siteChip(origin), head],
       [
         h("button", { class: "btn-outline", type: "button", text: "Close", onclick: () => neutralClose?.() }),
         h("a", {
@@ -458,7 +463,16 @@ export function startConnectWindow() {
     // while the engine is proving/building a tx, while keeping session ownership intact until
     // WALLET_LIFECYCLE_LOCK drains so already-broadcast outcome tracking still persists.
     setPrePropagateFence(() => backend.isCurrentOwner() && !responder.terminated);
-    watchOtherTabs(() => approvals.checkExternal());
+    watchOtherTabs(() => {
+      approvals.checkExternal();
+      if (upgradeHead && hasRawVault()) {
+        // Only the copy changes. Closing still rejects the original request.
+        upgradeHead.replaceWith(requestHead({
+          title: "Your wallet is ready", sub: "Close this window and try again on this site.",
+        }));
+        upgradeHead = null;
+      }
+    });
   }
   return responder;
 }

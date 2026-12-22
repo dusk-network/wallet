@@ -170,9 +170,14 @@ test.describe("web wallet connect popup (dusk.connect.popup v1)", () => {
       await expect(popup.getByText("Upgrade your wallet first")).toBeVisible();
       await expect(popup.getByRole("link", { name: "Open Dusk Wallet" })).toHaveAttribute("href", BASE_URL);
       await expect(popup.locator('input[type="password"]')).toHaveCount(0);
+      expect(await page.evaluate(() => localStorage.getItem("dusk_vault_v2"))).toBeNull();
+      await page.reload();
+      await unlockWallet(page);
+      await expect(popup.getByText("Your wallet is ready")).toBeVisible();
+      await expect(popup.getByText("Close this window and try again on this site.")).toBeVisible();
+      await expect(popup.locator('input[type="password"]')).toHaveCount(0);
       await popup.getByRole("button", { name: "Close", exact: true }).click();
       expect((await answer).error.code).toBe(4001);
-      expect(await page.evaluate(() => localStorage.getItem("dusk_vault_v2"))).toBeNull();
     } finally {
       await server.close();
     }
