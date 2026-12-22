@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import { test, expect } from "@playwright/test";
 import { bls12_381 } from "@noble/curves/bls12-381";
 import { base58 } from "@scure/base";
 import { BLS_SIGN_DST } from "@dusk/typed-data/bls";
 
-import { BASE_URL, ORIGIN, TEST_PASS, assertCleanLogs, importWallet, startMockRuskServer, unlockWallet, watchPageErrors } from "./support.js";
+import { BASE_URL, ORIGIN, TEST_MNEMONIC, TEST_PASS, sealLegacy, assertCleanLogs, importWallet, startMockRuskServer, unlockWallet, watchPageErrors } from "./support.js";
 
 // A cross-origin dApp (http://localhost:<port>, another site than the wallet's
 // 127.0.0.1) talking `dusk.connect.popup` v1 to the web wallet's `/connect.html`
@@ -153,6 +153,33 @@ test.describe("web wallet connect popup (dusk.connect.popup v1)", () => {
       await noButtons(severed);
     } finally {
       await dappServer.close();
+    }
+  });
+
+  test("an unmigrated wallet directs a connection to the wallet without asking for a password", async ({ context, page }) => {
+    const server = await startDappServer();
+    try {
+      await context.route(/nodes\.dusk\.network/, r => r.abort());
+      await page.goto(BASE_URL);
+      await page.evaluate(v => localStorage.setItem("web-wallet-login", JSON.stringify(v)), sealLegacy(TEST_MNEMONIC, randomBytes(32)));
+      const dapp = await context.newPage();
+      await dapp.goto(server.url);
+      const [popup] = await Promise.all([context.waitForEvent("page"), dapp.click("#open")]);
+      await dapp.evaluate(() => window.dapp.ready(0));
+      const answer = dapp.evaluate(() => window.dapp.request(0, "dusk_requestProfiles"));
+      await expect(popup.getByText("Upgrade your wallet first")).toBeVisible();
+      await expect(popup.getByRole("link", { name: "Open Dusk Wallet" })).toHaveAttribute("href", BASE_URL);
+      await expect(popup.locator('input[type="password"]')).toHaveCount(0);
+      expect(await page.evaluate(() => localStorage.getItem("dusk_vault_v2"))).toBeNull();
+      await page.reload();
+      await unlockWallet(page);
+      await expect(popup.getByText("Your wallet is ready")).toBeVisible();
+      await expect(popup.getByText("Close this window and try again on this site.")).toBeVisible();
+      await expect(popup.locator('input[type="password"]')).toHaveCount(0);
+      await popup.getByRole("button", { name: "Close", exact: true }).click();
+      expect((await answer).error.code).toBe(4001);
+    } finally {
+      await server.close();
     }
   });
 

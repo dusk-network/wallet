@@ -50,6 +50,9 @@ import {
   removeWallet,
   walletIdOf,
 } from "../shared/walletEngine.js";
+import { remainingCommand } from "../web/legacy/keys.js";
+import { legacyOverview } from "../web/legacy/state.js";
+import { importLegacyVault, importRemaining } from "../web/legacy/vaultImport.js";
 import { createWebSessionController } from "../web/session.js";
 
 // Build-time target guard so web multi-tab coordination tree-shakes cleanly out of Tauri/extension builds.
@@ -546,7 +549,7 @@ const localRead = {
       extra: settings => ({
         incomingNotices: settings.incomingNotices !== false,
         lockOnLeave: settings.lockOnLeave === true,
-        ...(IS_WEB_BUILD && { vaultRevision: webSession.currentVaultRevision(), resetEpoch: webSession.resetEpoch() }),
+        ...(IS_WEB_BUILD && { ...legacyOverview(), vaultRevision: webSession.currentVaultRevision(), resetEpoch: webSession.resetEpoch() }),
       }),
       options: {
         engineCall: localEngineCall, waitingHost, notify: tellPage,
@@ -611,11 +614,12 @@ function localHost(message, entryLifecycleGen) {
     lifecycle: {
       lifecycle: withLifecycleLock, engineCall: localEngineCall, ensureEngineConfigured,
       getEngineStatusStrict: engineStatus, alreadyOpen: () => getAccounts(),
+      unlockVault: IS_WEB_BUILD ? importLegacyVault : undefined,
       beforeUnlock() {
         if (isUnlocked()) lock();
         if (!IS_WEB_BUILD) return;
         checkLifecycle();
-        if (!webSession.hasRawVault()) throw rpcError(ERROR_CODES.UNAUTHORIZED, "No wallet found");
+        if (!webSession.hasRawVault(true)) throw rpcError(ERROR_CODES.UNAUTHORIZED, "No wallet found");
         return webSession.snapshotVault();
       },
       verified(preVault, unlocked) {
@@ -692,6 +696,7 @@ function localHost(message, entryLifecycleGen) {
           walletIdOf, lockWallet,
           checkEntry(restore) {
             checkLifecycle();
+            if (IS_WEB_BUILD && !restore && webSession.hasRawVault(true)) throw new Error("Unlock the existing wallet first.");
             if (!IS_WEB_BUILD || !restore) return;
             assertWebVaultRevision(message, "restoring");
             authorizedVaultKeys = webSession.vaultKeysSignature();
@@ -785,8 +790,27 @@ export async function localSend(message) {
         siteWalletId: webSiteWalletId, changed: () => webSession.notifyOtherTabs(),
       });
     }
-    if (IS_WEB_BUILD && message?.type === "DUSK_UI_REMEMBER_REQUEST") {
-      return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
+    if (IS_WEB_BUILD) {
+      if (message?.type === "DUSK_UI_REMEMBER_REQUEST") {
+        return await runWebOwner(async () => ({ ok: true, result: await rememberRequest(requireScreenWalletId(message), message.request) }));
+      }
+      if (message?.type === remainingCommand) {
+        assertEntryOwner();
+        return await runWebOwner(async () => {
+          const status = engineStatus();
+          if (!status.isUnlocked) throw rpcError(ERROR_CODES.UNAUTHORIZED, "Wallet locked");
+          await importRemaining(message, {
+            held: status.wallets.map(w => w.key),
+            mutate: fn => webSession.withVaultMutation("add_wallet", fn),
+            assertOwner: assertEntryOwner,
+            add: params => localEngineCall("engine_addWallet", params),
+          });
+          assertEntryOwner();
+          followHandedOver(waitingHost).catch(() => {});
+          tellPage({ type: "DUSK_UI_WALLETS_CHANGED" });
+          return { ok: true };
+        }, { notify: true, expectedSessionId: entrySession });
+      }
     }
     if (IS_WEB_BUILD && message?.type === "DUSK_UI_SET_SEND_PASSWORD") {
       assertEntryOwner();

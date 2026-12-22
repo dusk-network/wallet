@@ -44,6 +44,7 @@ import { listenForBack, listenForLinks, moveAppToBack, stepBack, steppedAway } f
 import { openedFromNotice } from "../../platform/notices.js";
 import { keepIncomingWatched } from "./incoming.js";
 
+import { remainingRoute, remainingView } from "../../web/legacy/remaining.js";
 import { homeView } from "./views/home.js";
 import { receiveView } from "./views/receive.js";
 import { askLeaveSend, sendFormView, sendConfirmView } from "./views/send.js";
@@ -124,7 +125,7 @@ function isWalletLockedResponse(value) {
 }
 
 // The screens of a wallet being added, removed, or a new password: unlocked only.
-const WALLET_ROUTES = new Set(["wallet_add", "wallet_add_phrase", "wallet_add_confirm", "wallet_add_import", "wallet_remove", "change_password", "send_password", "recovery_phrase", "check_words"]);
+const WALLET_ROUTES = new Set([...(IS_WEB_BUILD ? [remainingRoute] : []), "wallet_add", "wallet_add_phrase", "wallet_add_confirm", "wallet_add_import", "wallet_remove", "change_password", "send_password", "recovery_phrase", "check_words"]);
 
 // The screen Settings or Add wallet opens from, for its Back to return to:
 // home from Settings' own pages and a setup.
@@ -2018,6 +2019,7 @@ const SETUP_SCREENS = {
 
 // An unlocked wallet's screens, by their route. Any other route is Home's.
 const SCREENS = new Map([
+  ...(IS_WEB_BUILD ? [[remainingRoute, form(remainingView)]] : []),
   // Another wallet: added with the same screens as the first, and the password.
   ["wallet_add", (_ov, opts) => onboardingWelcomeView({ ...opts, adding: true })],
   ["wallet_add_phrase", (ov, opts) => onboardingCreatePhraseView({ ...opts, adding: true, ov })],

@@ -2,6 +2,7 @@
 // of them, and the password again on big sends. Each asks for the password, says
 // under its field what's wrong, and goes back to Settings once done.
 
+import { previousWalletResetNotice } from "../../../web/legacy/state.js";
 import { formatLuxForInput, parseDuskToLux, amountForInput } from "../../../shared/amount.js";
 import { walletLabel } from "../../../shared/wallets.js";
 import { h } from "../../lib/dom.js";
@@ -135,7 +136,8 @@ export function resetWalletView(ov, { state, actions } = {}) {
     h("div", { class: "row onboard-form" }, [
       h("p", {
         class: "auth-lead",
-        text: `Removes every wallet here, with its ${resetKeptText()}. Funds stay on Dusk; you need each wallet's recovery phrase to get them back.`,
+        text: `Removes every wallet here, with its ${resetKeptText()}. Funds stay on Dusk. You need each wallet's recovery phrase to get them back.` +
+          (IS_WEB_BUILD ? previousWalletResetNotice() : ""),
       }),
       ...pwd.els,
       err.el,

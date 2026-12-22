@@ -10,6 +10,9 @@
 
 import { ERROR_CODES, rpcError } from "../shared/errors.js";
 import { STORAGE_KEYS } from "../shared/storage.js";
+import { inspectLegacyWalletState } from "./legacy/state.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
 export const WEB_TABS_CHANNEL = "dusk-wallet:web-tabs";
 export const WEB_LIFECYCLE_LOCK_TIMEOUT_MS = 15_000;
@@ -105,6 +108,7 @@ function snapshotVaultState() {
     sig: unavailable ? "unavailable" : `${keysSig}|rp(${hashString(rp ?? "")})`,
     keysSig,
     hadV1: Boolean(v1),
+    hadLegacy: IS_WEB_BUILD && !unavailable && v1 === null && v2 === null && inspectLegacyWalletState().hasLegacyVault,
     rp,
   };
 }
@@ -115,7 +119,7 @@ function resolveExpectedVaultState(before, migratedV2 = null) {
     return null;
   }
   if (migratedV2) {
-    if (!before.hadV1 || post.hadV1 || before.rp === undefined || post.sig !== vaultSignatureForV2(migratedV2, before.rp ?? "")) {
+    if ((!before.hadV1 && !before.hadLegacy) || post.hadV1 || before.rp === undefined || post.sig !== vaultSignatureForV2(migratedV2, before.rp ?? "")) {
       return null;
     }
     const keysSig = vaultKeysSignatureForV2(migratedV2);
@@ -124,10 +128,11 @@ function resolveExpectedVaultState(before, migratedV2 = null) {
   return post.sig === before.sig ? { sig: post.sig, keysSig: before.keysSig } : null;
 }
 
-export function hasRawVault() {
+export function hasRawVault(includeLegacy = false) {
   const v2 = lsGet(STORAGE_KEYS.VAULT_V2);
   if (v2 === undefined) return false;
-  return Boolean(v2 || lsGet(STORAGE_KEYS.VAULT));
+  // Session ownership and connect approvals always require a native vault.
+  return Boolean(v2 || lsGet(STORAGE_KEYS.VAULT) || (IS_WEB_BUILD && includeLegacy && inspectLegacyWalletState().hasLegacyVault));
 }
 export const hasV1Vault = () => Boolean(lsGet(STORAGE_KEYS.VAULT));
 
@@ -498,7 +503,7 @@ export function createWebSessionController({ onRevoked, onExternalChange } = {})
     if (settingsChanged || walletsChanged) {
       onExternalChange?.({
         key,
-        hasVault: hasRawVault(),
+        hasVault: hasRawVault(true),
         resetEpoch: readWebResetEpoch(),
         reason: readWebSessionRecord()?.reason ?? "",
         settingsChanged,

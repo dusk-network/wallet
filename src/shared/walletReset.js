@@ -19,6 +19,7 @@
 // so does the network when it's one of Dusk's own (listedSettings): everything
 // else goes as with a reset, a custom node included.
 
+import { forgetMigration } from "../web/legacy/state.js";
 import { forgetAccountNames, keepOnlyAccountNamesOf } from "./accountNames.js";
 import { clearActivityStore, forgetWalletActivity } from "./activityStore.js";
 import { forgetWalletAssets, keepOnlyAssetsOf } from "./assetsStore.js";
@@ -29,7 +30,7 @@ import { clearSettings } from "./settings.js";
 import { clearSiteRecords, forgetWalletSiteRecords } from "./siteRecords.js";
 import { clearShieldedStore, forgetWalletNotes } from "./shieldedStore.js";
 import { keyedStore } from "./keyedStore.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { storage, STORAGE_KEYS, webStorageKeys } from "./storage.js";
 import { clearTxs, forgetWalletTxs } from "./txStore.js";
 import { clearWaitingSends, forgetWalletUnsent } from "./waitingSends.js";
 import { forgetKeptBalances } from "./keptBalances.js";
@@ -74,6 +75,9 @@ export const storagePolicies = () => [
   { keys: [STORAGE_KEYS.AUTO_LOCK_ACTIVITY], handledBy: "lockWallet" },
   { keys: [STORAGE_KEYS.WORKER_RELOAD], handledBy: "oldWorker" },
   { keys: [STORAGE_KEYS.WEB_CONNECT_RECEIPTS], reset: keyedStore(STORAGE_KEYS.WEB_CONNECT_RECEIPTS).clear, forget: forgetWalletWebReceipts },
+  ...(typeof __DUSK_TARGET__ === "undefined" || __DUSK_TARGET__ === "web"
+    ? Object.values(webStorageKeys).map(key => ({ keys: [key], reset: keyedStore(key).clear, forget: forgetMigration }))
+    : []),
   ...[STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES,
     STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD]
     .map(key => ({ keys: [key], reset: keyedStore(key).clear })),

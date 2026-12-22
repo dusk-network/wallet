@@ -4,6 +4,12 @@
 // In Tauri/web we fall back to localStorage.
 
 import { kv } from "../platform/storage.js";
+import { migrationKeys } from "../web/legacy/keys.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
+// Tests load the storage and reset policies without a Vite target.
+export const webStorageKeys = IS_WEB_BUILD || typeof __DUSK_TARGET__ === "undefined" ? migrationKeys : {};
 
 // Keep the existing name to avoid touching call sites.
 export const storage = kv;
@@ -41,5 +47,6 @@ export const STORAGE_KEYS = {
   LAST_SENDS: "dusk_last_sends_v1", // { ["<walletId>\n<nodeUrl>"]: { hash, at, state } }: each wallet's last payment from its own pages, kept apart from Activity's records, for the tab the wallet runs in (lastSends.js)
   WAITING_SENDS: "dusk_waiting_sends_v1", // { [sendId]: { walletId, nodeUrl, profileIndex, privacy, to, toName?, lux, feeLux, memo, at, ended?, error? } }: payments from Send waiting for the network, or not sent (waitingSends.js)
   WEB_CONNECT_RECEIPTS: "dusk_web_connect_receipts_v1", // { v: 1, entries: [{ k, h, s, r?, hash?, at }] }: standalone web /connect.html post-auth idempotency receipts, bounded (web/connectReceipts.js)
+  ...webStorageKeys,
   WEB_SESSION: "dusk_web_session_v1", // { v: 1, epoch, resetEpoch, ownerTabId, sessionId, reason, vaultSig, at }: single-active-tab ownership lease on standalone web (web/session.js)
 };

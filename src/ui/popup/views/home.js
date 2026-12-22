@@ -20,6 +20,9 @@ import { lastReadText, whenAtText } from "./txRow.js";
 import { CANCEL_FAILED_TEXT, NOT_SENT_CHOSEN_TEXT, UNCLEAR_TEXT, WENT_ALREADY_TEXT, appLeaveText, reasonText } from "./sent.js";
 import { isTauriRuntime } from "../../../platform/runtime.js";
 import { isPhone } from "../../lib/device.js";
+import { recoveryLinks } from "../../../web/legacy/recovery.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
 // In the wallet's words: what a node says of it is that node's to choose.
 const BALANCE_UNREAD = "Couldn't read your balance from this node. Try again in a moment.";
@@ -332,6 +335,7 @@ export function homeView(ov, { state, actions } = {}) {
         actionBar,
       ]),
       // Payments from Send waiting for the network, and those that weren't sent.
+      ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden, { state, actions }) : []),
       waitingSection(ov, { state, actions }),
       // Activity first, then the assets, as on a bank app's home.
       recentActivitySection(ov, { state, actions }),
@@ -452,7 +456,7 @@ function homeDesk(ov, { state, actions, hidden, label, total, parts, shieldStatu
   const rail = activityRail(ov, { state, actions });
   return [
     h("div", { class: rail.classList.contains("is-folded") ? "home-desk is-folded" : "home-desk" }, [
-      h("div", { class: "home-main" }, [h("h1", { class: "sr-only", text: "Dusk Wallet" }), hero, homeActions, waiting, cards, ...sections].filter(Boolean)),
+      h("div", { class: "home-main" }, [h("h1", { class: "sr-only", text: "Dusk Wallet" }), hero, homeActions, ...(IS_WEB_BUILD ? recoveryLinks(ov, hidden, { state, actions }) : []), waiting, cards, ...sections].filter(Boolean)),
       rail,
     ]),
   ];

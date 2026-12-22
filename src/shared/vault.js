@@ -127,7 +127,7 @@ async function incorrectPassword() {
 }
 
 // Two spellings of one recovery phrase are the same phrase.
-function samePhrase(a, b) {
+export function samePhrase(a, b) {
   const norm = (m) => String(m ?? "").normalize("NFKD").trim().split(/\s+/).join(" ");
   return norm(a) === norm(b);
 }
@@ -227,7 +227,7 @@ async function openSealed(sealed, keys) {
 
 // The wallet v1's phrase becomes: named by v1's random salt, so a move tried
 // again names it the same.
-async function v1WalletId(v1) {
+export async function v1WalletId(v1) {
   return `v1-${(await sha256Hex(utf8ToBytes(String(v1.salt)))).slice(0, 32)}`;
 }
 
@@ -780,16 +780,45 @@ export function createVault(mnemonic, password) {
   });
 }
 
+// Initialize an empty web vault from authenticated phrases. Use the same
+// guard, sealing, verified write, rollback and session proof as native unlock.
+export function initializeVault(password, open, beforeCommit) {
+  return vaultLock(async () => {
+    await checkUnlockRateLimit();
+    const wallets = await open();
+    if (!wallets.length) throw await incorrectPassword();
+    const keys = keyring(password);
+    const like = freshSalt();
+    const record = { version: VAULT_VERSION, wallets: await Promise.all(wallets.map(async w => ({
+      ...publicOf(w), ...await seal(w.mnemonic, keys, like),
+    }))) };
+    const verify = keyring(password);
+    await writeV2(record, {
+      previous: null, requireEmpty: true, beforeCommit: () => beforeCommit(wallets),
+      changed: wallets.map(({ id, mnemonic }) => ({ id, mnemonic, keys: verify })),
+    });
+    await resetUnlockFailures();
+    const result = { wallets };
+    committedVaultRecords.set(result, record);
+    return result;
+  });
+}
+
 /**
  * Every wallet the password opens, moving v1's vault over first.
+ * Optional additional checks share the same guard. Reset failures only
+ * after all credentials are verified.
  * @param {string} password
+ * @param {{ held?: string[], verify?: () => Promise<boolean> }} [checks]
  * @returns {Promise<{ wallets: Array<{ id: string, n: number, mnemonic: string }> }>}
  */
-export function unlockVault(password) {
+export function unlockVault(password, { held = [], verify } = {}) {
   return vaultLock(async () => {
     const p = String(password ?? "");
     const { opened, migratedV2 } = await backend().open(p);
-    if (!opened.length) throw await incorrectPassword();
+    if (!opened.length || held.some(id => !opened.some(w => w.id === id)) || (verify && !await verify())) {
+      throw await incorrectPassword();
+    }
     await resetUnlockFailures();
     const result = { wallets: opened };
     if (IS_WEB_BUILD && migratedV2) committedVaultRecords.set(result, migratedV2);

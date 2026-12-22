@@ -1,6 +1,6 @@
 // Shared by the standalone web E2E specs: the wallet under test, its helpers, and a
 // lightweight mock Rusk node (RUES session, account reads, propagate, GraphQL).
-import { createHash } from "node:crypto";
+import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import http from "node:http";
 import { expect } from "@playwright/test";
 
@@ -10,6 +10,19 @@ export const TEST_PASS = "TestPass123!";
 export const ORIGIN = "http://127.0.0.1:4173";
 export const BASE = "/wallet/";
 export const BASE_URL = `${ORIGIN}${BASE}`;
+
+export function encrypted(key, text, aad) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  if (aad) cipher.setAAD(Buffer.from(aad));
+  const data = Buffer.concat([cipher.update(text), cipher.final(), cipher.getAuthTag()]);
+  return { iv: iv.toString("base64"), data: data.toString("base64") };
+}
+
+export function sealLegacy(phrase, salt, version, password = TEST_PASS) {
+  const key = pbkdf2Sync(password, salt, version ? 600000 : 10000, 32, "sha256");
+  return { version, salt: salt.toString("base64"), ...encrypted(key, phrase) };
+}
 
 export function watchPageErrors(page) {
   const logs = { pageErrors: [], cspViolations: [], localHttpErrors: [] };

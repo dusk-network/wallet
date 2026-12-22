@@ -18,7 +18,7 @@ export const MAX_REQUESTS = 50;
  * @typedef {import("@dusk-network/protocols/requests").KeptRequest & { network: string }} PaymentRequest
  */
 
-const isRequest = (kept) =>
+export const isRequest = (kept) =>
   Boolean(kept) &&
   typeof kept === "object" &&
   typeof kept.id === "string" &&
@@ -41,7 +41,7 @@ export async function listRequests(walletId) {
 }
 
 // What goes as the list is full: the oldest settled, then the oldest.
-function trimmed(list) {
+export function trimmed(list) {
   const kept = [...list];
   while (kept.length > MAX_REQUESTS) {
     const settled = kept.findLastIndex(({ paid }) => paid);

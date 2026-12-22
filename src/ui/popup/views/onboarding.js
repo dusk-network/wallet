@@ -24,6 +24,7 @@ import { openInPhoneBrowser } from "../../../platform/native.js";
 import { chainLabel } from "@dusk-network/protocols/payment-links";
 import { clockText } from "../../lib/time.js";
 import { readRequestLink } from "../../lib/requestLink.js";
+import { previousWalletResetNotice } from "../../../web/legacy/state.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
@@ -250,6 +251,8 @@ export function onboardingWelcomeView({ state, actions, adding = false } = {}) {
   return [
     h("div", { class: "auth-page" }, [
       h("h1", { class: "auth-title", text: "Set up Dusk Wallet" }),
+      ...(IS_WEB_BUILD && state?.overview?.restoreNotice
+        ? [h("p", { class: "auth-note", role: "status", text: state.overview.restoreNotice })] : []),
       linkWaiting(state, actions),
       h("div", { class: "group onboard-choices" }, [
         choice("create", "Create wallet", "", "onboard_create_password", "create"),
@@ -846,7 +849,8 @@ export function restoreWalletView({ state, actions } = {}) {
     state,
     actions,
     title: "Restore wallet",
-    lead: "This removes every wallet on this device and restores only this one.",
+    lead: "This removes every wallet on this device and restores only this one." +
+      (IS_WEB_BUILD ? previousWalletResetNotice() : ""),
     passwordLabel: "New password",
     verb: "Restore wallet",
     busyVerb: "Restoring…",

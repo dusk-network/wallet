@@ -7,6 +7,8 @@ import { isPhone } from "../../lib/device.js";
 import { fingerprintStatus, turnFingerprintOff, turnFingerprintOn } from "../../../platform/fingerprint.js";
 import { focusOnOpen } from "../../lib/focusOnOpen.js";
 
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
+
 /** What the unlock screen says once the phone's fingerprints changed. */
 export const FINGERPRINTS_CHANGED_TEXT = "Your fingerprints changed, so fingerprint unlock is off. Unlock with your password.";
 
@@ -36,7 +38,16 @@ export function lockedView({ state, actions } = {}) {
     text: state?.lockNotice || "",
     hidden: !state?.lockNotice,
   });
+  // This form is reused across overview refreshes. Another tab can finish
+  // the upgrade while this one is still waiting for a password.
+  const upgrade = IS_WEB_BUILD ? h("p", {
+    class: "auth-note", role: "status", text: state?.overview?.upgradeNotice || "", hidden: !state?.overview?.upgradeNotice,
+  }) : null;
   const updateNotice = (text) => {
+    if (upgrade) {
+      upgrade.textContent = state?.overview?.upgradeNotice || "";
+      upgrade.hidden = !upgrade.textContent;
+    }
     const next = String(text ?? "");
     lockNotice.textContent = next;
     lockNotice.hidden = !next;
@@ -157,6 +168,7 @@ export function lockedView({ state, actions } = {}) {
     [
       h("div", { class: "auth-page" }, [
         lockNotice,
+        upgrade,
         h("div", { class: "row" }, [pwd, errLine]),
         btn,
         fingerBtn,
