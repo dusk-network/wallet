@@ -32,7 +32,6 @@ function draftFromRead(read, linkUrl) {
       amountDusk: "",
       memo: "",
       refusedProblem: read?.problem || LINK_UNREADABLE,
-      filledFrom: "link",
       filledIn: "link",
       linkUrl,
     };

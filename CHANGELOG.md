@@ -56,6 +56,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Drew the web wallet's bridge and migration links as its other text links, tall enough to tap.
 - Said a profile was selected, in Settings and for a site, only once the wallet has switched, and why when it hasn't.
 - Said what to check when a token or an NFT can't be read as it's added, rather than the node's "Internal server error".
+- Filled in a payment link for another network once the wallet switches to it, and stopped saying a refused link was filled in.
 
 ## [0.4.1] - 2026-11-24
 

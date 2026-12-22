@@ -298,6 +298,8 @@ describe("web/paymentLink", () => {
       nextWin.sessionStorage = win.sessionStorage;
       const res = initWebPaymentLink({ win: nextWin, base: "/", resetEpoch: 0, now: t0 + 1000 });
       expect(res).toMatchObject({ to: "", amountDusk: "", refusedProblem: LINK_UNREADABLE });
+      // Send says why it's refused, never "Filled in from the link…" with it.
+      expect(res.filledFrom).toBeUndefined();
       expect(nextWin.location.href).toBe("https://wallet.dusk.network/dashboard/send?keep=1#frag");
       // Clean reload after refusal must not resurrect Alice.
       const reloadSend = { ...nextWin, location: new URL("https://wallet.dusk.network/dashboard/send") };

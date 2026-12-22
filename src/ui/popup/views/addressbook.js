@@ -23,6 +23,7 @@ import { parseDuskQrPayload } from "../../components/QrScanModal.js";
 import { emptyAddressBook } from "../contactVisit.js";
 import { activityRows } from "../activity.js";
 import { carriedDropped } from "../../lib/sendDraft.js";
+import { NO_REQUEST } from "../../lib/sendModel.js";
 import { contactNames, describeTx, explorerButton, recentText, txRowEl, whenText } from "./txRow.js";
 
 import {
@@ -160,7 +161,7 @@ export function addressBookView(ov, { state, actions } = {}) {
     const before = state.draft || {};
     const other = String(before.to ?? "") !== address;
     const dropped = other ? carriedDropped(before, address) : null;
-    state.draft = { ...before, to: address, ...(other ? { requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, filledFrom: undefined } : {}), ...dropped };
+    state.draft = { ...before, to: address, ...(other ? NO_REQUEST : {}), ...dropped };
     const back = ab.pickReturnRoute || backRoute || "send";
     state.route = dropped && back === "confirm" ? "send" : back;
     ab.view = "list";
