@@ -5,6 +5,7 @@ import { setSettings } from "../../shared/settings.js";
 import { STORAGE_KEYS as K, storage } from "../../shared/storage.js";
 import { accountsOfMnemonic } from "../../shared/walletEngine.js";
 import { normalizeWalletName } from "../../shared/wallets.js";
+import { importSends } from "./sends.js";
 import { readJson } from "./state.js";
 
 // A v1-only wallet predates the directory and always used unsuffixed keys.
@@ -98,5 +99,6 @@ export async function finishImport(wallets, profiles) {
   await directory(profiles);
   await contacts();
   for (const profile of profiles) await requests(profile);
-  await storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...journal, stage: "complete" } });
+  const legacyPendingSends = await importSends(profiles);
+  await storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...journal, stage: "complete", legacyPendingSends } });
 }
