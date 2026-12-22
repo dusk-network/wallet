@@ -127,7 +127,7 @@ async function incorrectPassword() {
 }
 
 // Two spellings of one recovery phrase are the same phrase.
-function samePhrase(a, b) {
+export function samePhrase(a, b) {
   const norm = (m) => String(m ?? "").normalize("NFKD").trim().split(/\s+/).join(" ");
   return norm(a) === norm(b);
 }
@@ -227,7 +227,7 @@ async function openSealed(sealed, keys) {
 
 // The wallet v1's phrase becomes: named by v1's random salt, so a move tried
 // again names it the same.
-async function v1WalletId(v1) {
+export async function v1WalletId(v1) {
   return `v1-${(await sha256Hex(utf8ToBytes(String(v1.salt)))).slice(0, 32)}`;
 }
 
@@ -777,6 +777,30 @@ export function createVault(mnemonic, password) {
     if (IS_WEB_BUILD) committedVaultRecords.set(wallet, next);
     await resetUnlockFailures();
     return wallet;
+  });
+}
+
+// Initialize an empty web vault from authenticated phrases. Use the same
+// guard, sealing, verified write, rollback and session proof as native unlock.
+export function initializeVault(password, open, beforeCommit) {
+  return vaultLock(async () => {
+    await checkUnlockRateLimit();
+    const wallets = await open();
+    if (!wallets.length) throw await incorrectPassword();
+    const keys = keyring(password);
+    const like = freshSalt();
+    const record = { version: VAULT_VERSION, wallets: await Promise.all(wallets.map(async w => ({
+      ...publicOf(w), ...await seal(w.mnemonic, keys, like),
+    }))) };
+    const verify = keyring(password);
+    await writeV2(record, {
+      previous: null, requireEmpty: true, beforeCommit: () => beforeCommit(wallets),
+      changed: wallets.map(({ id, mnemonic }) => ({ id, mnemonic, keys: verify })),
+    });
+    await resetUnlockFailures();
+    const result = { wallets };
+    committedVaultRecords.set(result, record);
+    return result;
   });
 }
 

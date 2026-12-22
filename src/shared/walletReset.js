@@ -70,6 +70,9 @@ export const storagePolicies = () => [
   { keys: [STORAGE_KEYS.PERMISSIONS, STORAGE_KEYS.PERMISSIONS_V2], handledBy: "clearAllPermissions", forget: clearPermissions },
   { keys: [STORAGE_KEYS.VAULT, STORAGE_KEYS.VAULT_V2, STORAGE_KEYS.UNLOCK_GUARD], handledBy: "clearVault" },
   { keys: [STORAGE_KEYS.RESET_PENDING], handledBy: "endReset" },
+  ...(STORAGE_KEYS.WEB_LEGACY_MIGRATION ? [{
+    keys: [STORAGE_KEYS.WEB_LEGACY_MIGRATION], reset: keyedStore(STORAGE_KEYS.WEB_LEGACY_MIGRATION).clear,
+  }] : []),
   { keys: [STORAGE_KEYS.WEB_SESSION], handledBy: "beginDestructiveReset" },
   { keys: [STORAGE_KEYS.AUTO_LOCK_ACTIVITY], handledBy: "lockWallet" },
   { keys: [STORAGE_KEYS.WORKER_RELOAD], handledBy: "oldWorker" },

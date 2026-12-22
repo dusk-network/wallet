@@ -47,7 +47,7 @@ async function unlock(message, host) {
   const current = await host.getEngineStatusStrict();
   if (current?.isUnlocked) return { ok: true, accounts: await host.alreadyOpen(current) };
   const snapshot = host.beforeUnlock?.();
-  const opened = await unlockVault(message.password);
+  const opened = await (host.unlockVault ?? unlockVault)(message.password);
   const claim = host.verified?.(snapshot, opened);
   await host.ensureEngineConfigured();
   const { active } = await getWalletDirectory().catch(() => ({}));

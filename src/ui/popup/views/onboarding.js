@@ -250,6 +250,8 @@ export function onboardingWelcomeView({ state, actions, adding = false } = {}) {
   return [
     h("div", { class: "auth-page" }, [
       h("h1", { class: "auth-title", text: "Set up Dusk Wallet" }),
+      ...(IS_WEB_BUILD && state?.overview?.restoreNotice
+        ? [h("p", { class: "auth-note", role: "status", text: state.overview.restoreNotice })] : []),
       linkWaiting(state, actions),
       h("div", { class: "group onboard-choices" }, [
         choice("create", "Create wallet", "", "onboard_create_password", "create"),

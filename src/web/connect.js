@@ -25,6 +25,9 @@ import { createWebConnectHost } from "./connectHost.js";
 import { randomHex16 } from "@dusk-network/provider-wire";
 import { CONNECT_TEXT, DISCONNECTED, startConnectResponder } from "./connectResponder.js";
 import { WEB_TABS_CHANNEL, currentWebVaultRevision, hasRawVault, readWebResetEpoch, requireWebMultiTabCapabilities } from "./session.js";
+import { inspectLegacyWalletState } from "./legacy/state.js";
+
+const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
 const WORKING_TEXT = "Working…";
 const SENDING_TEXT = "Sending transaction…";
@@ -146,6 +149,10 @@ const unclearScreen = (text) =>
 
 let neutralClose = null;
 function neutralScreen({ origin, title, sub }) {
+  if (IS_WEB_BUILD && inspectLegacyWalletState().hasLegacyVault) {
+    title = "Upgrade your wallet first";
+    sub = "Open Dusk Wallet to unlock and upgrade it, then try again on this site.";
+  }
   return new Promise((resolve) => {
     neutralClose = () => {
       neutralClose = null;
