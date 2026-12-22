@@ -29,6 +29,9 @@ test("mobile upgrade, payment link, recovery notices, navigation and reset", asy
   await page.getByRole("button", { name: "Leave", exact: true }).click();
   await expect(page.getByRole("link", { name: /Withdrawal/ })).toHaveAttribute("href", "https://bridge.testnet.dusk.network/#/transfer/" + withdrawal);
   await expect(page.getByRole("link", { name: "Bridge / Migrate" })).toHaveAttribute("href", "https://bridge.testnet.dusk.network/");
+  // Links that look like the text buttons beside them, a finger's height each.
+  await page.mouse.move(0, 0);
+  await expect.poll(() => page.locator("a.text-btn").evaluateAll(links => links.length > 0 && links.every(a => getComputedStyle(a).textDecorationLine === "none" && a.getBoundingClientRect().height >= 44))).toBe(true);
   const uncertain = page.locator(".home-waiting").filter({ hasText: "Check this payment before sending again" });
   await expect(uncertain.getByText("9".repeat(64))).toBeVisible();
   await expect(page.getByText(/landed on-chain/)).toBeVisible();
