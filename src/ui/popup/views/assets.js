@@ -1,5 +1,6 @@
 import { amountForInput, formatDusk, UI_DISPLAY_DECIMALS, groupThousands, normalizeDuskInput, safeBigInt, unclearAmountText } from "../../../shared/amount.js";
 import { TX_KIND } from "../../../shared/constants.js";
+import { isNodeReply } from "../../../shared/nodeRefusal.js";
 import { SOZU_ST_DUSK_DRIVER } from "../../../shared/sozuAdapter.js";
 import { h } from "../../lib/dom.js";
 import { MAX_U64, accountEnumToString, formatTokenUnits } from "../../lib/tokens.js";
@@ -318,6 +319,18 @@ export function assetAddNftView(ov, opts) {
   return addAsset(ov, opts, true);
 }
 
+// What a node says of a contract that isn't there, or isn't a token, or of an NFT no one minted: its JSON (HTTP 500),
+// a gateway's page, nothing, or an answer that isn't a token's.
+const NO_ANSWER = /^(?:$|<|HTTP \d|FFI call failed|Invalid output size)/;
+
+function lookupError(error, nft) {
+  const text = String(error?.message ?? error ?? "").trim();
+  if (!isNodeReply(text) && !NO_ANSWER.test(text)) return text;
+  return nft
+    ? "Couldn't read this NFT. Check the contract ID and the token ID, and that it's on this network."
+    : "Couldn't read a token at this contract ID. Check it, and that the token is on this network.";
+}
+
 async function lookupNft(actions, contractId, tokenId) {
   const [meta, owner, uri] = await Promise.all([
     actions?.send?.({ type: "DUSK_UI_DRC721_GET_METADATA", contractId }),
@@ -427,7 +440,7 @@ function addAsset(ov, { state, actions }, nft) {
           ? await lookupNft(actions, contractId, parseU64(st.tokenId, { name: "token ID" }))
           : resultOf(await actions?.send?.({ type: "DUSK_UI_DRC20_GET_METADATA", contractId }), "Failed to fetch token metadata");
       } catch (e) {
-        st.error = e?.message ?? String(e);
+        st.error = lookupError(e, nft);
       } finally {
         st.loading = false;
         actions?.render?.().catch(() => {});

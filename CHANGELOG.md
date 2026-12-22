@@ -55,6 +55,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Showed the shielded balance as soon as its sync ends on the web and in the app, rather than "reading…" for up to half a minute, and said when that sync failed.
 - Drew the web wallet's bridge and migration links as its other text links, tall enough to tap.
 - Said a profile was selected, in Settings and for a site, only once the wallet has switched, and why when it hasn't.
+- Said what to check when a token or an NFT can't be read as it's added, rather than the node's "Internal server error".
 
 ## [0.4.1] - 2026-11-24
 
