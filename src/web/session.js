@@ -108,7 +108,7 @@ function snapshotVaultState() {
     sig: unavailable ? "unavailable" : `${keysSig}|rp(${hashString(rp ?? "")})`,
     keysSig,
     hadV1: Boolean(v1),
-    hadLegacy: IS_WEB_BUILD && v1 === null && v2 === null && inspectLegacyWalletState().hasLegacyVault,
+    hadLegacy: IS_WEB_BUILD && !unavailable && v1 === null && v2 === null && inspectLegacyWalletState().hasLegacyVault,
     rp,
   };
 }
