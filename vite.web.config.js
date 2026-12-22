@@ -212,6 +212,12 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
         ? "Review a connection request from an app in Dusk Wallet."
         : "Send, receive and stake DUSK with Dusk Wallet in your browser.";
       const notice = connect ? "Enable JavaScript to connect to Dusk Wallet." : "Enable JavaScript to use Dusk Wallet.";
+      // Point canonical and og:url at mainnet (matching legacy web-wallet); off mainnet, deploy/worker.js sends noindex.
+      const walletMetadata = connect ? "" :
+        `    <link rel="canonical" href="https://apps.dusk.network/wallet/" />\n` +
+        `    <meta property="og:site_name" content="Dusk" />\n` +
+        `    <meta property="og:url" content="https://apps.dusk.network/wallet/" />\n` +
+        `    <link rel="icon" type="image/svg+xml" href="${base}icons/dusk-glyph.svg" />\n`;
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
         .replace('href="/ui.css"', `href="${base}ui.css"`)
@@ -227,6 +233,7 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
             `    <meta property="og:description" content="${description}" />\n` +
             `    <meta property="og:type" content="website" />\n` +
             `    <link rel="icon" type="image/png" href="${base}icons/dusk-32.png" />\n` +
+            walletMetadata +
             `    <meta name="referrer" content="no-referrer" />\n` +
             `  </head>`
         );

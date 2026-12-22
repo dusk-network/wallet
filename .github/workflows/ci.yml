@@ -133,4 +133,49 @@ jobs:
 
       - name: Run standalone web E2E tests
         timeout-minutes: 4
-        run: npm run e2e:web -- --project=chromium
+        run: npm run e2e:web -- --project=chromium --project=mobile-chromium --reporter=list
+
+  web-e2e-webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository) }}
+    env:
+      CI: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Validate package release ages
+        uses: dusk-network/.github/actions/verify-package-release-ages@ed1d64a0017f28a8b9abc85b0345763e56a4b07c
+        with:
+          days: "0.5"
+
+      - name: Pin npm
+        run: npm install --global npm@11.18.0 --ignore-scripts
+        working-directory: ${{ runner.temp }}
+
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Verify registry signatures
+        run: npm audit signatures
+
+      # Unlike Chromium, ubuntu-24.04 does not preinstall WebKit's GStreamer/WPE libraries, so fail fast if install-deps fails.
+      - name: Install WebKit and system dependencies
+        timeout-minutes: 4
+        run: |
+          npx --no-install playwright install webkit
+          timeout -k 10 180 npx --no-install playwright install-deps webkit
+
+      - name: Run standalone web E2E tests
+        timeout-minutes: 6
+        run: npm run e2e:web -- --project=webkit --project=mobile-webkit --reporter=list
