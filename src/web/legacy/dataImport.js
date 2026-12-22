@@ -99,7 +99,7 @@ export async function finishImport(wallets, profiles) {
   await directory(profiles);
   await contacts();
   for (const profile of profiles) await requests(profile);
-  const legacyPendingSends = await importSends(profiles);
+  const sends = await importSends(profiles);
   const suffixes = Object.fromEntries(profiles.map(p => [p.id, p.suffix]));
-  await storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...journal, stage: "complete", suffixes, legacyPendingSends } });
+  await storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...journal, stage: "complete", suffixes, ...sends } });
 }

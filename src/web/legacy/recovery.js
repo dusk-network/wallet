@@ -1,3 +1,4 @@
+import { routes } from "@dusk-network/networks";
 import { formatDuskExact } from "../../shared/amount.js";
 import { explorerTxUrl } from "../../shared/explorer.js";
 import { isLocalNode, networkForNode } from "../../shared/nodeNetwork.js";
@@ -38,18 +39,25 @@ function transfers(suffix, net) {
   const add = (kind, hash) => {
     if (typeof hash === "string" && /^(0x)?[0-9a-f]{64}$/i.test(hash)) pending.set(hash.toLowerCase(), kind);
   };
-  const withdrawals = list("dusk-evm:withdrawal-activity:v1");
-  const matches = row => row.chainId == null || Number(row.chainId) === net.duskEvm?.chainId;
-  for (const row of withdrawals) {
-    if (row && matches(row) && !["finalized", "failed"].includes(row.stage)) add("Withdrawal", row.transactionHash);
+  const enabled = routes(net).filter(route => route.running);
+  const chainId = net.duskEvm?.chainId;
+  const matches = row => row?.chainId != null && Number(row.chainId) === chainId;
+  if (chainId != null && enabled.some(r => r.kind === "duskevm-withdrawal")) {
+    const withdrawals = list("dusk-evm:withdrawal-activity:v1");
+    for (const row of withdrawals) {
+      if (matches(row) && !["finalized", "failed"].includes(row.stage)) add("Withdrawal", row.transactionHash);
+    }
+    const last = localStorage.getItem("dusk-evm:last-withdrawal-tx-hash" + suffix)?.toLowerCase();
+    if (last && !withdrawals.some(row => String(row?.transactionHash).toLowerCase() === last)) add("Withdrawal", last);
   }
-  const last = localStorage.getItem("dusk-evm:last-withdrawal-tx-hash" + suffix)?.toLowerCase();
-  if (last && !withdrawals.some(row => String(row?.transactionHash).toLowerCase() === last)) add("Withdrawal", last);
-  for (const row of list("dusk-evm:deposit-activity:v1")) {
-    if (row && matches(row) && !["completed", "failed"].includes(row.stage)) add("Deposit", row.transactionHash);
+  if (chainId != null && enabled.some(r => r.kind === "duskevm-deposit")) {
+    for (const row of list("dusk-evm:deposit-activity:v1")) {
+      if (matches(row) && !["completed", "failed"].includes(row.stage)) add("Deposit", row.transactionHash);
+    }
   }
+  // Confirmation is on the source chain. The Dusk payout may still be pending.
   for (const row of list("web-wallet-migrations")) {
-    if (row && !row.confirmed && !row.failed) add("Migration", row.hash);
+    if (row && !row.failed && enabled.some(r => r.kind === "migration" && r.id === row.routeId)) add("Migration", row.hash);
   }
   return pending;
 }
@@ -75,7 +83,7 @@ export function recoveryLinks(ov, hidden) {
     }
   }
   for (const send of journal.legacyPendingSends ?? []) {
-    if (send.id !== ov.walletKey) continue;
+    if (send.id !== ov.walletKey || (send.nodeUrl && send.nodeUrl !== ov.nodeUrl)) continue;
     const url = explorerTxUrl(send.nodeUrl, send.hash);
     const amount = hidden ? "••••" : formatDuskExact(send.lux);
     nodes.push(callout("Check this payment before sending again", [
@@ -83,6 +91,14 @@ export function recoveryLinks(ov, hidden) {
       send.hash && h("p", { class: "muted", text: send.hash }),
       url && link(url, "Check on Explorer"),
     ], journal, send.sendId));
+  }
+  for (const send of journal.legacyLandedSends ?? []) {
+    if (send.id !== ov.walletKey || (send.nodeUrl && send.nodeUrl !== ov.nodeUrl)) continue;
+    const url = explorerTxUrl(send.nodeUrl || ov.nodeUrl, send.hash);
+    nodes.push(callout("A payment you chose not to send from your previous wallet landed on-chain", [
+      h("p", { class: "muted", text: send.hash }),
+      url && link(url, send.nodeUrl ? "Check on Explorer" : "Check on Explorer (" + net.name + ")"),
+    ], journal, "landed:" + send.id + ":" + send.hash));
   }
   return nodes.filter(Boolean);
 }
