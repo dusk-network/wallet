@@ -3363,6 +3363,10 @@ label.settings-switch,
   min-width: 0;
 }
 
+.home-waiting p {
+  overflow-wrap: anywhere;
+}
+
 .home-waiting .callout-title {
   font-size: 13px;
   margin-bottom: 2px;

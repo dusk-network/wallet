@@ -108,6 +108,7 @@ describe("standalone build:web config", () => {
   });
 
   it.each(["index.html", "connect.html"])("adds standalone page metadata to %s", async file => {
+    vi.stubEnv("DUSK_WEB_BASE", "/wallet/");
     const plugin = webConfigFactory().plugins.find(p => p.name === "dusk-web-html-assets");
     const html = plugin.transformIndexHtml(await readFile(file, "utf8"), { path: "/" + file });
     const title = file === "connect.html" ? "Dusk Wallet · Connect" : "Dusk Wallet";
@@ -117,6 +118,14 @@ describe("standalone build:web config", () => {
     expect(html).toContain('name="description"');
     expect(html).toContain('property="og:description"');
     expect(html).toContain("<noscript>Enable JavaScript");
+    for (const tag of [
+      '<link rel="canonical" href="https://apps.dusk.network/wallet/" />',
+      '<meta property="og:site_name" content="Dusk" />',
+      '<meta property="og:url" content="https://apps.dusk.network/wallet/" />',
+      '<link rel="icon" type="image/svg+xml" href="/wallet/icons/dusk-glyph.svg" />',
+    ]) expect(html.includes(tag), tag).toBe(file === "index.html");
+    // The extension suppresses its payment-link offer when this marker exists.
+    expect(html).not.toContain("dusk-wallet-request-handoff");
   });
 
   it("stubs every @tauri-apps/* specifier and throws if invoked on web", () => {
