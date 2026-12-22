@@ -521,6 +521,27 @@ describe("walletEngine", () => {
     network.contracts = { transferContract: { call: { num_notes: async () => noteCount(tip) } } };
   }
 
+  it("loads the wallet core once for the unlock form and an unlock that comes meanwhile", async () => {
+    const answer = Promise.withResolvers();
+    fetch.mockReturnValueOnce(answer.promise);
+    const ahead = engine.preloadProtocolDriver();
+    const unlocking = engine.unlockWithMnemonic(MNEMONIC);
+    answer.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    await Promise.all([ahead, unlocking]);
+    expect(engine.isUnlocked()).toBe(true);
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes("wallet_core"))).toHaveLength(1);
+  });
+
+  it.each([
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["something else answers", async () => ({ ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(8) })],
+  ])("loads the wallet core at the unlock when %s ahead of it", async (_, answer) => {
+    fetch.mockImplementationOnce(answer);
+    await expect(engine.preloadProtocolDriver()).rejects.toThrow();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes("wallet_core"))).toHaveLength(2);
+  });
+
   it("review: reconciles distinct spent and unspent sets correctly", async () => {
     await prepareReviewCache();
     const a = new Uint8Array([0xaa]), b = new Uint8Array([0xbb]), c = new Uint8Array([0xcc]);
@@ -2134,7 +2155,7 @@ describe("walletEngine", () => {
   it("has no Sozu on a node whose network isn't known yet, and its network's once the chain ID comes", async () => {
     engine.configure({ nodeUrl: "https://testnet.example.com", chainId: null, accountCount: 1, selectedAccountIndex: 0 });
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+    vi.stubGlobal("fetch", vi.fn(async (url) => new Response("", { status: String(url).includes("wallet_core") ? 200 : 503 })));
     // Its name says testnet; the node didn't say when it was chosen.
     await expect(engine.getSozuStatus()).resolves.toMatchObject({ networkKey: "custom", configured: false });
     // A status check read it since: it comes with the next config, never given up on.

@@ -138,6 +138,7 @@ vi.mock("../shared/walletEngine.js", () => ({
     engine.shielded = engine.afterSync ?? engine.shielded;
     return { started: false, status: { ...engine.shielded } };
   }),
+  preloadProtocolDriver: vi.fn(async () => {}),
   setShieldedStatusHook: (hook) => {
     engine.shieldedStatusHook = hook;
   },
@@ -1378,6 +1379,24 @@ describe("more than one recovery phrase", { timeout: 30_000 }, () => {
     await ok({ type: "DUSK_UI_UNLOCK", password: twelve.password });
     expect(engine.wallet).toBe("wallet B");
     expect(engine.held.map((w) => w.mnemonic)).toEqual([twelve.mnemonic, "wallet B"]);
+  });
+
+  it("loads the wallet core while the unlock form shows, and not with no wallet or an open one", async () => {
+    const { preloadProtocolDriver } = await import("../shared/walletEngine.js");
+    const loads = async () => {
+      preloadProtocolDriver.mockClear();
+      await overview();
+      return preloadProtocolDriver.mock.calls.length;
+    };
+    engine.unlocked = false;
+    expect(await loads()).toBe(0);
+    localStorage.setItem("dusk_vault_v1", JSON.stringify(twelve.vault));
+    expect(await loads()).toBe(1);
+    // One that can't load now is the unlock's to say, not the form's.
+    preloadProtocolDriver.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    expect((await overview()).hasVault).toBe(true);
+    await ok({ type: "DUSK_UI_UNLOCK", password: twelve.password });
+    expect(await loads()).toBe(0);
   });
 
   it("counts every wallet the vault holds for Settings, one another password opens included", async () => {

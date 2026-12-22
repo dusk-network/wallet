@@ -1357,17 +1357,29 @@ export function getAddresses() {
   return getLoadedProfiles().map((p) => p.address.toString());
 }
 
+// One load at a time: an unlock joins the one its form began.
+let protocolLoading = null;
 async function ensureProtocolDriverLoaded() {
   if (state.protocolLoaded) return;
+  const loading = (protocolLoading ??= loadProtocolDriver());
+  try {
+    await loading;
+  } finally {
+    if (protocolLoading === loading) protocolLoading = null;
+  }
+}
 
+async function loadProtocolDriver() {
   // Load wasm bytes packaged with the extension, or from web/tauri assets.
-  const wasmUrl = assetUrl("wallet_core-1.7.1.wasm");
-  const buffer = await fetch(wasmUrl).then((r) => r.arrayBuffer());
-  useAsProtocolDriver(new Uint8Array(buffer));
+  const response = await fetch(assetUrl("wallet_core-1.7.1.wasm"));
+  // Anything else, once taken as the core, would stay it till the page reloads.
+  if (!response.ok) throw new Error("The wallet core couldn't be loaded. Check your connection and try again.");
+  useAsProtocolDriver(new Uint8Array(await response.arrayBuffer()));
   state.protocolLoaded = true;
 }
 
-// Exposed for extension engine preloading.
+// Ahead of its first use: as the extension's engine starts, and while the unlock form shows (localBus.js).
+// It's the wallet's code alone: no vault and no key is read.
 export async function preloadProtocolDriver() {
   await ensureProtocolDriverLoaded();
 }
