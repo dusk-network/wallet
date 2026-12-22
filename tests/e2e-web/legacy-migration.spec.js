@@ -109,6 +109,7 @@ test("upgrades two wallets, encrypted contacts, requests, kept sends and bridge 
   await page.locator('#app input[type="password"]').fill(TEST_PASS);
   await page.getByRole("button", { name: /Reset/i }).last().click();
   await expect(page.getByText("Set up Dusk Wallet")).toBeVisible();
+  await expect(page).toHaveURL(/\/wallet\/$/);
   await page.reload();
   await expect(page.getByText("Set up Dusk Wallet")).toBeVisible();
   expect(await legacySnapshot(page)).toEqual(before);

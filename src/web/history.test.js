@@ -811,4 +811,21 @@ describe("web/history", () => {
     expect([fwd.h.cursor, fwd.screen.route]).toEqual([0, "home"]);
     fwd.ctrl.destroy();
   });
+
+  it("rewrites /wallet/settings back to /wallet/ after unwinding wallet_reset to onboard_welcome", () => {
+    const env = makeEnv({ asyncPopstate: true });
+    env.ctrl.sync();
+    env.go("options");
+    env.go("wallet_reset");
+    expect([env.h.cursor, env.h.win.location.pathname, env.h.win.history.state.depth]).toEqual([2, "/wallet/settings", 1]);
+
+    env.screen.hasVault = false;
+    env.screen.isUnlocked = false;
+    env.screen.route = "onboard_welcome";
+    env.ctrl.sync();
+    env.h.flushPopstate();
+
+    expect([env.h.cursor, env.h.win.location.pathname, env.h.win.history.state.route, env.h.win.history.state.depth]).toEqual([1, "/wallet/", "", 0]);
+    env.ctrl.destroy();
+  });
 });

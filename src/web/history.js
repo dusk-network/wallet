@@ -489,7 +489,7 @@ export function installWebHistory({
       const prevDepth = currentEntry.depth;
       evictAllFlows();
       pendingGuardBounce = null;
-      if (!(prevDepth > 0 && goTo(-prevDepth))) {
+      if (!(prevDepth > 0 && goTo(-prevDepth, { needSync: true }))) {
         commitReplace({ index: currentEntry.index, route: "", flowId: null, depth: 0, guard: false }, buildUrl(""));
       }
       noteSettled(screen);
