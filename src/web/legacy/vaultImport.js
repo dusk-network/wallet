@@ -18,7 +18,8 @@ async function openLegacy(password, remaining) {
     const n = Array.isArray(copy) && copy.find(w => w?.id === id)?.n;
     wallets.push({ ...v1, id, n: Number.isSafeInteger(n) && n > 0 ? n : nextWalletNumber(wallets) });
   }
-  const unopened = new Set(remaining ?? wallets.map(w => w.id));
+  const present = new Set(wallets.map(w => w.id));
+  const unopened = new Set((remaining ?? [...present]).filter(id => present.has(id)));
   for (const entry of wallets) {
     const { id, n, salt, version } = entry;
     if (remaining && !remaining.includes(id)) continue;
@@ -123,5 +124,8 @@ export async function importRemaining({ password, previousPassword }, { held, mu
   await mergeProfiles({
     ...journal, unopenedIds: legacy.unopenedIds,
     mismatchedIds: [...(journal.mismatchedIds ?? []), ...mismatchedIds],
-  }, added);
+  }, added, () => {
+    assertOwner();
+    checkSource(before);
+  });
 }

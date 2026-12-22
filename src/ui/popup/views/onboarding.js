@@ -24,6 +24,7 @@ import { openInPhoneBrowser } from "../../../platform/native.js";
 import { chainLabel } from "@dusk-network/protocols/payment-links";
 import { clockText } from "../../lib/time.js";
 import { readRequestLink } from "../../lib/requestLink.js";
+import { previousWalletResetNotice } from "../../../web/legacy/state.js";
 
 const IS_WEB_BUILD = typeof __DUSK_TARGET__ !== "undefined" && __DUSK_TARGET__ === "web";
 
@@ -848,7 +849,8 @@ export function restoreWalletView({ state, actions } = {}) {
     state,
     actions,
     title: "Restore wallet",
-    lead: "This removes every wallet on this device and restores only this one.",
+    lead: "This removes every wallet on this device and restores only this one." +
+      (IS_WEB_BUILD ? previousWalletResetNotice() : ""),
     passwordLabel: "New password",
     verb: "Restore wallet",
     busyVerb: "Restoring…",

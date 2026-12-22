@@ -70,6 +70,7 @@ const WATCHED_KEYS = /*#__PURE__*/ new Set([
   STORAGE_KEYS.SEND_PASSWORD,
   STORAGE_KEYS.WALLETS,
   STORAGE_KEYS.WEB_SESSION,
+  ...(STORAGE_KEYS.WEB_LEGACY_MIGRATION ? [STORAGE_KEYS.WEB_LEGACY_MIGRATION] : []),
 ]);
 
 function readJson(key) {
@@ -465,7 +466,7 @@ export function startConnectWindow() {
     setPrePropagateFence(() => backend.isCurrentOwner() && !responder.terminated);
     watchOtherTabs(() => {
       approvals.checkExternal();
-      if (upgradeHead && hasRawVault()) {
+      if (upgradeHead && hasRawVault() && readJson(STORAGE_KEYS.WEB_LEGACY_MIGRATION)?.stage !== "vault_migrated") {
         // Only the copy changes. Closing still rejects the original request.
         upgradeHead.replaceWith(requestHead({
           title: "Your wallet is ready", sub: "Close this window and try again on this site.",

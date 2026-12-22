@@ -2,10 +2,11 @@ import { MAX_ACCOUNT_COUNT } from "../../shared/constants.js";
 import { isObject, keyedStore } from "../../shared/keyedStore.js";
 import { isRequest, MAX_REQUESTS, sameRequest, trimmed } from "../../shared/paymentRequests.js";
 import { STORAGE_KEYS as K, storage } from "../../shared/storage.js";
+import { v1WalletId } from "../../shared/vault.js";
 import { addressesOfMnemonic } from "../../shared/walletEngine.js";
 import { normalizeWalletName } from "../../shared/wallets.js";
 import { importSends } from "./sends.js";
-import { readJson } from "./state.js";
+import { legacyRecords, readJson } from "./state.js";
 
 export const suffixOf = (id, legacy) => !id || id === legacy ? "" : ":" + id;
 
@@ -34,12 +35,18 @@ export async function verifiedProfiles(wallets, journal = {}) {
   if (!profiles.length && mismatchedIds.length && !journal.migratedIds) {
     throw new Error("Wallet account mismatch. Check your recovery phrase before restoring.");
   }
-  // The old directory takes precedence. A missing directory can be rebuilt
-  // from the first shielded address saved in preferences.
+  // The old directory takes precedence. Reserve its declared owner across
+  // multi-password batches so an opened v1 wallet cannot steal an unopened
+  // v2 wallet's unsuffixed data. Only fall back to preferences/v1 when the
+  // directory has no valid legacy owner.
+  const { wallets: allLegacy, v1 } = legacyRecords();
+  const validLegacyIds = new Set(allLegacy.map(w => w.id));
+  if (v1) validLegacyIds.add(await v1WalletId(v1));
+  const declared = typeof dir?.legacy === "string" && dir.legacy && validLegacyIds.has(dir.legacy) ? dir.legacy : null;
   const legacy = Object.values(journal.suffixes ?? {}).includes("") ? null :
-    profiles.find(p => p.id === dir?.legacy) ??
-    profiles.find(p => userId && p.firstAddress === userId) ??
-    profiles.find(p => p.id.startsWith("v1-"));
+    declared ? profiles.find(p => p.id === declared) :
+    (profiles.find(p => userId && p.firstAddress === userId) ??
+     profiles.find(p => p.id.startsWith("v1-")));
   for (const profile of profiles) profile.suffix = suffixOf(profile.id, legacy?.id);
   return { profiles, mismatchedIds };
 }
@@ -104,16 +111,29 @@ export async function finishImport(wallets, profiles) {
   await mergeProfiles(journal, profiles);
 }
 
-export async function mergeProfiles(journal, profiles) {
+export async function mergeProfiles(journal, profiles, guard = () => {}) {
+  guard();
   if (profiles.length) await directory(profiles);
   const skipped = new Set(journal.skippedImports);
+  const abort = Symbol("abort");
   async function optional(name, work) {
+    guard();
     try {
       return await work();
-    } catch {
+    } catch (error) {
+      if (error?.[abort]) throw error;
+      guard();
       skipped.add(name);
     }
   }
+  const fencedGuard = () => {
+    try {
+      guard();
+    } catch (error) {
+      if (error && typeof error === "object") error[abort] = true;
+      throw error;
+    }
+  };
   const suffixes = { ...journal.suffixes };
   const walletIds = { ...journal.walletIds };
   const migratedIds = new Set(journal.migratedIds);
@@ -125,13 +145,16 @@ export async function mergeProfiles(journal, profiles) {
   const complete = { ...journal, stage: "complete", migratedIds: [...migratedIds], suffixes, walletIds };
   // Reserve the core journal before optional writes can fill the origin's
   // quota. If interrupted here, Home can still explain what may be missing.
-  const save = (data, names) => storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...data, skippedImports: [...names] } });
+  const save = (data, names) => {
+    fencedGuard();
+    return storage.set({ [K.WEB_LEGACY_MIGRATION]: { ...data, skippedImports: [...names] } });
+  };
   if (!profiles.length) return save(complete, skipped);
   const fallback = new Set([...skipped, "contacts", "requests", "sends"]);
   await save(complete, fallback);
-  await optional("contacts", contacts);
-  for (const profile of profiles) await optional("requests", () => requests(profile));
-  const sends = await optional("sends", () => importSends(profiles));
+  await optional("contacts", () => { fencedGuard(); return contacts(); });
+  for (const profile of profiles) await optional("requests", () => { fencedGuard(); return requests(profile); });
+  const sends = await optional("sends", () => importSends(profiles, fencedGuard));
   if (sends) {
     const next = { ...complete };
     for (const key of ["legacyPendingSends", "legacyLandedSends"]) {
@@ -140,9 +163,11 @@ export async function mergeProfiles(journal, profiles) {
     try {
       await save(next, skipped);
       return;
-    } catch {
+    } catch (error) {
+      if (error?.[abort]) throw error;
       skipped.add("sends");
     }
   }
+  fencedGuard();
   await save(complete, skipped).catch(() => {}); // The reserved notice still stands.
 }

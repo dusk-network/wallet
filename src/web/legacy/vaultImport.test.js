@@ -332,3 +332,63 @@ it("retains the core journal even when optional payment summaries exceed quota",
   expect(journal()).toMatchObject({ stage: "complete", skippedImports: ["sends"], migratedIds: [wallets[0].id] });
   expect((await migrate()).wallets).toEqual(wallets);
 });
+
+it("reserves dir.legacy across multi-password batches so an opened v1 wallet cannot steal an unopened v2 owner's unsuffixed slot", async () => {
+  const { importRemaining } = await import("./vaultImport.js");
+  put(LOGIN, seal(first));
+  put(LOGIN_V2, { version: 2, wallets: [{ ...seal(second, 1, "second-pass"), id: "v2-owner", n: 1 }] });
+  put("web-wallet-wallets", { active: "v2-owner", legacy: "v2-owner", wallets: { "v2-owner": { walletId: "account-plastic" } } });
+  const unsuffixedReq = { lux: "5", network: "mainnet", id: "r-owner", to: "account-plastic", memo: "", at: 1 };
+  put("web-wallet-payment-requests", [unsuffixedReq]);
+
+  const { wallets } = await migrate();
+  const v1Id = wallets[0].id;
+  expect(v1Id.startsWith("v1-")).toBe(true);
+  // Unsuffixed "" slot must stay reserved for unopened "v2-owner", NOT stolen by v1!
+  expect(journal().suffixes).toEqual({ [v1Id]: ":" + v1Id });
+  expect(journal().unopenedIds).toEqual(["v2-owner"]);
+  expect(readJson(K.PAYMENT_REQUESTS)).toBeNull();
+
+  // Importing "v2-owner" later assigns it its rightful "" unsuffixed data.
+  await importRemaining(
+    { password, previousPassword: "second-pass" },
+    { held: [v1Id], mutate: fn => fn({}), assertOwner: () => {}, add: async () => {} }
+  );
+  const v2NativeId = journal().migratedIds.find(id => id !== v1Id);
+  expect(journal().unopenedIds).toEqual([]);
+  expect(journal().suffixes[v2NativeId]).toBe("");
+  expect(readJson(K.PAYMENT_REQUESTS)).toEqual({ "account-plastic": [unsuffixedReq] });
+});
+
+it("aborts remaining-wallet async writes if ownership is revoked mid-import", async () => {
+  const { importRemaining } = await import("./vaultImport.js");
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first), id: "a", n: 1 },
+    { ...seal(second, 1, "second-pass"), id: "b", n: 2 },
+  ] });
+  put("web-wallet-unsent-sends:b", [{
+    id: "send-1", account: "account-plastic", to: "account-abandon", lux: "10", memo: "", network: "mainnet", at: 1,
+  }]);
+  await migrate();
+
+  let owned = true;
+  // Simulate external localStorage.clear() + ownership loss during async IndexedDB scan.
+  vi.stubGlobal("indexedDB", {
+    databases: async () => {
+      owned = false;
+      localStorage.clear();
+      return [];
+    },
+  });
+  await expect(importRemaining(
+    { password, previousPassword: "second-pass" },
+    {
+      held: ["a"],
+      mutate: fn => fn({}),
+      assertOwner: () => { if (!owned) throw new Error("Wallet locked"); },
+      add: async () => {},
+    }
+  )).rejects.toThrow("Wallet locked");
+  expect(localStorage.getItem(K.WAITING_SENDS)).toBeNull();
+  expect(localStorage.getItem(K.WEB_LEGACY_MIGRATION)).toBeNull();
+});

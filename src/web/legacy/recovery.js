@@ -1,4 +1,4 @@
-import { routes } from "@dusk-network/networks";
+import { networks, routes } from "@dusk-network/networks";
 import { formatDuskExact } from "../../shared/amount.js";
 import { explorerTxUrl } from "../../shared/explorer.js";
 import { isLocalNode, networkForNode } from "../../shared/nodeNetwork.js";
@@ -57,8 +57,21 @@ function transfers(suffix, net) {
     }
   }
   // Confirmation is on the source chain. The Dusk payout may still be pending.
-  for (const row of list("web-wallet-migrations")) {
-    if (row && !row.failed && enabled.some(r => r.kind === "migration" && r.id === row.routeId)) add("Migration", row.hash);
+  // Legacy web-wallet had one network per origin; on official hosts, do not
+  // attribute unscoped migrations to another network. On non-official hosts,
+  // qualify routes shared by multiple networks (such as bsc-to-dusk) with the
+  // selected network name.
+  const origin = globalThis.location?.origin;
+  const hostNet = origin ? Object.values(networks).find(n => n.apps?.wallet && new URL(n.apps.wallet).origin === origin) : null;
+  if (!hostNet || hostNet.name === net.name) {
+    for (const row of list("web-wallet-migrations")) {
+      if (row && !row.failed && enabled.some(r => r.kind === "migration" && r.id === row.routeId)) {
+        const ambiguous = !hostNet && Object.values(networks).filter(n =>
+          routes(n).some(r => r.running && r.kind === "migration" && r.id === row.routeId)
+        ).length > 1;
+        add(ambiguous ? `Migration (${net.name})` : "Migration", row.hash);
+      }
+    }
   }
   return pending;
 }

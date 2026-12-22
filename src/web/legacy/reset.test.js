@@ -31,6 +31,14 @@ it("explains what Reset leaves on this origin before and after an upgrade", asyn
   expect(copy()).toContain("won’t be offered again after reset");
 });
 
+it("warns about previous web-wallet data on the Restore screen too", async () => {
+  const { restoreWalletView } = await import("../../ui/popup/views/onboarding.js");
+  const lead = () => restoreWalletView({ state: {}, actions: {} })[1].querySelector(".auth-lead").textContent;
+  expect(lead()).not.toContain("previous web wallet");
+  put(LOGIN_V2, {});
+  expect(lead()).toContain("previous web wallet stays on this device");
+});
+
 it("respects the transaction reset epoch even if the session record is gone", () => {
   put(LOGIN, {});
   expect(inspectLegacyWalletState().unreadable).toBe(true);

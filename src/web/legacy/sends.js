@@ -80,7 +80,7 @@ async function classify(send, profile, busy) {
   } };
 }
 
-export async function importSends(profiles) {
+export async function importSends(profiles, guard = () => {}) {
   const names = new Set(profiles.map(p => KEY + p.suffix));
   const rows = await readKeptSends(names);
   const legacyPendingSends = [], legacyLandedSends = [], records = [];
@@ -137,9 +137,14 @@ export async function importSends(profiles) {
     }
   }
   // Persistent history only. Never enter the engine's live retry queue.
-  if (records.length) await keyedStore(K.WAITING_SENDS).edit((all, save) => {
-    for (const record of records) all[record.sendId] ??= record;
-    return save(all);
-  });
+  if (records.length) {
+    guard();
+    await keyedStore(K.WAITING_SENDS).edit((all, save) => {
+      guard();
+      for (const record of records) all[record.sendId] ??= record;
+      return save(all);
+    });
+  }
+  guard();
   return { legacyPendingSends, legacyLandedSends };
 }

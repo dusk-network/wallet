@@ -105,3 +105,22 @@ it("keeps incomplete upgrades visible after dismissing an optional import failur
   await vi.waitFor(() => expect(render().textContent).not.toContain("sends"));
   expect(render().textContent).toContain("Import remaining wallet");
 });
+
+it("scopes confirmed bsc-to-dusk migrations by official host origin and labels network on non-official hosts", () => {
+  const bsc = "0x" + "c".repeat(64);
+  put("web-wallet-migrations:a", [{ routeId: "bsc-to-dusk", hash: bsc, confirmed: true }]);
+
+  // On official mainnet origin, show BSC migration on mainnet only — NOT when switched to testnet.
+  vi.stubGlobal("location", { origin: "https://apps.dusk.network" });
+  expect(render(networks.mainnet.urls.node).querySelectorAll("a").map(a => a.getAttribute("href"))).toContain(
+    "https://bridge.dusk.network/#/transfer/" + bsc
+  );
+  expect(render(networks.testnet.urls.node).querySelectorAll("a").map(a => a.getAttribute("href"))).not.toContain(
+    "https://bridge.testnet.dusk.network/#/transfer/" + bsc
+  );
+
+  // On non-official origin (localhost), qualify ambiguous bsc-to-dusk with selected network name.
+  vi.stubGlobal("location", { origin: "http://127.0.0.1:4173" });
+  const linkText = render(networks.testnet.urls.node).querySelectorAll("a").find(a => a.getAttribute("href")?.includes(bsc)).textContent;
+  expect(linkText).toContain("Migration (testnet)");
+});
