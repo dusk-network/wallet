@@ -1,9 +1,9 @@
 import { base64ToBytes, decryptMnemonicWithKey, deserializeEncryptInfo, utf8ToBytes } from "../../shared/crypto.js";
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { initializeVault, samePhrase, unlockVault, v1WalletId } from "../../shared/vault.js";
-import { walletIdOf } from "../../shared/walletEngine.js";
+import { finishImport, verifiedProfiles } from "./dataImport.js";
 import { nextWalletNumber } from "../../shared/wallets.js";
-import { hasNativeVault, inspectLegacyWalletState, legacyRecords, LOGIN, LOGIN_V2, readJson } from "./state.js";
+import { hasNativeVault, inspectLegacyWalletState, legacyRecords, LOGIN, LOGIN_V2 } from "./state.js";
 
 // These weaker keys are decrypt-only. Never pass a legacy work factor to the
 // native vault, even to move an already encrypted phrase.
@@ -33,20 +33,20 @@ async function openLegacy(password) {
 // Called by the web unlock command INSIDE WALLET_LIFECYCLE_LOCK. Web Locks
 // aren't re-entrant. A second tab takes the ordinary unlock path here.
 export async function importLegacyVault(password) {
-  if (hasNativeVault()) return unlockVault(password);
+  if (hasNativeVault()) {
+    const result = await unlockVault(password);
+    await finishImport(result.wallets);
+    return result;
+  }
   if (!inspectLegacyWalletState().hasLegacyVault) throw new Error("Restore your wallet with its recovery phrase.");
   const source = () => [LOGIN, LOGIN_V2, "web-wallet-wallets"].map(k => localStorage.getItem(k));
   const before = source();
-  const directory = readJson("web-wallet-wallets");
+  let profiles, result;
   let journal;
   try {
-    return await initializeVault(password, async () => {
+    result = await initializeVault(password, async () => {
       const wallets = await openLegacy(password);
-      for (const { id, mnemonic } of wallets) {
-        const account = await walletIdOf(mnemonic);
-        const expected = directory?.wallets?.[id]?.walletId;
-        if (expected && expected !== account) throw new Error("Wallet account mismatch. Check your recovery phrase before restoring.");
-      }
+      profiles = await verifiedProfiles(wallets);
       return wallets;
     }, wallets => {
       if (hasNativeVault() || source().some((raw, i) => raw !== before[i]) || !inspectLegacyWalletState().hasLegacyVault) {
@@ -64,4 +64,6 @@ export async function importLegacyVault(password) {
     }
     throw error;
   }
+  await finishImport(result.wallets, profiles);
+  return result;
 }

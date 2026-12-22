@@ -6,7 +6,7 @@ import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../../shared/storageLock
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { inspectLegacyWalletState, legacyOverview, LOGIN, LOGIN_V2, readJson } from "./state.js";
 
-vi.mock("../../shared/walletEngine.js", () => ({ walletIdOf: async phrase => "account-" + phrase.split(" ")[0] }));
+vi.mock("../../shared/walletEngine.js", () => ({ accountsOfMnemonic: async phrase => ["account-" + phrase.split(" ")[0]] }));
 
 const password = "test password";
 const first = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -109,3 +109,62 @@ it("rolls back a failed vault read-back and leaves the source available", async 
   expect(localStorage.length).toBe(1);
   expect(inspectLegacyWalletState().hasLegacyVault).toBe(true);
 });
+
+it("resumes a failed data write on next native unlock and merges only once", async () => {
+  const { getSettings } = await import("../../shared/settings.js");
+  const { contactsStore } = await import("../../shared/contactsStore.js");
+  const { contactsNamespace, deriveContactsKey, openContacts, sealContacts } = await import("../../shared/contactsCrypto.js");
+  const { mnemonicToSeedSync } = await import("@scure/bip39");
+  const a = "account-abandon", b = "account-plastic";
+  put(LOGIN_V2, { version: 2, wallets: [
+    { ...seal(first, 1), id: "a", n: 1 }, { ...seal(second, 1), id: "b", n: 2 },
+  ] });
+  put("web-wallet-wallets", { active: "b", legacy: "a", wallets: {
+    a: { walletId: a, name: "Old" },
+    b: { accounts: [b, "p1", "p2"], name: "Reserve", profileNames: ["Main", "b".repeat(40), "Extra"] },
+  } });
+  put(K.WALLETS, { wallets: { a: { name: "Kept" } } });
+  const request = { lux: "1", network: "mainnet", id: "req", to: a, memo: "", at: 1 };
+  const paid = { hash: "a".repeat(64), at: 2 };
+  put(K.PAYMENT_REQUESTS, { [a]: [request] });
+  put("web-wallet-payment-requests", [{ ...request, id: "duplicate", paid }]);
+  put("web-wallet-payment-requests:b", [{ ...request, to: b }]);
+  localStorage.setItem("web-wallet-send-password", "broken");
+  const key = await deriveContactsKey(mnemonicToSeedSync(second));
+  const namespace = await contactsNamespace(b);
+  const c = { id: "c", name: "C", address: a };
+  const d = { id: "d", name: "D", address: b };
+  const record = await sealContacts(key, namespace, JSON.stringify({ c }));
+  put("web-wallet-encrypted-contacts", { [namespace]: record, ["a".repeat(64)]: record });
+  put(K.CONTACTS, { ["a".repeat(64)]: { v: 1, data: "keep" } });
+  put("web-wallet-contacts", { d, invalid: {} });
+
+  const set = localStorage.setItem;
+  const fail = vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
+    if (k === K.PAYMENT_REQUESTS) throw new Error("quota");
+    set(k, v);
+  });
+  await expect(migrate()).rejects.toThrow("quota");
+  fail.mockRestore();
+  const native = localStorage.getItem(K.VAULT_V2);
+  expect(readJson(K.WEB_LEGACY_MIGRATION).stage).toBe("vault_migrated");
+  await migrate();
+  expect(localStorage.getItem(K.VAULT_V2)).toBe(native);
+  expect(readJson(K.WEB_LEGACY_MIGRATION).stage).toBe("complete");
+  expect(readJson(K.SEND_PASSWORD)).toBe("0");
+  expect(readJson(K.WALLETS)).toMatchObject({ active: "b", wallets: {
+    a: { name: "Kept" }, b: { walletId: b, name: "Reserve" },
+  } });
+  expect(readJson(K.ACCOUNT_NAMES)[b]).toEqual({ 0: "Main", 1: "b".repeat(32) });
+  expect((await getSettings()).accountCount).toBe(2);
+  expect(readJson(K.PAYMENT_REQUESTS)).toEqual({ [a]: [{ ...request, paid }], [b]: [{ ...request, to: b }] });
+  expect(readJson(K.CONTACTS)["a".repeat(64)].data).toBe("keep");
+  expect(readJson(K.ADDRESS_BOOK)).toEqual({ d });
+  const book = contactsStore({
+    open: async records => ({ namespace, text: await openContacts(key, namespace, records[namespace]) }),
+    seal: async text => ({ namespace, record: await sealContacts(key, namespace, text) }),
+  });
+  expect(await book.list()).toEqual([c, d]);
+  expect(localStorage.getItem(K.ADDRESS_BOOK)).toBeNull();
+  expect(readJson("web-wallet-contacts")).toEqual({ d, invalid: {} });
+}, 15000);
