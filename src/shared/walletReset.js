@@ -29,7 +29,7 @@ import { clearSettings } from "./settings.js";
 import { clearSiteRecords, forgetWalletSiteRecords } from "./siteRecords.js";
 import { clearShieldedStore, forgetWalletNotes } from "./shieldedStore.js";
 import { keyedStore } from "./keyedStore.js";
-import { storage, STORAGE_KEYS } from "./storage.js";
+import { storage, STORAGE_KEYS, webStorageKeys } from "./storage.js";
 import { clearTxs, forgetWalletTxs } from "./txStore.js";
 import { clearWaitingSends, forgetWalletUnsent } from "./waitingSends.js";
 import { forgetKeptBalances } from "./keptBalances.js";
@@ -70,15 +70,12 @@ export const storagePolicies = () => [
   { keys: [STORAGE_KEYS.PERMISSIONS, STORAGE_KEYS.PERMISSIONS_V2], handledBy: "clearAllPermissions", forget: clearPermissions },
   { keys: [STORAGE_KEYS.VAULT, STORAGE_KEYS.VAULT_V2, STORAGE_KEYS.UNLOCK_GUARD], handledBy: "clearVault" },
   { keys: [STORAGE_KEYS.RESET_PENDING], handledBy: "endReset" },
-  ...(STORAGE_KEYS.WEB_LEGACY_MIGRATION ? [{
-    keys: [STORAGE_KEYS.WEB_LEGACY_MIGRATION], reset: keyedStore(STORAGE_KEYS.WEB_LEGACY_MIGRATION).clear,
-  }] : []),
   { keys: [STORAGE_KEYS.WEB_SESSION], handledBy: "beginDestructiveReset" },
   { keys: [STORAGE_KEYS.AUTO_LOCK_ACTIVITY], handledBy: "lockWallet" },
   { keys: [STORAGE_KEYS.WORKER_RELOAD], handledBy: "oldWorker" },
   { keys: [STORAGE_KEYS.WEB_CONNECT_RECEIPTS], reset: keyedStore(STORAGE_KEYS.WEB_CONNECT_RECEIPTS).clear, forget: forgetWalletWebReceipts },
   ...[STORAGE_KEYS.VERIFIED_NAMES, STORAGE_KEYS.NETWORK_STATUS, STORAGE_KEYS.REWARD_RATES,
-    STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD]
+    STORAGE_KEYS.MEASURED_RATES, STORAGE_KEYS.SEND_PASSWORD, ...Object.values(webStorageKeys)]
     .map(key => ({ keys: [key], reset: keyedStore(key).clear })),
 ];
 
