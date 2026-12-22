@@ -1,5 +1,6 @@
 import { formatDuskExact } from "../../shared/amount.js";
 import { explorerTxUrl } from "../../shared/explorer.js";
+import { isLocalNode, networkForNode } from "../../shared/nodeNetwork.js";
 import { STORAGE_KEYS as K } from "../../shared/storage.js";
 import { WALLET_LIFECYCLE_LOCK, withStorageLock } from "../../shared/storageLock.js";
 import { h } from "../../ui/lib/dom.js";
@@ -26,14 +27,57 @@ function callout(title, content, journal, key) {
   return box;
 }
 
+// Match bridge-frontend's permalink.js: EVM hashes include 0x and native
+// deposits are bare Dusk hashes. The bridge has its own origin and storage.
+function transfers(suffix, net) {
+  const list = key => {
+    const rows = readJson(key + suffix);
+    return Array.isArray(rows) ? rows : [];
+  };
+  const pending = new Map();
+  const add = (kind, hash) => {
+    if (typeof hash === "string" && /^(0x)?[0-9a-f]{64}$/i.test(hash)) pending.set(hash.toLowerCase(), kind);
+  };
+  const withdrawals = list("dusk-evm:withdrawal-activity:v1");
+  const matches = row => row.chainId == null || Number(row.chainId) === net.duskEvm?.chainId;
+  for (const row of withdrawals) {
+    if (row && matches(row) && !["finalized", "failed"].includes(row.stage)) add("Withdrawal", row.transactionHash);
+  }
+  const last = localStorage.getItem("dusk-evm:last-withdrawal-tx-hash" + suffix)?.toLowerCase();
+  if (last && !withdrawals.some(row => String(row?.transactionHash).toLowerCase() === last)) add("Withdrawal", last);
+  for (const row of list("dusk-evm:deposit-activity:v1")) {
+    if (row && matches(row) && !["completed", "failed"].includes(row.stage)) add("Deposit", row.transactionHash);
+  }
+  for (const row of list("web-wallet-migrations")) {
+    if (row && !row.confirmed && !row.failed) add("Migration", row.hash);
+  }
+  return pending;
+}
+
 export function recoveryLinks(ov, hidden) {
   const nodes = [];
+  const net = networkForNode(ov.nodeUrl);
+  const bridge = !isLocalNode(ov.nodeUrl) && net?.apps?.bridge;
+  if (bridge) nodes.push(link(bridge + "/", "Bridge / Migrate"));
   const journal = readJson(K.WEB_LEGACY_MIGRATION);
   if (journal?.stage !== "complete" || !journal.migratedIds?.includes(ov.walletKey)) return nodes;
+  const suffix = journal.suffixes?.[ov.walletKey];
+  if (bridge && typeof suffix === "string") {
+    const items = transfers(suffix, net);
+    if (items.size) {
+      const key = [ov.walletKey, bridge, ...[...items.keys()].sort()].join(":");
+      nodes.push(callout("Check transfers from your previous wallet", [
+        ...Array.from(items, ([hash, kind]) => h("p", {}, [
+          link(bridge + "/#/transfer/" + hash, kind + " " + shortAddress(hash)),
+        ])),
+        link(bridge + "/#/transfers", "View transfers"),
+      ], journal, key));
+    }
+  }
   for (const send of journal.legacyPendingSends ?? []) {
     if (send.id !== ov.walletKey) continue;
     const url = explorerTxUrl(send.nodeUrl, send.hash);
-    const amount = hidden ? "••••" : formatDuskExact(BigInt(send.lux));
+    const amount = hidden ? "••••" : formatDuskExact(send.lux);
     nodes.push(callout("Check this payment before sending again", [
       h("p", { text: amount + " DUSK to " + shortAddress(send.to), title: send.to }),
       send.hash && h("p", { class: "muted", text: send.hash }),
