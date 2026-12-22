@@ -416,9 +416,12 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
         await expect(page.locator(".amount-fee-note")).toContainText(`Fee up to ${fee} DUSK`);
         await page.getByRole("button", { name: /Review/i }).click();
         const btn = page.getByRole("button", { name: new RegExp(`Send ${amountDusk} DUSK`, "i") });
-        await expect(btn).toBeVisible();
-        await page.waitForTimeout(600); // Clear anti-clickjacking screenShown guard on Review.
-        await btn.click();
+        await expect(btn).toBeEnabled();
+        await expect(async () => {
+          await page.waitForTimeout(600); // Clear anti-clickjacking screenShown guard on Review.
+          if (await btn.isVisible() && await btn.isEnabled()) await btn.click();
+          await expect(btn).toBeHidden({ timeout: 2_000 });
+        }).toPass({ timeout: 15_000 });
       };
 
       const readHandedOverByAmount = (luxAmount) =>
