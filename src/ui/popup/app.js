@@ -684,6 +684,10 @@ async function goTo(route, setup) {
     forgetSendDraft();
     state.draft = null;
   }
+  await openPage(route, setup);
+}
+
+async function openPage(route, setup) {
   state.route = route;
   // Staking opens on its overview, Contacts on its list, and Activity on all of it, as See all does.
   if (route === "stake" && state.staking) state.staking.screen = "overview";
@@ -693,8 +697,10 @@ async function goTo(route, setup) {
   }
   if (route === "activity") state.activityFilter = "all";
   setup?.();
-  state.needsRefresh = true;
   if (route !== "home") state.highlightTx = null;
+  // At once from what's read, then again with a read of its own. Not by `needsRefresh`: what the page
+  // loads meanwhile (Home's tokens) would draw only after another read.
+  if (state.overview) await render({ cached: true });
   await render({ forceRefresh: true });
 }
 
@@ -1900,18 +1906,7 @@ const systemBack = appBack
         onNavigate: (route) => {
           netMenu.close();
           acctMenu.close();
-          state.route = route;
-          if (route === "stake" && state.staking) state.staking.screen = "overview";
-          if (route === "contacts" && state.addressBook) {
-            state.addressBook.mode = "manage";
-            state.addressBook.view = "list";
-          }
-          if (route === "activity") state.activityFilter = "all";
-          if (route !== "home") state.highlightTx = null;
-          state.needsRefresh = true;
-          render({ cached: true })
-            .then(() => render({ forceRefresh: true }))
-            .catch(() => {});
+          openPage(route).catch(() => {});
         },
         win: page,
       })

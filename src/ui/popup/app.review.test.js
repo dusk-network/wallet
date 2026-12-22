@@ -1560,6 +1560,45 @@ describe("leaving Send or its Review by a tab or the brand", () => {
   });
 });
 
+describe("a page opened from its tab", () => {
+  // The next overviews, held till the test answers them, oldest first.
+  const holding = () => {
+    const held = [];
+    const answer = async (message, t) => (held.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => held.push(() => resolve(t.open))) : undefined);
+    return { held, answer };
+  };
+  const open = (t, route) => pressAndWait(t.dom.document.querySelector(`.full-nav [data-route="${route}"]`));
+  const title = (t) => t.app.querySelector("h1").textContent;
+
+  it("shows at once from what's read, and what its own read brings once it's in", async () => {
+    const { held, answer } = holding();
+    const t = await popupOn("activity", { addressBook: { loaded: true, items: [] } }, answer, { nav: true });
+    held.on = true;
+    await open(t, "home");
+    expect([held.length, title(t), t.app.querySelector(".balance-amount").textContent]).toEqual([1, "Dusk Wallet", "1,500 DUSK"]);
+
+    t.open = { ...t.open, balance: { value: "1600000000000" } };
+    held.shift()();
+    await flush();
+    expect(t.app.querySelector(".balance-amount").textContent).toBe("1,600 DUSK");
+    expect(t.state.needsRefresh).toBe(false);
+  });
+
+  it("stays on the tab pressed last, whichever read comes in last", async () => {
+    const { held, answer } = holding();
+    const t = await popupOn("home", { addressBook: { loaded: true, items: [] } }, answer, { nav: true });
+    held.on = true;
+    await open(t, "activity");
+    await open(t, "contacts");
+    expect([held.length, title(t)]).toEqual([2, "Contacts"]);
+    for (const read of held.splice(0).reverse()) {
+      read();
+      await flush();
+      expect([t.state.route, title(t)]).toEqual(["contacts", "Contacts"]);
+    }
+  });
+});
+
 describe("an unlocked wallet's routes", () => {
   const token = { contractId: `0x${"cd".repeat(32)}`, name: "Test token", symbol: "TKN", decimals: 2 };
   const nft = { contractId: `0x${"ef".repeat(32)}`, tokenId: "7", name: "Test picture", symbol: "PIC" };
