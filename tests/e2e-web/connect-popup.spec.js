@@ -284,7 +284,7 @@ test.describe("web wallet connect popup (dusk.connect.popup v1)", () => {
       await wallet.bringToFront();
       await wallet.reload();
       await unlockWallet(wallet);
-      await wallet.goto(`${BASE_URL}settings`);
+      await wallet.getByRole("button", { name: "Settings", exact: true }).click();
       await expect(wallet.locator(".settings-sites")).toContainText(new URL(dappServer.origin).host);
 
       // 4. REQ.expected for another chain fails closed before anything is asked (4900 context_changed).

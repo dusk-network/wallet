@@ -120,12 +120,15 @@ function keyboardSaid(win) {
 }
 
 // Whether the phone's on its side, as its screen says; else the page wider
-// than it's tall.
+// than it's tall. A keyboard only makes a page shorter, never taller, so a
+// portrait viewport is never sideways even if the host reports landscape.
 function sideways(win) {
+  const layout = win.document?.documentElement?.clientHeight || win.innerHeight || 0;
+  const width = win.innerWidth || 0;
+  if (layout > 0 && width <= layout) return false;
   const held = String(win.screen?.orientation?.type ?? "");
   if (held) return held.startsWith("landscape");
-  const layout = win.document?.documentElement?.clientHeight || win.innerHeight || 0;
-  return (win.innerWidth || 0) > layout;
+  return width > layout;
 }
 
 // Whether `n` is a box that scrolls what's in it: one that may and has more
@@ -228,10 +231,11 @@ export function installKeyboardRoom({ win = globalThis.window } = {}) {
 
   // While a field is typed in on a phone on its side, with the keyboard up
   // where that's said: the page's top lines give it their room.
+  let pressingOther = false;
   const markSideways = (typing) => {
     const up = !tells || keyboardSaid(win);
     if (touch() && sideways(win) && isTyped(typing) && up) root?.setAttribute?.("data-typing-sideways", "");
-    else root?.removeAttribute?.("data-typing-sideways");
+    else if (!pressingOther) root?.removeAttribute?.("data-typing-sideways");
   };
 
   const setRoom = (px) => {
@@ -322,14 +326,29 @@ export function installKeyboardRoom({ win = globalThis.window } = {}) {
       markSideways(el);
     });
   };
+  const finishPress = () => {
+    if (!pressingOther) return;
+    pressingOther = false;
+    setTimeout(() => markSideways(doc.activeElement), 0);
+  };
   // A field tapped, focused already or not: its keyboard may come now.
+  // Tapping a control while sideways defers restoring top chrome until after
+  // pointerup/click so focusout does not shift the button away mid-tap.
   doc.addEventListener(
     "pointerdown",
     (e) => {
-      if (isTyped(e.target)) noteTapped(win);
+      if (isTyped(e.target)) {
+        pressingOther = false;
+        noteTapped(win);
+      } else if (root?.hasAttribute?.("data-typing-sideways")) {
+        pressingOther = true;
+      }
     },
     true
   );
+  win.addEventListener?.("pointerup", finishPress, true);
+  win.addEventListener?.("pointercancel", finishPress, true);
+  win.addEventListener?.("blur", finishPress);
   doc.addEventListener("focusin", (e) => {
     if (isTyped(e.target)) noteTapped(win);
     markSideways(e.target);
@@ -385,6 +404,7 @@ export function installKeyboardRoom({ win = globalThis.window } = {}) {
   return {
     reset() {
       before = null;
+      pressingOther = false;
       // The field typed in goes with its screen, which tells nothing as it does.
       markSideways(null);
       if (!room) return;

@@ -54,17 +54,33 @@ test("upgrades two wallets, encrypted contacts, requests, kept sends and bridge 
   assertCleanLogs("upgrade", logs);
 });
 
-test("resumes an interrupted upgrade without a vault and remembers a dismissed landed payment", async ({ page }) => {
+test("recovers from an interrupted upgrade (before and after vault write) and remembers a dismissed landed payment", async ({ page }) => {
   const logs = watchPageErrors(page);
   await seedLegacyWallets(page);
-  await page.evaluate(() => {
-    localStorage.setItem("dusk_web_legacy_migration_v1", JSON.stringify({ stage: "started", at: Date.now() }));
-  });
+  const partialJournal = { version: 1, stage: "vault_migrated", migratedIds: [b, a], unopenedIds: [], invalidCount: 0, mismatchedIds: [], at: Date.now() };
+  // Crash 1: write-ahead vault_migrated journal saved, but vault write never completed.
+  await page.evaluate(j => localStorage.setItem("dusk_web_legacy_migration_v1", JSON.stringify(j)), partialJournal);
   await page.reload();
   await expect(page.getByText(/unlock and upgrade/i)).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("dusk_vault_v2"))).toBeNull();
+  expect(await page.evaluate(() => [localStorage.getItem("dusk_vault_v1"), localStorage.getItem("dusk_vault_v2")])).toEqual([null, null]);
   await unlockWallet(page);
   expect(await page.evaluate(() => JSON.parse(localStorage.dusk_web_legacy_migration_v1).stage)).toBe("complete");
+
+  // Crash 2: vault_v2 exists with a pending vault_migrated journal (crash before finishImport).
+  await page.evaluate(j => {
+    for (const key of ["dusk_wallets_v1", "dusk_account_names_v1", "dusk_contacts_v2", "dusk_payment_requests_v1", "dusk_send_password_v1", "dusk_waiting_sends_v1"]) {
+      localStorage.removeItem(key);
+    }
+    localStorage.setItem("dusk_web_legacy_migration_v1", JSON.stringify(j));
+  }, partialJournal);
+  await page.reload();
+  await expect(page.getByText(/unlock and upgrade/i)).toHaveCount(0);
+  await unlockWallet(page);
+  await expect(page.locator(".chip-wallet")).toHaveText("Expenses");
+  expect(await page.evaluate(() => ({
+    stage: JSON.parse(localStorage.dusk_web_legacy_migration_v1).stage,
+    limit: JSON.parse(localStorage.dusk_send_password_v1),
+  }))).toEqual({ stage: "complete", limit: "200000000" });
   await dismissLandedPayment(page);
   assertCleanLogs("resumed upgrade", logs);
 });

@@ -169,6 +169,7 @@ jobs:
       - name: Verify registry signatures
         run: npm audit signatures
 
+      # Unlike Chromium, ubuntu-24.04 does not preinstall WebKit's GStreamer/WPE libraries, so fail fast if install-deps fails.
       - name: Install WebKit and system dependencies
         timeout-minutes: 4
         run: |

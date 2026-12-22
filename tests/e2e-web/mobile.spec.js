@@ -35,7 +35,7 @@ test("mobile upgrade, payment link, recovery notices, navigation and reset", asy
   await fits(page);
   // The panel can clip a hash even when the document width is unchanged.
   const paragraphs = page.locator(".home-waiting p");
-  expect(await paragraphs.evaluateAll(ps => ps.every(p => p.scrollWidth <= p.clientWidth))).toBe(true);
+  await expect.poll(() => paragraphs.evaluateAll(ps => ps.length > 0 && ps.every(p => p.scrollWidth <= p.clientWidth))).toBe(true);
   const nav = page.locator(".full-nav");
   await expect(nav).toBeInViewport();
   await expect(page.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(3);

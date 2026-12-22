@@ -212,6 +212,7 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
         ? "Review a connection request from an app in Dusk Wallet."
         : "Send, receive and stake DUSK with Dusk Wallet in your browser.";
       const notice = connect ? "Enable JavaScript to connect to Dusk Wallet." : "Enable JavaScript to use Dusk Wallet.";
+      // Point canonical and og:url at mainnet (matching legacy web-wallet); off mainnet, deploy/worker.js sends noindex.
       const walletMetadata = connect ? "" :
         `    <link rel="canonical" href="https://apps.dusk.network/wallet/" />\n` +
         `    <meta property="og:site_name" content="Dusk" />\n` +
