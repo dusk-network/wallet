@@ -281,7 +281,7 @@ export default defineConfig(({ mode = "production" } = {}) => {
       stubTauriPlugin(),
       w3sperStreamCompat(),
       w3sperOwnedWorkerPlugin(),
-      exuSandboxWorkerPlugin(),
+      exuSandboxWorkerPlugin({ hashed: true }),
       webHtmlAndAssetsPlugin(base, defaultNetwork, mode),
     ],
     resolve: {

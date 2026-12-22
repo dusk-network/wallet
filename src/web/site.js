@@ -4,7 +4,6 @@ export const WEB_PUBLIC_ASSETS = Object.freeze([
   "notification.css",
   "theme-init.js",
   "service-worker.js",
-  "exu-sandbox-worker.js",
   "wallet_core-1.7.1.wasm",
   "fonts",
   "drivers",
