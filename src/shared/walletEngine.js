@@ -2609,9 +2609,15 @@ export async function getGasPrice({ maxTransactions } = {}) {
   }
 }
 
+// The node that said it has no fee summary, and till when it isn't asked again.
+const NO_FEE_SUMMARY_MS = 10 * 60_000;
+let noFeeSummary = { url: "", until: 0 };
+
 // Keep the same network and timeout across the summary and the legacy fallback.
 async function getMempoolGas() {
   const network = await ensureNetwork();
+  const url = String(network.url);
+  const asked = noFeeSummary.url !== url || Date.now() >= noFeeSummary.until;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   const { signal } = controller;
@@ -2619,7 +2625,7 @@ async function getMempoolGas() {
   try {
     let response;
     try {
-      response = await fetch(new URL("/on/node/fee-summary", network.url), { method: "POST", signal });
+      if (asked) response = await fetch(new URL("/on/node/fee-summary", url), { method: "POST", signal });
     } catch (error) {
       // A legacy proxy's 501 without CORS headers looks like a network failure.
       if (error?.name !== "TypeError" || signal.aborted) throw error;
@@ -2627,6 +2633,7 @@ async function getMempoolGas() {
     if (response?.ok) return { summary: feeSummaryStats(await response.text()) };
     await response?.body?.cancel();
     if (response && ![404, 405, 501].includes(response.status)) throw new Error("Fee summary unavailable");
+    if (response) noFeeSummary = { url, until: Date.now() + NO_FEE_SUMMARY_MS };
 
     const { mempoolTxs } = await network.query("mempoolTxs { gasPrice gasLimit }", { signal });
     if (!Array.isArray(mempoolTxs)) throw new Error("The node didn't list its mempool");

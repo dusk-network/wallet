@@ -278,7 +278,39 @@ describe("the network's gas price", () => {
     });
     await expect(engine.getCachedGasPrice({ forceRefresh: true })).resolves.toEqual({ mempool: [{ gasPrice: "2", gasLimit: "6000000" }] });
     await engine.getCachedGasPrice();
-    expect(asked).toEqual(["fee-summary", "query { mempoolTxs { gasPrice gasLimit } }"]);
+    const mempool = "query { mempoolTxs { gasPrice gasLimit } }";
+    expect(asked.splice(0)).toEqual(["fee-summary", mempool]);
+
+    // One that said it has none isn't asked for it again for 10 minutes; one that gave no answer is, each time.
+    const again = status === "TypeError" ? ["fee-summary", mempool] : [mempool];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [minutes, asks] of [[1, again], [8.5, again], [1, ["fee-summary", mempool]]]) {
+        vi.setSystemTime(Date.now() + minutes * 60_000);
+        await expect(engine.getCachedGasPrice()).resolves.toMatchObject({ mempool: [{ gasPrice: "2" }] });
+        expect(asked.splice(0)).toEqual(asks);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for the fee summary again after a node that failed to give it, and of another node than one with none", async () => {
+    await unlockOn(TESTNET);
+    const nodes = { [TESTNET]: node, [HOSTILE]: fakeNode(HOSTILE) };
+    const answers = { [TESTNET]: [503, 501], [HOSTILE]: [200] };
+    const asked = [];
+    vi.stubGlobal("fetch", async (input, init = {}) => {
+      const { origin, pathname } = new URL(String(input), "https://wallet.invalid");
+      if (pathname !== "/on/node/fee-summary") return (nodes[origin] ?? node).fetch(input, init);
+      asked.push(origin);
+      return Response.json(summary, { status: answers[origin].shift() });
+    });
+    for (let reads = 0; reads < 3; reads++) await engine.getCachedGasPrice({ forceRefresh: true });
+    expect(asked).toEqual([TESTNET, TESTNET]);
+    engine.configure({ nodeUrl: HOSTILE });
+    await expect(engine.getCachedGasPrice()).resolves.toMatchObject({ summary: { eligibleGas: summary.eligible_gas } });
+    expect(asked).toEqual([TESTNET, TESTNET, HOSTILE]);
   });
 
   it("is the minimum where the node can't list what waits", async () => {
