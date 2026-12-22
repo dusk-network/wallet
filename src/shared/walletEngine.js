@@ -11,7 +11,7 @@ import {
   dataDrivers,
   useAsProtocolDriver,
 } from "@dusk/w3sper";
-import { networks } from "@dusk-network/networks";
+import { DEFAULT_ENDPOINTS } from "./networkPresets.js";
 import { isAccount, isAddress } from "@dusk-network/primitives";
 import { readSozuStatus } from "@dusk-network/protocols/sozu";
 import { bytesToHex, hexToBytes, messageBytes, sha256Hex, toBytes } from "./bytes.js";
@@ -281,9 +281,7 @@ async function withTimeout(promise, ms, message, onTimeout) {
 // We keep it in a small mutable object so we can reconfigure network routing
 // without restarting the whole engine.
 let engineConfig = {
-  nodeUrl: networks.mainnet.urls.node,
-  proverUrl: networks.mainnet.urls.prover,
-  archiverUrl: networks.mainnet.urls.archive,
+  ...DEFAULT_ENDPOINTS,
   chainId: null,
   accountCount: 2,
   selectedAccountIndex: 0,

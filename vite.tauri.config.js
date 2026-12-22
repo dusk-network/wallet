@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import { minifyPublicCssPlugin } from "./vite.extension.js";
+import { packagedPublicAssetsPlugin } from "./vite.extension.js";
 import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 
@@ -10,7 +10,7 @@ import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 // - No background/contentScript/inpage/offscreen bundles
 
 export default defineConfig({
-  plugins: [w3sperStreamCompat(), minifyPublicCssPlugin()],
+  plugins: [w3sperStreamCompat(), packagedPublicAssetsPlugin()],
   resolve: {
     alias: localW3sperAlias(),
   },

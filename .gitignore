@@ -6,3 +6,7 @@
 /playwright-report
 /test-results
 /.playwright
+
+/deploy/site/
+/deploy/node_modules/
+/.wrangler/

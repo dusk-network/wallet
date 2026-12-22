@@ -5,12 +5,20 @@
 
 import { networks } from "@dusk-network/networks";
 
-const own = (net, extra = {}) => ({
-  id: net.name,
-  label: net.label,
+const endpoints = (net) => ({
   nodeUrl: net.urls.node,
   proverUrl: net.urls.prover,
   archiverUrl: net.urls.archive,
+});
+
+// Only the standalone web build defines a deployment network.
+export const DEFAULT_NETWORK = networks[typeof __DUSK_DEFAULT_NETWORK__ === "string" ? __DUSK_DEFAULT_NETWORK__ : "mainnet"];
+export const DEFAULT_ENDPOINTS = endpoints(DEFAULT_NETWORK);
+
+const own = (net, extra = {}) => ({
+  id: net.name,
+  label: net.label,
+  ...endpoints(net),
   explorerBase: net.apps.explorer,
   ...extra,
 });

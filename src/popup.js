@@ -32,6 +32,22 @@ function renderFramedWebNotice() {
 if (getRuntimeKind() === "web" && isFramedWebContext()) {
   renderFramedWebNotice();
 } else {
+  if (getRuntimeKind() === "web" && typeof window !== "undefined") {
+    // Recover once when a fresh Cloudflare deploy replaces old hashed lazy chunks
+    // while a tab stays open; sessionStorage guards against offline reload loops.
+    const PRELOAD_RELOAD_KEY = "dusk_web_preload_reloaded";
+    window.addEventListener("vite:preloadError", (event) => {
+      try {
+        const at = window.location.pathname;
+        if (window.sessionStorage.getItem(PRELOAD_RELOAD_KEY) === at) return;
+        window.sessionStorage.setItem(PRELOAD_RELOAD_KEY, at);
+      } catch {
+        return;
+      }
+      event.preventDefault();
+      window.location.reload();
+    });
+  }
   // Dynamically load the wallet UI only after passing the framed-web guard so
   // an embedded web context never triggers app/localBus module side effects.
   void Promise.all([import("./ui/lib/oldWorker.js"), import("./ui/popup/app.js")]).then(

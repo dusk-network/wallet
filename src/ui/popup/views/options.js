@@ -1,8 +1,7 @@
 import { NAME_SAVE_YES, profileNameCheck } from "@dusk-network/protocols/names";
-import { networks } from "@dusk-network/networks";
 
 import { formatDuskExact, formatFee } from "../../../shared/amount.js";
-import { NETWORK_PRESETS } from "../../../shared/networkPresets.js";
+import { DEFAULT_NETWORK, NETWORK_PRESETS } from "../../../shared/networkPresets.js";
 import { detectPresetId, detectPresetIdFromNodeUrl } from "../../../shared/network.js";
 import { endpointProblem } from "../../../shared/securityPolicy.js";
 import { AUTO_LOCK_OPTIONS, SITE_LASTS_OPTIONS, normalizeCustomGas, normalizeSiteLasts } from "../../../shared/settings.js";
@@ -743,7 +742,7 @@ export function optionsView(ov, { state, actions } = {}) {
   const nodeDraft = st.nodeDraft?.for === currentNodeUrl ? st.nodeDraft : null;
   // A network's node with another's prover or archiver is custom, as the pill says.
   const currentPresetId = detectPresetId({ nodeUrl: currentNodeUrl, proverUrl: currentProverUrl, archiverUrl: currentArchiverUrl });
-  const { urls } = networks.mainnet;
+  const { urls } = DEFAULT_NETWORK;
   const nodeUrlInput = urlInput({ value: nodeDraft?.node ?? currentNodeUrl, placeholder: urls.node, onEnter: () => saveBtn.click() });
   const proverUrlInput = urlInput({ value: nodeDraft?.prover ?? currentProverUrl, placeholder: urls.prover, onEnter: () => saveBtn.click() });
   const archiverUrlInput = urlInput({ value: nodeDraft?.archiver ?? currentArchiverUrl, placeholder: urls.archive, onEnter: () => saveBtn.click() });
@@ -1005,8 +1004,8 @@ export function optionsView(ov, { state, actions } = {}) {
   });
 
   // Dusk's terms of use and privacy policy, as the network's file names its
-  // operator's (Mainnet's on a node of no listed network).
-  const operator = (networkForNode(currentNodeUrl) ?? networks.mainnet).operator;
+  // operator's (the default on a node of no listed network).
+  const operator = (networkForNode(currentNodeUrl) ?? DEFAULT_NETWORK).operator;
   const legalLink = (text, url) =>
     h("button", {
       class: "text-btn chain-link",

@@ -1,3 +1,4 @@
+import { makeUiPaymentLink } from "../../lib/paymentLink.js";
 import { h } from "../../lib/dom.js";
 import { copyToClipboard } from "../../lib/clipboard.js";
 import { subnav } from "../../components/Subnav.js";
@@ -14,7 +15,7 @@ import { displayText } from "@dusk-network/primitives";
 import { requestFileName, stamped } from "../../lib/fileNames.js";
 import { shortAddress } from "../../lib/strings.js";
 import { inCurrencyLine } from "../../lib/inCurrency.js";
-import { makePaymentLink, requestMessage } from "@dusk-network/protocols/payment-links";
+import { requestMessage } from "@dusk-network/protocols/payment-links";
 import { rememberRequest } from "../../../shared/paymentRequests.js";
 import { paidAsk, paidAtOf, requestKept, requestNetwork, requestsSection } from "./requests.js";
 import { amountChoices, amountForInput, formatDuskExact } from "../../../shared/amount.js";
@@ -417,7 +418,7 @@ export function receiveView(ov, { state, actions } = {}) {
   // One in the list, as it was asked: its words and link, which its Share and
   // its Copy request both give, as the form's do, and its QR code's link.
   const listedRequest = (request) => {
-    const made = makePaymentLink({ to: request.to, amountLux: request.lux === null ? "" : String(request.lux), memo: request.memo, network: chainId });
+    const made = makeUiPaymentLink({ to: request.to, amountLux: request.lux === null ? "" : String(request.lux), memo: request.memo, network: chainId });
     if (!made.ok) return null;
     const lux = request.lux === null ? null : BigInt(request.lux);
     return { lux, qrValue: made.dusk, text: requestMessage({ name: asker(), lux, memo: request.memo, link: made.https ?? made.dusk, network: testNetworkOf(ov) }) };
@@ -600,7 +601,7 @@ export function receiveView(ov, { state, actions } = {}) {
     wantRequest = false;
 
     // The checks Send has, so the link is one the payer can use. Said only with the panel open.
-    const made = makePaymentLink({ to: curRecipient, amount: amountInput.value, memo: memoInput.value, network: chainId });
+    const made = makeUiPaymentLink({ to: curRecipient, amount: amountInput.value, memo: memoInput.value, network: chainId });
     const valid = made.ok;
     // An amount that could be read two ways: the question, with a button for each reading.
     const twoWays = requestDetails.open && made.problems.amount ? amountChoices(amountInput.value) : null;
@@ -657,7 +658,7 @@ export function receiveView(ov, { state, actions } = {}) {
 
     // QR encodes the request only when the request panel is open and has content.
     const qrValue = wantRequest ? curUri : curRecipient;
-    curAppLink = wantRequest ? curUri : (curRecipient && makePaymentLink({ to: curRecipient, network: chainId }).dusk) || "";
+    curAppLink = wantRequest ? curUri : (curRecipient && makeUiPaymentLink({ to: curRecipient, network: chainId }).dusk) || "";
     curQrValue = qrValue || "";
     qrCard.replaceChildren(qrCodeEl(qrValue || ""));
 

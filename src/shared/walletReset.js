@@ -4,7 +4,7 @@
 // asked, the sends the app on Android looks for while it's away, Send's draft
 // kept by the page, payments from Send that waited for the network and
 // weren't sent, the balances read last, and the settings, so the network is
-// Mainnet's own node again and no address stays. And what removing one wallet
+// the build's default again and no address stays. And what removing one wallet
 // clears of it alone (forgetWalletData).
 //
 // A reset is noted before the vault goes. If any of these can't be cleared,

@@ -1,0 +1,12 @@
+{
+  "name": "web-wallet-deploy",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare's CLI for the deploy workflow, on a lockfile of its own and out of the app's dependencies.",
+  "dependencies": {
+    "wrangler": "4.153.0"
+  },
+  "overrides": {
+    "ws": "8.23.1"
+  }
+}

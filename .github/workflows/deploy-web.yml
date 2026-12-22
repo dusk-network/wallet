@@ -1,0 +1,90 @@
+name: Deploy web
+
+# Leave both repository variables unset until the legacy wallet migration
+# is ready. Manual runs use exactly the same ref and network gates as pushes.
+on:
+  push:
+    branches: ["main"]
+    tags: ["wallet-web-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ matrix.network }}
+    if: >-
+      (github.ref == 'refs/heads/main' && vars.DEPLOY_WEB_TESTNET == 'true') ||
+      (github.ref_type == 'tag' &&
+       startsWith(github.ref_name, 'wallet-web-v') &&
+       vars.DEPLOY_WEB_MAINNET == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        network: ${{ fromJSON(github.ref_type == 'tag' && '["mainnet"]' || '["testnet", "devnet"]') }}
+    concurrency:
+      group: deploy-web-${{ matrix.network }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: cloudflare
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    env:
+      NETWORK: ${{ matrix.network }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setting up Node from `.nvmrc`
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: "./.nvmrc"
+
+      # The Cloudflare CLI's lockfile too, which no pull request's CI checks.
+      - name: Validate package release ages
+        uses: dusk-network/.github/actions/verify-package-release-ages@ed1d64a0017f28a8b9abc85b0345763e56a4b07c
+        with:
+          days: "0.5"
+
+      - name: Validate deploy package release ages
+        uses: dusk-network/.github/actions/verify-package-release-ages@ed1d64a0017f28a8b9abc85b0345763e56a4b07c
+        with:
+          days: "0.5"
+          lockfile: deploy/package-lock.json
+
+      - name: Pin npm
+        run: npm install --global npm@11.18.0 --ignore-scripts
+        working-directory: ${{ runner.temp }}
+
+      - name: Installing dependencies without lifecycle scripts
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix deploy
+
+      - name: Verify registry signatures
+        run: |
+          npm audit signatures
+          cd deploy && npm audit signatures
+
+      - name: Build the standalone wallet
+        run: DUSK_WEB_BASE=/wallet/ DUSK_WEB_DEFAULT_NETWORK="$NETWORK" npm run build:web
+
+      - name: Attest the build manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist-web/build-manifest.json
+
+      - name: Check and stage the build
+        run: node deploy/stage.js
+
+      - name: Deploying to Cloudflare
+        run: deploy/node_modules/.bin/wrangler deploy --env "$NETWORK"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"

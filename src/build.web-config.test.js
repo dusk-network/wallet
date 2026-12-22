@@ -24,6 +24,42 @@ afterEach(() => {
 });
 
 describe("standalone build:web config", () => {
+  it.each(["mainnet", "testnet", "devnet"])("starts and resets on the %s deployment, respecting saved choices", async (name) => {
+    vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", name);
+    const defined = webConfigFactory().define.__DUSK_DEFAULT_NETWORK__;
+    expect(JSON.parse(defined)).toBe(name);
+    vi.stubGlobal("__DUSK_DEFAULT_NETWORK__", JSON.parse(defined));
+    const store = new Map();
+    vi.stubGlobal("localStorage", {
+      getItem: key => store.get(key),
+      setItem: (key, value) => store.set(key, value),
+      removeItem: key => store.delete(key),
+    });
+    vi.resetModules();
+    const { networks } = await import("@dusk-network/networks");
+    const { urls, chainId } = networks[name];
+    const expected = { nodeUrl: urls.node, proverUrl: urls.prover, archiverUrl: urls.archive };
+    const { DEFAULT_SETTINGS, getSettings, setSettings } = await import("./shared/settings.js");
+    expect(DEFAULT_SETTINGS).toMatchObject(expected);
+    expect(await getSettings()).toMatchObject({ ...expected, chainId });
+    const nodeUrl = "https://node.example";
+    await setSettings({ nodeUrl });
+    expect(await getSettings()).toMatchObject({ nodeUrl });
+    const { storagePolicies } = await import("./shared/walletReset.js");
+    const { STORAGE_KEYS } = await import("./shared/storage.js");
+    await storagePolicies().find(store => store.keys?.includes(STORAGE_KEYS.SETTINGS)).reset();
+    expect(await getSettings()).toMatchObject({ ...expected, chainId });
+  });
+
+  it("defaults only an absent deployment network to mainnet", () => {
+    vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", undefined);
+    expect(webConfigFactory().define.__DUSK_DEFAULT_NETWORK__).toBe('"mainnet"');
+    for (const bad of ["", " testnet", "Mainnet", "local", "constructor"]) {
+      vi.stubEnv("DUSK_WEB_DEFAULT_NETWORK", bad);
+      expect(() => webConfigFactory()).toThrow(TypeError);
+    }
+  });
+
   it("normalizes DUSK_WEB_BASE and rejects schemes, traversal, percent-encoding, HTML/quote chars, and whitespace", () => {
     expect(normalizeWebBase(undefined)).toBe("/");
     expect(normalizeWebBase("")).toBe("/");
@@ -71,6 +107,18 @@ describe("standalone build:web config", () => {
     }
   });
 
+  it.each(["index.html", "connect.html"])("adds standalone page metadata to %s", async file => {
+    const plugin = webConfigFactory().plugins.find(p => p.name === "dusk-web-html-assets");
+    const html = plugin.transformIndexHtml(await readFile(file, "utf8"), { path: "/" + file });
+    const title = file === "connect.html" ? "Dusk Wallet · Connect" : "Dusk Wallet";
+    expect(html).toContain(`<title>${title}</title>`);
+    expect(html).toContain(`property="og:title" content="${title}"`);
+    expect(html).toContain('property="og:type" content="website"');
+    expect(html).toContain('name="description"');
+    expect(html).toContain('property="og:description"');
+    expect(html).toContain("<noscript>Enable JavaScript");
+  });
+
   it("stubs every @tauri-apps/* specifier and throws if invoked on web", () => {
     const plugin = stubTauriPlugin();
     const resolved = plugin.resolveId("@tauri-apps/plugin-stronghold");
@@ -88,6 +136,8 @@ describe("standalone build:web config", () => {
     for (const forbidden of ["manifest.json", "popup.html", "full.html", "options.html", "notification.html", "offscreen.html", "engine.html", "icons/dusk-extension-icon.svg"]) {
       expect(WEB_PUBLIC_ASSETS).not.toContain(forbidden);
     }
+    expect(WEB_PUBLIC_ASSETS).toContain("service-worker.js");
+    expect(isAllowedBuiltWebAsset("build-manifest.json")).toBe(true);
     expect(WEB_PUBLIC_ASSETS).toContain("ui.css");
     expect(WEB_PUBLIC_ASSETS).toContain("wallet_core-1.7.1.wasm");
     expect(WEB_PUBLIC_ASSETS).toContain("exu-sandbox-worker.js");
