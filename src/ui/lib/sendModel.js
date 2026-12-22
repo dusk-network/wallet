@@ -22,7 +22,7 @@ export const ADDRESS_LIKE = /^(?:0x[0-9a-fA-F]{6,}|[1-9A-HJ-NP-Za-km-z]{30,})$/;
 export const MEMO_TOO_LONG_TEXT = `That memo is too long: ${MAX_MEMO_BYTES} bytes at most.`;
 export const memoTooLong = (memo) => new TextEncoder().encode(String(memo ?? "").trim()).length > MAX_MEMO_BYTES;
 // A draft with nothing left of the request that filled it in, or of one refused.
-export const NO_REQUEST = Object.freeze({ requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, filledFrom: undefined });
+export const NO_REQUEST = Object.freeze({ requestChainId: undefined, refusedChainId: undefined, refusedProblem: undefined, refusedText: undefined, refusedDraft: undefined, filledFrom: undefined });
 
 /**
  * The .dusk name the draft's recipient was resolved from, while the recipient
@@ -79,7 +79,7 @@ export function againWords(ov, { lux, to, memo }, { waiting, made, name, review 
  * @param {object} draft
  * @returns {object}
  */
-export const refusedRequest = (draft, problem = "") => ({ ...draft, to: "", duskName: undefined, requestChainId: undefined, refusedChainId: draft?.requestChainId, refusedProblem: problem || undefined, filledFrom: undefined });
+export const refusedRequest = (draft, problem = "") => ({ ...draft, to: "", duskName: undefined, requestChainId: undefined, refusedChainId: draft?.requestChainId, refusedProblem: problem || undefined, refusedDraft: undefined, filledFrom: undefined, kept: undefined });
 
 /**
  * "This request is for Mainnet. You are on Testnet." for a request link of

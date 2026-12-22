@@ -29,6 +29,9 @@ test("mobile upgrade, payment link, recovery notices, navigation and reset", asy
   await page.getByRole("button", { name: "Leave", exact: true }).click();
   await expect(page.getByRole("link", { name: /Withdrawal/ })).toHaveAttribute("href", "https://bridge.testnet.dusk.network/#/transfer/" + withdrawal);
   await expect(page.getByRole("link", { name: "Bridge / Migrate" })).toHaveAttribute("href", "https://bridge.testnet.dusk.network/");
+  // Links that look like the text buttons beside them, a finger's height each.
+  await page.mouse.move(0, 0);
+  await expect.poll(() => page.locator("a.text-btn").evaluateAll(links => links.length > 0 && links.every(a => getComputedStyle(a).textDecorationLine === "none" && a.getBoundingClientRect().height >= 44))).toBe(true);
   const uncertain = page.locator(".home-waiting").filter({ hasText: "Check this payment before sending again" });
   await expect(uncertain.getByText("9".repeat(64))).toBeVisible();
   await expect(page.getByText(/landed on-chain/)).toBeVisible();
@@ -71,6 +74,36 @@ test("mobile upgrade, payment link, recovery notices, navigation and reset", asy
   await expect(page).toHaveURL(BASE_URL);
   expect(await legacySnapshot(page)).toEqual(before);
   assertCleanLogs("mobile", logs);
+});
+
+test("a payment link waits for its network, and one that can't be read fills in nothing", async ({ page }) => {
+  const logs = watchPageErrors(page);
+  await page.route(/\.dusk\.network\//, r => r.abort());
+  await page.goto(BASE_URL);
+  await expect(page.getByRole("button", { name: /Import wallet/i })).toBeVisible();
+  await seedLegacyWallets(page);
+  const to = page.getByRole("textbox", { name: "To", exact: true });
+  const amount = page.getByRole("textbox", { name: "Amount" });
+  const note = page.locator(".send-filled-note");
+
+  await page.goto(BASE_URL + "dashboard/send?to=" + contact + "&amount=1&network=mainnet");
+  await unlockWallet(page);
+  await expect(page.getByText("This request is for Mainnet. You are on Testnet.")).toBeVisible();
+  await expect(to).toHaveValue("");
+  await expect(note).toBeHidden();
+  await page.locator("#network-pill").click();
+  await page.getByRole("menuitemradio", { name: /Mainnet/ }).click();
+  await expect(to).toHaveValue(contact);
+  await expect(amount).toHaveValue("1");
+  await expect(note).toContainText("Filled in from the link, to pay on Mainnet. Check it before you send.");
+  await expect(page.getByText(/This request is for/)).toBeHidden();
+
+  await page.goto(BASE_URL + "dashboard/send?to=abc");
+  await unlockWallet(page);
+  await expect(page.locator("#app .field-error").filter({ hasText: /\w/ }).first()).toBeVisible();
+  await expect(to).toHaveValue("");
+  await expect(note).toBeHidden();
+  assertCleanLogs("mobile links", logs);
 });
 
 test("landscape touch tap unlocks on first tap across phone widths", async ({ page }) => {

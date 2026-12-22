@@ -521,6 +521,27 @@ describe("walletEngine", () => {
     network.contracts = { transferContract: { call: { num_notes: async () => noteCount(tip) } } };
   }
 
+  it("loads the wallet core once for the unlock form and an unlock that comes meanwhile", async () => {
+    const answer = Promise.withResolvers();
+    fetch.mockReturnValueOnce(answer.promise);
+    const ahead = engine.preloadProtocolDriver();
+    const unlocking = engine.unlockWithMnemonic(MNEMONIC);
+    answer.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    await Promise.all([ahead, unlocking]);
+    expect(engine.isUnlocked()).toBe(true);
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes("wallet_core"))).toHaveLength(1);
+  });
+
+  it.each([
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["something else answers", async () => ({ ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(8) })],
+  ])("loads the wallet core at the unlock when %s ahead of it", async (_, answer) => {
+    fetch.mockImplementationOnce(answer);
+    await expect(engine.preloadProtocolDriver()).rejects.toThrow();
+    await engine.unlockWithMnemonic(MNEMONIC);
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes("wallet_core"))).toHaveLength(2);
+  });
+
   it("review: reconciles distinct spent and unspent sets correctly", async () => {
     await prepareReviewCache();
     const a = new Uint8Array([0xaa]), b = new Uint8Array([0xbb]), c = new Uint8Array([0xcc]);
@@ -739,6 +760,31 @@ describe("walletEngine", () => {
       expect(await store.getShieldedMeta(NETWORK_KEY, WALLET_ID, 0)).toMatchObject({ cursorBookmark: "12" });
       expect((await store.getNotesMap(NETWORK_KEY, WALLET_ID, 0)).size).toBe(2);
     } finally { ahead.resolve(); notes.mockRestore(); query.mockRestore(); }
+  });
+
+  it("tells its host how a scan ended, a failed one with the place it kept, not the one it had read ahead to", async () => {
+    await prepareReviewCache(12n);
+    const told = [];
+    engine.setShieldedStatusHook((message) => told.push(message));
+    const scan = (chunks) => vi.spyOn(AddressSyncer.prototype, "notes").mockImplementationOnce(async function () {
+      const event = new Event("synciteration");
+      Object.defineProperty(event, "detail", { value: { bookmarks: { current: 11n }, blocks: { current: 100n }, progress: 0.9 } });
+      return new ReadableStream({ start: (controller) => {
+        for (const position of chunks) controller.enqueue([[new Map()], { bookmark: position, blockHeight: 100n }]);
+        this.dispatchEvent(event);
+        controller.close();
+      } });
+    });
+    const notes = scan([10n]);
+    try {
+      await engine.startShieldedSync();
+      await vi.waitFor(() => expect(told).toHaveLength(1));
+      expect(told[0]).toMatchObject({ type: "DUSK_UI_SHIELDED_STATUS", walletId: WALLET_ID, status: { state: "error", cursorBookmark: "11", lastError: "Node did not provide notes through the scan target" } });
+      scan([11n]);
+      await engine.startShieldedSync();
+      await vi.waitFor(() => expect(told).toHaveLength(2));
+      expect(told[1].status).toMatchObject({ state: "done", cursorBookmark: "12", lastError: "" });
+    } finally { notes.mockRestore(); }
   });
 
   it("rejects scan data when the captured chain anchor changes mid-scan", async () => {
@@ -2109,7 +2155,7 @@ describe("walletEngine", () => {
   it("has no Sozu on a node whose network isn't known yet, and its network's once the chain ID comes", async () => {
     engine.configure({ nodeUrl: "https://testnet.example.com", chainId: null, accountCount: 1, selectedAccountIndex: 0 });
     await engine.unlockWithMnemonic(MNEMONIC);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+    vi.stubGlobal("fetch", vi.fn(async (url) => new Response("", { status: String(url).includes("wallet_core") ? 200 : 503 })));
     // Its name says testnet; the node didn't say when it was chosen.
     await expect(engine.getSozuStatus()).resolves.toMatchObject({ networkKey: "custom", configured: false });
     // A status check read it since: it comes with the next config, never given up on.

@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "../vite.extension-workers.js";
 import chromeConfig from "../vite.config.js";
 import firefoxConfig from "../vite.firefox.config.js";
+import webConfig from "../vite.web.config.js";
+
+const EXU_SANDBOX = path.resolve(process.cwd(), "node_modules/@jsr/dusk__exu/src/sandbox/mod.js");
 
 describe("the offer on the web wallet", () => {
   it("runs on each network's web wallet, in both builds, and nowhere else", async () => {
@@ -105,6 +108,18 @@ describe("extension worker build config", () => {
     expect(walletEngine).toContain("createAddressSyncer(network)");
     expect(chromeManifest.content_security_policy.extension_pages).toContain("worker-src 'self'");
     expect(firefoxManifest.content_security_policy.extension_pages).toContain("worker-src 'self'");
+  });
+
+  it("starts exu's worker from the extension's own file, and on the web from one named by its content", async () => {
+    const source = await readFile(EXU_SANDBOX, "utf8");
+    const emitted = [];
+    const context = { emitFile: (file) => emitted.push(file) && "ref1" };
+    const urlOf = (plugin) => plugin.transform.call(context, source, EXU_SANDBOX).code.match(/const workerUrl = (.*);/)[1];
+    expect(urlOf(exuSandboxWorkerPlugin())).toBe('(globalThis.browser ?? globalThis.chrome).runtime.getURL("exu-sandbox-worker.js")');
+    expect(emitted).toEqual([]);
+    expect(urlOf(webConfig().plugins.find((p) => p.name === exuSandboxWorkerPlugin().name))).toBe("import.meta.ROLLUP_FILE_URL_ref1");
+    expect(emitted).toEqual([{ type: "asset", name: "exu-sandbox-worker.js", source: await readFile("public/exu-sandbox-worker.js") }]);
+    expect(webConfig().build.rollupOptions.output.assetFileNames).toBe("assets/[name]-[hash][extname]");
   });
 
   it("rewrites the installed W3sper address syncer stream for extension cancellation", async () => {

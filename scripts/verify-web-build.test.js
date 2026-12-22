@@ -11,8 +11,8 @@ import { attestationArgs, compareSite, fetchFrom, manifestsMatch, sourceRefs } f
 const site = "https://apps.testnet.dusk.network/wallet/";
 const main = "https://apps.dusk.network/wallet/";
 const entries = ["index.html", "connect.html", "index.js", "connect.js", "theme-init.js", "service-worker.js",
-  "exu-sandbox-worker.js", "ui.css", "notification.css", ...WEB_PUBLIC_ROUTES.map(({ path }) => path + "/index.html")];
-const hashed = ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "wallet_core-1.7.1.wasm"];
+  "ui.css", "notification.css", ...WEB_PUBLIC_ROUTES.map(({ path }) => path + "/index.html")];
+const hashed = ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "assets/exu-sandbox-worker-CZ0dWZKn.js", "wallet_core-1.7.1.wasm"];
 let root;
 afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });

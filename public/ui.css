@@ -1175,6 +1175,7 @@ button {
 }
 
 button,
+a.text-btn,
 .ap-actions > a.btn-primary,
 .ap-actions > a.btn-outline {
   border-radius: var(--radius-pill);
@@ -1196,12 +1197,14 @@ button:hover {
 }
 
 button:active,
+a.text-btn:active,
 .ap-actions > a.btn-primary:active,
 .ap-actions > a.btn-outline:active {
   transform: translateY(1px);
 }
 
 button:focus-visible,
+a.text-btn:focus-visible,
 .ap-actions > a.btn-primary:focus-visible,
 .ap-actions > a.btn-outline:focus-visible,
 .action-btn:focus-visible .action-btn-ico {
@@ -1211,6 +1214,7 @@ button:focus-visible,
 }
 
 button:focus-visible,
+a.text-btn:focus-visible,
 .ap-actions > a.btn-primary:focus-visible,
 .ap-actions > a.btn-outline:focus-visible {
   outline: none;
@@ -4375,7 +4379,8 @@ button.mini-btn {
 }
 
 /* A text action that reads as a link */
-button.text-btn {
+button.text-btn,
+a.text-btn {
   padding: 8px 4px;
   background: transparent;
   color: var(--text);
@@ -4386,9 +4391,22 @@ button.text-btn {
   text-decoration-color: color-mix(in oklab, var(--text) 45%, transparent);
 }
 
-button.text-btn:hover {
+button.text-btn:hover,
+a.text-btn:hover {
   background: transparent;
   text-decoration-color: var(--text);
+}
+
+/* As a link to another site: a button's box, and a finger's height on a touch screen. */
+a.text-btn {
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  a.text-btn {
+    min-height: 44px;
+  }
 }
 
 /* A button's trailing icon, e.g. ↗ on "View in Dusk explorer" */
@@ -5822,12 +5840,15 @@ button.text-btn.words-show {
    transaction's ID, which opens the explorer). Buttons, rows, amounts and
    the text buttons that act rather than lead somewhere stay as they are.
    ------------------------------------------------------- */
+a.chain-link,
+a.chain-link:hover,
 button.chain-link:not(:disabled),
 button.chain-link:not(:disabled):hover {
   color: var(--chain-blue);
   text-decoration-line: none;
 }
 
+a.chain-link:hover,
 button.chain-link:not(:disabled):hover {
   text-decoration-line: underline;
   text-decoration-color: currentColor;

@@ -19,6 +19,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Estimate fees from all eligible transactions and the node's block limits for count, gas and bytes. Older nodes still use the mempool query.
 - Use structured node replies to explain rejected transactions. Keep the nonce reserved when delivery is uncertain.
 - Loaded the web wallet's local backend separately from the Connect window and deferred loading the bridge arrival code until a transfer needs it.
+- Named the web wallet's contract worker by its content, so browsers keep it rather than ask for it on every read.
+- Opened Home, Activity, Staking and Contacts at once from what's read already, and read them again behind.
+- Loaded the wallet core as the web's and the app's unlock form shows, and their backend alongside the page.
+- Stopped asking a node without a fee summary for it on every read; it's asked again after 10 minutes.
 - Moved Testnet's bridge from the paused Sepolia route to the BSC test chain, with its 0.1 DUSK fee, as `@dusk-network/networks` lists it.
 - Refused payment links whose shielded address isn't a valid key, as public accounts' already were.
 - Moved to the TypeScript core packages (`@dusk-network/primitives`, `provider-wire`, `contracts`, `protocols`, `networks` 0.6.0) for the Connect wire, Dusk names, Sozu reads and payment links.
@@ -48,6 +52,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Kept a pending or queued transaction's nonce reserved and detected consecutive pending sends even beyond the first 100 mempool entries by querying `mempoolTx(hash)` directly and reading `next_nonce` from account status.
 - Showed a token's amount on its Review's button as above it where a dot groups thousands: 1234 tokens read "1,234" in German.
 - Kept what's with Sozu as read after a stake or an unstake, rather than as an older read that came in later had it.
+- Showed the shielded balance as soon as its sync ends on the web and in the app, rather than "reading…" for up to half a minute, and said when that sync failed.
+- Drew the web wallet's bridge and migration links as its other text links, tall enough to tap.
+- Said a profile was selected, in Settings and for a site, only once the wallet has switched, and why when it hasn't.
+- Said what to check when a token or an NFT can't be read as it's added, rather than the node's "Internal server error".
+- Filled in a payment link for another network once the wallet switches to it, and stopped saying a refused link was filled in.
 
 ## [0.4.1] - 2026-11-24
 

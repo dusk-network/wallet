@@ -684,6 +684,10 @@ async function goTo(route, setup) {
     forgetSendDraft();
     state.draft = null;
   }
+  await openPage(route, setup);
+}
+
+async function openPage(route, setup) {
   state.route = route;
   // Staking opens on its overview, Contacts on its list, and Activity on all of it, as See all does.
   if (route === "stake" && state.staking) state.staking.screen = "overview";
@@ -693,8 +697,10 @@ async function goTo(route, setup) {
   }
   if (route === "activity") state.activityFilter = "all";
   setup?.();
-  state.needsRefresh = true;
   if (route !== "home") state.highlightTx = null;
+  // At once from what's read, then again with a read of its own. Not by `needsRefresh`: what the page
+  // loads meanwhile (Home's tokens) would draw only after another read.
+  if (state.overview) await render({ cached: true });
   await render({ forceRefresh: true });
 }
 
@@ -981,18 +987,18 @@ function scheduleArrivalCheck(ov) {
 
 // --- Runtime pushes (from background) --------------------------------------
 let txStatusListenerInstalled = false;
-let lastShieldedStatusKey = "";
 let shieldedStatusRefreshTimer = null;
 
+// What a scan came to. How far a failed one had read ahead isn't part of it:
+// one that fails the same way each time is news once, not a read and another
+// try on every failure.
 function shieldedStatusKey(status) {
   if (!status || typeof status !== "object") return "";
   try {
     return JSON.stringify({
       state: status.state ?? "",
-      progress: Math.round(Number(status.progress ?? 0) * 1000) / 1000,
       notes: Number(status.notes ?? 0) || 0,
       cursorBookmark: String(status.cursorBookmark ?? ""),
-      cursorBlock: String(status.cursorBlock ?? ""),
       lastError: String(status.lastError ?? ""),
     });
   } catch {
@@ -1162,8 +1168,8 @@ function installTxStatusListener() {
 
         if (msg?.type === "DUSK_UI_SHIELDED_STATUS") {
           const nextKey = shieldedStatusKey(msg.status);
-          if (nextKey && nextKey === lastShieldedStatusKey) return;
-          lastShieldedStatusKey = nextKey;
+          const shown = () => shieldedStatusKey(state.overview?.shieldedSync) === nextKey;
+          if (nextKey && shown()) return;
 
           // Shielded sync finished (or status changed) in offscreen.
           // Trigger an overview refresh so the UI updates without requiring
@@ -1182,6 +1188,8 @@ function installTxStatusListener() {
           if (shieldedStatusRefreshTimer) clearTimeout(shieldedStatusRefreshTimer);
           shieldedStatusRefreshTimer = setTimeout(() => {
             shieldedStatusRefreshTimer = null;
+            // An overview read since says so itself, its balance read after it.
+            if (state.overview?.shieldedSync !== msg.status && shown()) return;
             refreshOverview(send, { force: true })
               .then(() => render())
               .catch(() => {});
@@ -1898,18 +1906,7 @@ const systemBack = appBack
         onNavigate: (route) => {
           netMenu.close();
           acctMenu.close();
-          state.route = route;
-          if (route === "stake" && state.staking) state.staking.screen = "overview";
-          if (route === "contacts" && state.addressBook) {
-            state.addressBook.mode = "manage";
-            state.addressBook.view = "list";
-          }
-          if (route === "activity") state.activityFilter = "all";
-          if (route !== "home") state.highlightTx = null;
-          state.needsRefresh = true;
-          render({ cached: true })
-            .then(() => render({ forceRefresh: true }))
-            .catch(() => {});
+          openPage(route).catch(() => {});
         },
         win: page,
       })

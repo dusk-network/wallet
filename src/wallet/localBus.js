@@ -41,7 +41,9 @@ import {
   isUnlocked,
   lock,
   seedMoonlightNonces,
+  preloadProtocolDriver,
   setHandOverHook,
+  setShieldedStatusHook,
   setPendingNullifierFence,
   setPrePropagateFence,
   setShieldedWriteFence,
@@ -395,6 +397,11 @@ const waitingHost = {
 setHandOverHook(async ({ sendId, hash, nonce }) => {
   // Always invoked inside DUSK_UI_SEND_TX's WALLET_LIFECYCLE_LOCK attempt.
   if (!(await noteHandingOver(sendId, { hash, nonce }, waitingHost, { lock: false }))) throw new Error("Not kept");
+});
+// How a shielded scan ended, in the background or as the overview asked for it.
+// Idle only says one is still to start, which the page's own overview does.
+setShieldedStatusHook((message) => {
+  if (message.status.state !== "idle") tellPage(message);
 });
 // On standalone web, only the lease-owning tab reconciles handed-over payments
 // (opening a second locked tab must never mark another tab's in-flight send "not sent").
@@ -876,7 +883,10 @@ export async function localSend(message) {
     }
     if (common) return common;
     if (isHostCommand(message?.type)) {
-      return await handleHostCommand(message, localHost(message, entryLifecycleGen));
+      const answer = await handleHostCommand(message, localHost(message, entryLifecycleGen));
+      // The unlock form shows next: the wallet core, which the unlock needs, loads while the password's typed.
+      if (message.type === "DUSK_UI_OVERVIEW" && answer?.hasVault && !answer.isUnlocked) preloadProtocolDriver().catch(() => {});
+      return answer;
     }
 
     // Arrival notices on a phone: where they stand, the question Android asks

@@ -1,3 +1,7 @@
+import fs from "node:fs";
+
+const EXU_WORKER = new URL("./public/exu-sandbox-worker.js", import.meta.url);
+
 export function w3sperOwnedWorkerPlugin() {
   return {
     name: "dusk-w3sper-owned-worker",
@@ -143,7 +147,11 @@ $1}`
   };
 }
 
-export function exuSandboxWorkerPlugin() {
+/**
+ * Runs exu's sandbox from a file of our own, as no page's CSP allows its blob: the extensions'
+ * by its fixed name, the web's (`hashed`) by its content's, which browsers keep for good.
+ */
+export function exuSandboxWorkerPlugin({ hashed = false } = {}) {
   return {
     name: "dusk-exu-sandbox-worker",
     apply: "build",
@@ -158,23 +166,15 @@ export function exuSandboxWorkerPlugin() {
 
       if (!blobPattern.test(code)) return null;
 
-      const replacement = `function getWorkerUrl() {
-  if (typeof browser !== "undefined" && browser.runtime && browser.runtime.getURL) {
-    return browser.runtime.getURL("exu-sandbox-worker.js");
-  }
-  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL) {
-    return chrome.runtime.getURL("exu-sandbox-worker.js");
-  }
-  const base = (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.BASE_URL) || "/";
-  return String(base).replace(/\\/?$/, "/") + "exu-sandbox-worker.js";
-}
-const workerUrl = getWorkerUrl();`;
+      const workerUrl = hashed
+        ? `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: "asset", name: "exu-sandbox-worker.js", source: fs.readFileSync(EXU_WORKER) })}`
+        : `(globalThis.browser ?? globalThis.chrome).runtime.getURL("exu-sandbox-worker.js")`;
 
       const importPattern =
         /import\s+worker\s+from\s+["']\.\/worker\.js["']\s*;?/;
 
       return {
-        code: code.replace(blobPattern, replacement).replace(importPattern, ""),
+        code: code.replace(blobPattern, `const workerUrl = ${workerUrl};`).replace(importPattern, ""),
         map: null,
       };
     },

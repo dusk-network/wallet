@@ -97,9 +97,15 @@ export function sendFormView(ov, { state, actions } = {}) {
   // While it's drawn, and then while it's on the page (liveForm).
   let drawing = true;
   // A request for another network leaves nothing of itself here, whether it
-  // opened this page or the network changed under it: the form says why.
+  // opened this page or the network changed under it: the form says why, and
+  // fills in with it (refusedDraft) once the wallet is on its network, unless
+  // another recipient was chosen meanwhile.
+  const refused = state.draft?.refusedDraft;
+  if (refused && !state.draft.to && !state.draft.amountDusk && !state.draft.memo && !chainMismatchText(refused.requestChainId, ov?.nodeUrl)) {
+    state.draft = refused;
+  }
   if (state.draft?.requestChainId && chainMismatchText(state.draft.requestChainId, ov?.nodeUrl)) {
-    state.draft = { ...refusedRequest(state.draft), amountDusk: "", memo: "" };
+    state.draft = { ...refusedRequest(state.draft), amountDusk: "", memo: "", refusedDraft: state.draft };
   }
   const draft = state.draft || {};
 
@@ -358,6 +364,7 @@ export function sendFormView(ov, { state, actions } = {}) {
   const typedOver = (name) => {
     const d = state.draft;
     if (Array.isArray(d?.carried)) d.carried = d.carried.filter((each) => each !== name);
+    if (d?.refusedDraft) d.refusedDraft = undefined;
   };
   sayRefused({ chainId: state.draft?.refusedChainId, problem: state.draft?.refusedProblem });
   sayFilled(state.draft?.filledFrom);

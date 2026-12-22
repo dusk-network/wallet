@@ -1560,6 +1560,77 @@ describe("leaving Send or its Review by a tab or the brand", () => {
   });
 });
 
+describe("a page opened from its tab", () => {
+  // The next overviews, held till the test answers them, oldest first.
+  const holding = () => {
+    const held = [];
+    const answer = async (message, t) => (held.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => held.push(() => resolve(t.open))) : undefined);
+    return { held, answer };
+  };
+  const open = (t, route) => pressAndWait(t.dom.document.querySelector(`.full-nav [data-route="${route}"]`));
+  const title = (t) => t.app.querySelector("h1").textContent;
+
+  it("shows at once from what's read, and what its own read brings once it's in", async () => {
+    const { held, answer } = holding();
+    const t = await popupOn("activity", { addressBook: { loaded: true, items: [] } }, answer, { nav: true });
+    held.on = true;
+    await open(t, "home");
+    expect([held.length, title(t), t.app.querySelector(".balance-amount").textContent]).toEqual([1, "Dusk Wallet", "1,500 DUSK"]);
+
+    t.open = { ...t.open, balance: { value: "1600000000000" } };
+    held.shift()();
+    await flush();
+    expect(t.app.querySelector(".balance-amount").textContent).toBe("1,600 DUSK");
+    expect(t.state.needsRefresh).toBe(false);
+  });
+
+  it("stays on the tab pressed last and keeps the newer overview when reads finish out of order", async () => {
+    const replies = [];
+    const t = await popupOn(
+      "home",
+      { addressBook: { loaded: true, items: [] } },
+      (message) => (replies.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => replies.push(resolve)) : undefined),
+      { nav: true }
+    );
+    replies.on = true;
+    await open(t, "activity");
+    await open(t, "home");
+    expect([replies.length, title(t)]).toEqual([2, "Dusk Wallet"]);
+
+    // Second read resolves first with a newer profile & balance; first read resolves late with stale data.
+    const newer = { ...t.open, selectedAccountIndex: 1, balance: { value: "2750000000000" } };
+    const stale = { ...t.open, selectedAccountIndex: 0, balance: { value: "900000000000" } };
+    replies[1](newer);
+    await flush();
+    expect([t.state.route, t.state.overview.selectedAccountIndex, t.app.querySelector(".balance-amount").textContent]).toEqual(["home", 1, "2,750 DUSK"]);
+
+    replies[0](stale);
+    await flush();
+    expect([t.state.route, t.state.overview.selectedAccountIndex, t.app.querySelector(".balance-amount").textContent]).toEqual(["home", 1, "2,750 DUSK"]);
+  });
+
+  it("discards an in-flight overview read after a context switch without clearing needsRefresh", async () => {
+    const { switchContext } = await import("./context.js");
+    const replies = [];
+    const t = await popupOn(
+      "activity",
+      { addressBook: { loaded: true, items: [] } },
+      (message) => (replies.on && message.type === "DUSK_UI_OVERVIEW" ? new Promise((resolve) => replies.push(resolve)) : undefined),
+      { nav: true }
+    );
+    replies.on = true;
+    await open(t, "home");
+    expect(replies.length).toBe(1);
+
+    switchContext(t.state);
+    t.state.needsRefresh = true;
+    replies[0]({ ...t.open, selectedAccountIndex: 1, balance: { value: "900000000000" } });
+    await flush();
+    expect(t.state.overview.balance.value).toBe("1500000000000");
+    expect(t.state.needsRefresh).toBe(true);
+  });
+});
+
 describe("an unlocked wallet's routes", () => {
   const token = { contractId: `0x${"cd".repeat(32)}`, name: "Test token", symbol: "TKN", decimals: 2 };
   const nft = { contractId: `0x${"ef".repeat(32)}`, tokenId: "7", name: "Test picture", symbol: "PIC" };

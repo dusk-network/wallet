@@ -58,7 +58,7 @@ async function settings(over = {}, { app = false } = {}) {
     ...over,
   };
   const state = { route: "options", overview: ov };
-  const actions = { send: vi.fn(async () => ({})), render: vi.fn(async () => {}), showToast: vi.fn(), renderHeader: vi.fn() };
+  const actions = { send: vi.fn(async () => ({ ok: true })), render: vi.fn(async () => {}), showToast: vi.fn(), renderHeader: vi.fn() };
   const draw = () => dom.document.body.replaceChildren(...optionsView(ov, { state, actions }));
   draw();
   await settle();
@@ -612,6 +612,43 @@ describe("settings", () => {
     ]);
     // Each asked in a context of its own, replaced as its switch started.
     expect(new Set([before, ...asked.map(([, context]) => context)]).size).toBe(5);
+  });
+
+  it.each([
+    ["the active profile", () => dom.document.body.querySelector("select#account"), "DUSK_UI_SET_ACCOUNT_INDEX", "Profile selected.", "Couldn't switch profile"],
+    [
+      "the profile a site sees",
+      () => dom.document.body.querySelectorAll("select").find((s) => accessibleName(s) === "Profile for app.example"),
+      "DUSK_UI_SET_ORIGIN_ACCOUNT",
+      "app.example now sees Profile 2.",
+      "Couldn't save that",
+    ],
+  ])("says %s changed only once it did, and goes back to what it was when the wallet refuses or drops the reply", async (_, select, type, done, fallback) => {
+    const view = await settings({ permissions: [{ origin: "https://app.example", walletId: ACCOUNTS[0], accountIndex: 0 }] });
+    view.actions.render.mockImplementation(async () => view.draw());
+    const pick = async () => {
+      select().value = "1";
+      select().dispatchEvent(fakeEvent("change"));
+      await settle();
+    };
+    view.actions.send.mockResolvedValueOnce({ error: { message: "Wallet locked" } });
+    await pick();
+    expect(view.actions.send).toHaveBeenLastCalledWith(expect.objectContaining({ type }));
+    expect(view.actions.showToast.mock.calls.map(([text]) => text)).toEqual(["Wallet locked"]);
+    expect(select().value).toBe("0");
+    // Read again, as a wallet that locked meanwhile asks for the unlock.
+    expect(view.actions.render).toHaveBeenLastCalledWith({ forceRefresh: true });
+
+    // A missing reply (e.g. chrome.runtime.lastError swallowed by the bus) must also fail rather than claim success.
+    view.actions.showToast.mockClear();
+    view.actions.send.mockResolvedValueOnce(undefined);
+    await pick();
+    expect(view.actions.showToast.mock.calls.map(([text]) => text)).toEqual([fallback]);
+    expect(select().value).toBe("0");
+
+    view.actions.showToast.mockClear();
+    await pick();
+    expect(view.actions.showToast.mock.calls.map(([text]) => text)).toEqual([done]);
   });
 
   it("offers auto-lock after 5 or 15 minutes, or Off, and keeps a new choice through a redraw", async () => {

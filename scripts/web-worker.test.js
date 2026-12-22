@@ -68,11 +68,11 @@ it.each(["GET", "HEAD"])("serves only public routes and keeps the query for %s",
 
 it("sets no-cache on unhashed entries and immutable on hashed bundles and versioned wasm", async () => {
   for (const path of ["index.js", "connect.js", "theme-init.js", "service-worker.js",
-    "exu-sandbox-worker.js", "ui.css", "notification.css", "build-manifest.json",
+    "ui.css", "notification.css", "build-manifest.json",
     "drivers/transfer.wasm", "fonts/inter.woff2", "icons/dusk-32.png"]) {
     strict(await ask("/wallet/" + path), 200, "no-cache");
   }
-  for (const path of ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "wallet_core-1.7.1.wasm"]) {
+  for (const path of ["chunks/app-B7W9s4i1.js", "assets/logo-V38N.png", "assets/exu-sandbox-worker-CZ0dWZKn.js", "wallet_core-1.7.1.wasm"]) {
     strict(await ask("/wallet/" + path), 200, immutable);
   }
 });
@@ -97,7 +97,7 @@ it("rejects unknown pages, extension files, aliases and query-bearing connect UR
     "/wallet/connect.html?state=1", "/wallet/connect", "/wallet/connect.html/",
     "/wallet/%63onnect.html", "/wallet//connect.html", "/wallet/dashboard/SEND", "/wallet/dashboard/send//",
     "/wallet/settings/unknown", "/wallet/dashboard/bridges", "/wallet/dashboard/migrate/child", "/wallet/manifest.json",
-    "/wallet/popup.html", "/wallet/nope.wasm", "/wallet/nope.css", "/wallet/bad.js", "/wallet/chunks/file.js.map"]) {
+    "/wallet/popup.html", "/wallet/nope.wasm", "/wallet/nope.css", "/wallet/bad.js", "/wallet/exu-sandbox-worker.js", "/wallet/chunks/file.js.map"]) {
     strict(await ask(path), 404);
   }
   expect(asset).not.toHaveBeenCalled();

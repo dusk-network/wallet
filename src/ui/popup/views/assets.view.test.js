@@ -2,7 +2,7 @@ import { expectReviewPrices, mountView } from "../../test-helpers/view.js";
 import { ACCOUNT } from "../../test-helpers/wallet.js";
 import { click, exactly, flush, messages, restoreDom } from "../../test-helpers/dom.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installFakeDom, pastClickGuard, settle, visibleText } from "../../testing/fakeDom.js";
+import { installFakeDom, pastClickGuard, settle, typeInto, visibleText } from "../../testing/fakeDom.js";
 import { screenShown } from "../../lib/clickGuard.js";
 import { assetTokenConfirmView } from "./assets.js";
 
@@ -598,5 +598,51 @@ describe("Sozu's stDUSK among the tokens", () => {
     expect(subs(ov({ hideBalances: true, staked: { lux: "6976200000", native: "0", sozu: "6976200000" } }), state)).toEqual(["", ""]);
     expect(subs(ov({ staked: { lux: "0", native: "0", sozu: "0" } }), state)).toEqual(["", ""]);
     expect(subs(ov({}), state)).toEqual(["", ""]);
+  });
+});
+
+describe("a token or an NFT looked up to add it", () => {
+  // The screen, drawn again whenever it asks; `fails` is what the node's answer to a read comes to.
+  async function lookUp(nft, fields, fails) {
+    const { document } = installFakeDom();
+    const { assetAddNftView, assetAddTokenView } = await import("./assets.js");
+    const state = {};
+    const actions = {
+      send: vi.fn(async (message) => (message.type === fails.type ? { error: { message: fails.message } } : { result: {} })),
+      render: vi.fn(async () => document.body.replaceChildren(...(nft ? assetAddNftView : assetAddTokenView)({}, { state, actions }))),
+    };
+    await actions.render();
+    fields.forEach((value, i) => typeInto(document.body.querySelectorAll("input")[i], value));
+    await click(document.body.querySelectorAll("button").find((b) => b.textContent === "Look up"));
+    await settleAll();
+    return document.body.querySelector(".field-error[role=alert]")?.textContent;
+  }
+  const META = "DUSK_UI_DRC20_GET_METADATA";
+  const OWNER = "DUSK_UI_DRC721_OWNER_OF";
+
+  // Rusk 1.7.5's answer for a contract that isn't there, or has no such call, and for an NFT no one minted.
+  it.each([
+    '{"error":"Internal server error"}',
+    '{"code":"internal_error","error":"Internal server error","retryable":false}',
+    "HTTP 502",
+    "<html><title>502 Bad Gateway</title></html>",
+    "",
+    "FFI call failed (2): rkyv deserialization failed",
+  ])("says what to check rather than the node's %j", async (message) => {
+    const token = await lookUp(false, [TOKEN], { type: META, message });
+    expect(token).toBe("Couldn't read a token at this contract ID. Check it, and that the token is on this network.");
+    const nft = await lookUp(true, [TOKEN, "7"], { type: OWNER, message });
+    expect(nft).toBe("Couldn't read this NFT. Check the contract ID and the token ID, and that it's on this network.");
+  });
+
+  it.each(["Failed to fetch", "Timed out connecting to node", "Wallet locked"])("goes on saying %j, which isn't about the contract", async (message) => {
+    expect(await lookUp(false, [TOKEN], { type: META, message })).toBe(message);
+    expect(await lookUp(true, [TOKEN, "7"], { type: OWNER, message })).toBe(message);
+  });
+
+  it("says what's wrong with a contract ID or a token ID before it asks the node", async () => {
+    const never = { type: "", message: "" };
+    expect(await lookUp(false, ["abc"], never)).toBe("That isn't a contract ID: it has 64 hex characters.");
+    expect(await lookUp(true, [TOKEN, ""], never)).toBe("Enter a token ID.");
   });
 });

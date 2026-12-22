@@ -1357,17 +1357,29 @@ export function getAddresses() {
   return getLoadedProfiles().map((p) => p.address.toString());
 }
 
+// One load at a time: an unlock joins the one its form began.
+let protocolLoading = null;
 async function ensureProtocolDriverLoaded() {
   if (state.protocolLoaded) return;
+  const loading = (protocolLoading ??= loadProtocolDriver());
+  try {
+    await loading;
+  } finally {
+    if (protocolLoading === loading) protocolLoading = null;
+  }
+}
 
+async function loadProtocolDriver() {
   // Load wasm bytes packaged with the extension, or from web/tauri assets.
-  const wasmUrl = assetUrl("wallet_core-1.7.1.wasm");
-  const buffer = await fetch(wasmUrl).then((r) => r.arrayBuffer());
-  useAsProtocolDriver(new Uint8Array(buffer));
+  const response = await fetch(assetUrl("wallet_core-1.7.1.wasm"));
+  // Anything else, once taken as the core, would stay it till the page reloads.
+  if (!response.ok) throw new Error("The wallet core couldn't be loaded. Check your connection and try again.");
+  useAsProtocolDriver(new Uint8Array(await response.arrayBuffer()));
   state.protocolLoaded = true;
 }
 
-// Exposed for extension engine preloading.
+// Ahead of its first use: as the extension's engine starts, and while the unlock form shows (localBus.js).
+// It's the wallet's code alone: no vault and no key is read.
 export async function preloadProtocolDriver() {
   await ensureProtocolDriverLoaded();
 }
@@ -2597,9 +2609,15 @@ export async function getGasPrice({ maxTransactions } = {}) {
   }
 }
 
+// The node that said it has no fee summary, and till when it isn't asked again.
+const NO_FEE_SUMMARY_MS = 10 * 60_000;
+let noFeeSummary = { url: "", until: 0 };
+
 // Keep the same network and timeout across the summary and the legacy fallback.
 async function getMempoolGas() {
   const network = await ensureNetwork();
+  const url = String(network.url);
+  const asked = noFeeSummary.url !== url || Date.now() >= noFeeSummary.until;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   const { signal } = controller;
@@ -2607,7 +2625,7 @@ async function getMempoolGas() {
   try {
     let response;
     try {
-      response = await fetch(new URL("/on/node/fee-summary", network.url), { method: "POST", signal });
+      if (asked) response = await fetch(new URL("/on/node/fee-summary", url), { method: "POST", signal });
     } catch (error) {
       // A legacy proxy's 501 without CORS headers looks like a network failure.
       if (error?.name !== "TypeError" || signal.aborted) throw error;
@@ -2615,6 +2633,7 @@ async function getMempoolGas() {
     if (response?.ok) return { summary: feeSummaryStats(await response.text()) };
     await response?.body?.cancel();
     if (response && ![404, 405, 501].includes(response.status)) throw new Error("Fee summary unavailable");
+    if (response) noFeeSummary = { url, until: Date.now() + NO_FEE_SUMMARY_MS };
 
     const { mempoolTxs } = await network.query("mempoolTxs { gasPrice gasLimit }", { signal });
     if (!Array.isArray(mempoolTxs)) throw new Error("The node didn't list its mempool");
@@ -2689,20 +2708,25 @@ function setShieldedStatus(patch = {}) {
   return state.shielded.status;
 }
 
+// How the wallet's pages are told: over the extension's messages, unless the host has its own way (localBus.js).
+let tellPages = (message) => runtimeSendMessage(message, { allowLastError: true }).catch(() => {});
+
+/** @param {(message: object) => void} hook */
+export function setShieldedStatusHook(hook) {
+  tellPages = hook;
+}
+
 function broadcastShieldedStatus(reason = "") {
-  // Best-effort UI push for extension pages (popup/full view).
+  // Best-effort UI push for the wallet's pages (popup/full view).
   try {
-    runtimeSendMessage(
-      {
-        type: "DUSK_UI_SHIELDED_STATUS",
-        reason,
-        status: getShieldedStatus(),
-        walletId: getWalletId(),
-        networkKey: getNetworkKey(),
-        profileIndex: getSelectedProfileIndex(),
-      },
-      { allowLastError: true }
-    ).catch(() => {});
+    tellPages({
+      type: "DUSK_UI_SHIELDED_STATUS",
+      reason,
+      status: getShieldedStatus(),
+      walletId: getWalletId(),
+      networkKey: getNetworkKey(),
+      profileIndex: getSelectedProfileIndex(),
+    });
   } catch {
     // ignore
   }
@@ -3127,6 +3151,8 @@ export async function startShieldedSync({ force = false } = {}) {
         if (epoch !== state.shielded.epoch || e instanceof StaleShieldedEpochError) return;
         setShieldedStatus({
           state: "error",
+          // What was kept, not the preview: a page tries again at once only after a scan that got further.
+          cursorBookmark: lastBookmark.toString(),
           lastError: e?.message ? String(e.message) : String(e),
         });
         broadcastShieldedStatus("error");

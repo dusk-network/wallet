@@ -229,6 +229,21 @@ export function optionsView(ov, { state, actions } = {}) {
     });
   }
 
+  // A choice saved, said as `done` once it is and as why not otherwise, and drawn as the wallet has it
+  // either way: one it refused goes back to what it was.
+  const change = async (message, done, failed = "Couldn't save that") => {
+    try {
+      const response = await actions?.send?.(message);
+      if (response?.error) throw new Error(response.error.message ?? failed);
+      if (response?.ok !== true) throw new Error(failed);
+      actions?.showToast?.(done);
+    } catch (e) {
+      actions?.showToast?.(e?.message ?? String(e), 2500);
+    }
+    state.needsRefresh = true;
+    rerender({ forceRefresh: true });
+  };
+
   // The active profile's public account, for Copy address.
   const ownAccount = String(accounts[selectedAccountIndex] ?? "");
   const accountSelect = h(
@@ -237,16 +252,9 @@ export function optionsView(ov, { state, actions } = {}) {
     displayAccounts.map((_acct, i) => named(i, h("option", { value: String(i) })))
   );
   accountSelect.value = String(Math.max(0, Math.min(selectedAccountIndex, displayAccounts.length - 1)));
-  accountSelect.addEventListener("change", async () => {
-    try {
-      switchContext(state);
-      await actions?.send?.({ type: "DUSK_UI_SET_ACCOUNT_INDEX", index: Number(accountSelect.value) });
-      actions?.showToast?.("Profile selected.");
-      state.needsRefresh = true;
-      await actions?.render?.({ forceRefresh: true });
-    } catch (e) {
-      actions?.showToast?.(e?.message ?? String(e), 2500);
-    }
+  accountSelect.addEventListener("change", () => {
+    switchContext(state);
+    return change({ type: "DUSK_UI_SET_ACCOUNT_INDEX", index: Number(accountSelect.value) }, "Profile selected.", "Couldn't switch profile");
   });
 
   // Names only this device knows, one per profile. A name being typed
@@ -573,18 +581,7 @@ export function optionsView(ov, { state, actions } = {}) {
   // every wallet's, named. A site's Disconnect is for the wallet it's
   // connected to; its profile changes on the wallet open now.
   const connectedSites = Array.isArray(ov?.permissions) ? ov.permissions : [];
-  const changeSite = async (message, done, failed = "Couldn't save that") => {
-    try {
-      const response = await actions?.send?.(message);
-      if (response?.error) throw new Error(response.error.message ?? failed);
-      actions?.showToast?.(done);
-      state.needsRefresh = true;
-      await actions?.render?.({ forceRefresh: true });
-    } catch (e) {
-      actions?.showToast?.(e?.message ?? String(e), 2500);
-    }
-  };
-  const disconnect = (message, done) => changeSite(message, done, "Couldn't disconnect");
+  const disconnect = (message, done) => change(message, done, "Couldn't disconnect");
   // What each site asked, and how long each stays connected, under its Details.
   const sitesState = (state.settings ??= {});
   const detailsOpen = (sitesState.siteDetailsOpen ??= {});
@@ -626,7 +623,7 @@ export function optionsView(ov, { state, actions } = {}) {
       record,
       host,
       lastsField("Stays connected", p?.lastsMs, `How long ${host} stays connected`, (lastsMs) =>
-        changeSite(
+        change(
           { type: "DUSK_UI_SET_SITE_LASTS", origin, ...(siteWallet ? { siteWallet } : {}), lastsMs },
           lastsMs > 0 ? `${host} stays connected for ${lastsLabel(lastsMs)}.` : `${host} stays connected until you disconnect it.`
         )
@@ -656,15 +653,9 @@ export function optionsView(ov, { state, actions } = {}) {
         displayAccounts.map((_acct, i) => named(i, h("option", { value: String(i) })))
       );
       sel.value = String(Math.max(0, Math.min(idx, displayAccounts.length - 1)));
-      sel.addEventListener("change", async () => {
-        try {
-          await actions?.send?.({ type: "DUSK_UI_SET_ORIGIN_ACCOUNT", origin, accountIndex: Number(sel.value) });
-          actions?.showToast?.(`${host} now sees ${verified.get(Number(sel.value)) || profileLabelOf(ov, Number(sel.value))}.`);
-          state.needsRefresh = true;
-          await actions?.render?.({ forceRefresh: true });
-        } catch (e) {
-          actions?.showToast?.(e?.message ?? String(e), 2500);
-        }
+      sel.addEventListener("change", () => {
+        const accountIndex = Number(sel.value);
+        return change({ type: "DUSK_UI_SET_ORIGIN_ACCOUNT", origin, accountIndex }, `${host} now sees ${verified.get(accountIndex) || profileLabelOf(ov, accountIndex)}.`);
       });
       picker = h("div", { class: "select-wrap" }, [sel]);
     }
@@ -694,7 +685,7 @@ export function optionsView(ov, { state, actions } = {}) {
             type: "button",
             text: "Forget",
             "aria-label": wallet ? `Forget ${host} in ${walletLabel(wallet)}` : `Forget ${host}`,
-            onclick: () => changeSite({ type: "DUSK_UI_FORGET_SITE_RECORD", origin, siteWallet: owner }, `Forgot ${host}.`),
+            onclick: () => change({ type: "DUSK_UI_FORGET_SITE_RECORD", origin, siteWallet: owner }, `Forgot ${host}.`),
           }),
         ]),
         wallet ? h("span", { class: "settings-site__wallet", text: walletLabel(wallet) }) : null,
@@ -710,7 +701,7 @@ export function optionsView(ov, { state, actions } = {}) {
           ? h("div", { class: "group settings-sites" }, siteRows)
           : h("p", { class: "settings-empty", text: "No sites are connected." }),
         lastsField("New sites stay connected", ov?.newSiteLastsMs, "How long new sites stay connected", (lastsMs) =>
-          changeSite(
+          change(
             { type: "DUSK_UI_SET_NEW_SITE_LASTS", lastsMs },
             lastsMs > 0 ? `New sites stay connected for ${lastsLabel(lastsMs)}.` : "New sites stay connected until you disconnect them."
           )

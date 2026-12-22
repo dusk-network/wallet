@@ -142,14 +142,13 @@ describe("standalone build:web config", () => {
   });
 
   it("excludes extension-only files from WEB_PUBLIC_ASSETS and enforces strict web CSP/COOP headers", async () => {
-    for (const forbidden of ["manifest.json", "popup.html", "full.html", "options.html", "notification.html", "offscreen.html", "engine.html", "icons/dusk-extension-icon.svg"]) {
+    for (const forbidden of ["manifest.json", "popup.html", "full.html", "options.html", "notification.html", "offscreen.html", "engine.html", "icons/dusk-extension-icon.svg", "exu-sandbox-worker.js"]) {
       expect(WEB_PUBLIC_ASSETS).not.toContain(forbidden);
     }
     expect(WEB_PUBLIC_ASSETS).toContain("service-worker.js");
     expect(isAllowedBuiltWebAsset("build-manifest.json")).toBe(true);
     expect(WEB_PUBLIC_ASSETS).toContain("ui.css");
     expect(WEB_PUBLIC_ASSETS).toContain("wallet_core-1.7.1.wasm");
-    expect(WEB_PUBLIC_ASSETS).toContain("exu-sandbox-worker.js");
 
     const csp = WEB_SECURITY_HEADERS["Content-Security-Policy"];
     expect(WEB_SECURITY_HEADERS["X-Frame-Options"]).toBe("DENY");

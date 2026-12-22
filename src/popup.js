@@ -50,6 +50,11 @@ if (getRuntimeKind() === "web" && isFramedWebContext()) {
   }
   // Dynamically load the wallet UI only after passing the framed-web guard so
   // an embedded web context never triggers app/localBus module side effects.
+  // The local backend, which the app's first read asks for (wallet/bus.js),
+  // comes alongside it rather than after it.
+  if (typeof __DUSK_BACKEND__ !== "undefined" && __DUSK_BACKEND__ === "local") {
+    import("./wallet/localBus.js").catch(() => {});
+  }
   void Promise.all([import("./ui/lib/oldWorker.js"), import("./ui/popup/app.js")]).then(
     ([{ reloadOldWorker }, { mountPopup }]) => {
       reloadOldWorker().catch(() => {});

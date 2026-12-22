@@ -76,7 +76,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
   test("Create wallet flow scrubs phrase synchronously on pagehide and unwinds onboarding Back cleanly", async ({ context }) => {
     const page = await context.newPage();
     const logs = watchPageErrors(page);
-    await page.route(/nodes\.dusk\.network/, (r) => r.abort());
+    await page.route(/nodes\.dusk\.network|api\.coingecko\.com/, (r) => r.abort());
 
     const scripts = [];
     page.on("request", req => { if (req.resourceType() === "script") scripts.push(req.url()); });
@@ -117,7 +117,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
   test("clean URLs, titles, Back/Forward, Settings sub-screen, reload, visibilitychange, and dirty-form guards (including multi-entry Back over menu)", async ({ context }) => {
     const page = await context.newPage();
     const logs = watchPageErrors(page);
-    await page.route(/nodes\.dusk\.network/, (r) => r.abort());
+    await page.route(/nodes\.dusk\.network|api\.coingecko\.com/, (r) => r.abort());
 
     await page.goto(BASE_URL);
     // visibilitychange during Import must NEVER wipe typed words.
@@ -225,15 +225,17 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
   test("3-tab ownership takeover, payment links, encrypted contacts, v1->v2 migration, multi-wallet, pagehide scrub, reset, and storage.clear", async ({ context }) => {
     const tabA = await context.newPage();
     const logsA = watchPageErrors(tabA);
-    await context.route(/nodes\.dusk\.network/, (r) => r.abort());
+    await context.route(/nodes\.dusk\.network|api\.coingecko\.com/, (r) => r.abort());
 
-    // Seed a real v1 vault fixture so unlock exercises live v1 -> v2 migration in the browser!
-    await tabA.goto(BASE_URL);
-    await tabA.evaluate((vault) => {
+    // Seed a real v1 vault fixture before the first boot so unlock exercises live v1 -> v2 migration
+    // without tearing down an in-flight wallet-core preload via an extra reload().
+    await tabA.addInitScript((vault) => {
+      if (sessionStorage.getItem("__seeded_v1")) return;
+      sessionStorage.setItem("__seeded_v1", "1");
       localStorage.clear();
       localStorage.setItem("dusk_vault_v1", JSON.stringify(vault));
     }, V1_FIXTURE.vault);
-    await tabA.reload();
+    await tabA.goto(BASE_URL);
     await unlockWallet(tabA, V1_FIXTURE.password);
 
     // Confirm v1 migrated atomically to v2!
@@ -365,7 +367,7 @@ test.describe("standalone web target E2E (dist-web preview)", () => {
     try {
       const page = await context.newPage();
       const logs = watchPageErrors(page);
-      await page.route(/nodes\.dusk\.network/, (r) => r.abort());
+      await page.route(/nodes\.dusk\.network|api\.coingecko\.com/, (r) => r.abort());
 
       // Seed custom local mock node settings BEFORE importing wallet.
       await page.goto(BASE_URL);
