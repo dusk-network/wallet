@@ -38,7 +38,8 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: ".nvmrc"
-          cache: "npm"
+          # Core runners persist the npm cache on disk; remote cache restore/save adds ~70 s.
+          package-manager-cache: false
 
       - name: Validate package release ages
         uses: dusk-network/.github/actions/verify-package-release-ages@ed1d64a0017f28a8b9abc85b0345763e56a4b07c
