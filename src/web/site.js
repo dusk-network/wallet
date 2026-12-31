@@ -1,3 +1,12 @@
+/** Web-only files kept outside the public directory shared with the extensions. */
+export const WEB_ONLY_ASSETS = Object.freeze([
+  "favicon.ico",
+  "favicon.png",
+  "favicon.svg",
+  "apple-touch-icon.png",
+  "robots.txt",
+]);
+
 /** Explicit allowlist of static runtime assets copied from `public/` into `dist-web/`. */
 export const WEB_PUBLIC_ASSETS = Object.freeze([
   "ui.css",
@@ -38,7 +47,7 @@ export const WEB_CONNECT_SECURITY_HEADERS = Object.freeze(
 /** The connect window's one exact URL path under the deploy base: no trailing slash, query or variant. */
 export const webConnectPath = (base) => `${base}connect.html`;
 
-/** True when a `public/`-relative asset path is permitted in standalone web dev/build. */
+/** True when a static asset path is permitted in standalone web dev/build. */
 export function isAllowedWebAsset(relPath) {
   const clean = String(relPath ?? "").replace(/^\/+/, "");
   if (!clean || clean.includes("\\") || clean.includes("\0") || clean.endsWith(".map")) {
@@ -46,7 +55,7 @@ export function isAllowedWebAsset(relPath) {
   }
   const segments = clean.split("/");
   if (segments.some((s) => !s || s === "." || s === "..")) return false;
-  return WEB_PUBLIC_ASSETS.some((entry) => clean === entry || clean.startsWith(`${entry}/`));
+  return WEB_ONLY_ASSETS.includes(clean) || WEB_PUBLIC_ASSETS.some((entry) => clean === entry || clean.startsWith(`${entry}/`));
 }
 
 /** True when a built or public static asset path under `dist-web/` is permitted in preview. */
