@@ -13,6 +13,8 @@ export const HEADERS = Object.freeze({
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const rootAsset = url.pathname === "/favicon.ico" || url.pathname === "/robots.txt";
+    if (rootAsset) url.pathname = BASE + url.pathname.slice(1);
     const path = url.pathname;
     const head = request.method === "HEAD";
     const headers = env.NETWORK === "mainnet" ? HEADERS : { ...HEADERS, "X-Robots-Tag": "noindex" };
@@ -39,6 +41,8 @@ export default {
       }]));
     }
     if (/^\/explorer(\/|$)/.test(path)) return env.EXPLORER ? redirect(env.EXPLORER + path + url.search) : answer(404);
+    // The host root always points to the wallet, which serves the maintenance response.
+    if (path === "/") return answer(301, { Location: BASE + url.search });
     if (path !== "/wallet" && !path.startsWith(BASE)) return answer(404);
     if (env.MAINTENANCE === "true") {
       return answer(503, { "Retry-After": "300", "Content-Type": "text/plain; charset=utf-8" },
@@ -56,7 +60,7 @@ export default {
     if (!page && !connect && !isAllowedBuiltWebAsset(rel)) return answer(404);
 
     if (page) url.pathname = path.replace(/\/?$/, "/index.html");
-    const asset = await env.ASSETS.fetch(page ? new Request(url, request) : request);
+    const asset = await env.ASSETS.fetch(page || rootAsset ? new Request(url, request) : request);
     if (!asset.ok && asset.status !== 304) return answer(asset.status === 404 ? 404 : 502);
 
     const response = new Response(asset.body, asset);

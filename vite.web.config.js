@@ -7,7 +7,7 @@ import { walletChunks } from "./vite.chunks.js";
 import { localW3sperAlias, w3sperStreamCompat } from "./vite.local-w3sper.js";
 import { exuSandboxWorkerPlugin, w3sperOwnedWorkerPlugin } from "./vite.extension-workers.js";
 import { WEB_PUBLIC_ROUTES, isAllowedWebRoutePath } from "./src/web/routes.js";
-import { WEB_PUBLIC_ASSETS, WEB_SECURITY_HEADERS, WEB_CONNECT_SECURITY_HEADERS, webConnectPath, isAllowedWebAsset, isAllowedBuiltWebAsset } from "./src/web/site.js";
+import { WEB_ONLY_ASSETS, WEB_PUBLIC_ASSETS, WEB_SECURITY_HEADERS, WEB_CONNECT_SECURITY_HEADERS, webConnectPath, isAllowedWebAsset, isAllowedBuiltWebAsset } from "./src/web/site.js";
 import { writeWebManifest } from "./scripts/build-web.js";
 
 export * from "./src/web/site.js";
@@ -22,6 +22,8 @@ const WEB_ASSET_MIME = Object.freeze({
   ".js": "text/javascript; charset=utf-8",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
 });
@@ -82,7 +84,7 @@ export function stubTauriPlugin() {
 }
 
 function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
-  const publicRoot = path.resolve(ROOT, "public");
+  const assetRoot = rel => path.resolve(ROOT, WEB_ONLY_ASSETS.includes(rel) ? "src/web/static" : "public");
   return {
     name: "dusk-web-html-assets",
     configureServer(server) {
@@ -118,6 +120,7 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
           return next();
         }
         if (!isAllowedWebAsset(rel)) return next();
+        const publicRoot = assetRoot(rel);
         const filePath = path.resolve(publicRoot, rel);
         if (!filePath.startsWith(publicRoot + path.sep)) return next();
         let stat;
@@ -215,9 +218,24 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
       // Point canonical and og:url at mainnet (matching legacy web-wallet); off mainnet, deploy/worker.js sends noindex.
       const walletMetadata = connect ? "" :
         `    <link rel="canonical" href="https://apps.dusk.network/wallet/" />\n` +
-        `    <meta property="og:site_name" content="Dusk" />\n` +
+        `    <meta property="og:site_name" content="${title}" />\n` +
         `    <meta property="og:url" content="https://apps.dusk.network/wallet/" />\n` +
-        `    <link rel="icon" type="image/svg+xml" href="${base}icons/dusk-glyph.svg" />\n`;
+        `    <meta property="og:image" content="https://dusk.network/images/social/dusk-social-preview-og.png" />\n` +
+        `    <meta name="twitter:card" content="summary_large_image" />\n` +
+        `    <meta name="twitter:site" content="@DuskFoundation" />\n` +
+        `    <meta name="twitter:title" content="${title}" />\n` +
+        `    <meta name="twitter:description" content="${description}" />\n` +
+        `    <meta name="twitter:image" content="https://dusk.network/images/social/dusk-social-preview-twitter.png" />\n` +
+        `    <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          "@id": "https://apps.dusk.network/#website",
+          name: title,
+          alternateName: ["Dusk Web Wallet", "apps.dusk.network"],
+          url: "https://apps.dusk.network/",
+          inLanguage: "en",
+          publisher: { "@id": "https://dusk.network/#organization" },
+        })}</script>\n`;
       return html
         .replace(/<!--[\s\S]*?-->\s*/g, "")
         .replace('href="/ui.css"', `href="${base}ui.css"`)
@@ -232,7 +250,10 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
             `    <meta property="og:title" content="${title}" />\n` +
             `    <meta property="og:description" content="${description}" />\n` +
             `    <meta property="og:type" content="website" />\n` +
-            `    <link rel="icon" type="image/png" href="${base}icons/dusk-32.png" />\n` +
+            `    <link rel="icon" href="${base}favicon.ico" sizes="32x32" />\n` +
+            `    <link rel="icon" type="image/png" sizes="48x48" href="${base}favicon.png" />\n` +
+            `    <link rel="icon" type="image/svg+xml" sizes="any" href="${base}favicon.svg" />\n` +
+            `    <link rel="apple-touch-icon" sizes="180x180" href="${base}apple-touch-icon.png" />\n` +
             walletMetadata +
             `    <meta name="referrer" content="no-referrer" />\n` +
             `  </head>`
@@ -240,8 +261,8 @@ function webHtmlAndAssetsPlugin(base, defaultNetwork, mode) {
     },
     async writeBundle(outputOptions) {
       const outDir = outputOptions.dir || path.resolve(ROOT, "dist-web");
-      for (const rel of WEB_PUBLIC_ASSETS) {
-        const src = path.join(publicRoot, rel);
+      for (const rel of [...WEB_PUBLIC_ASSETS, ...WEB_ONLY_ASSETS]) {
+        const src = path.join(assetRoot(rel), rel);
         const dest = path.join(outDir, rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         if (rel.endsWith(".css")) {

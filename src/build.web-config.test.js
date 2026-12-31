@@ -120,10 +120,28 @@ describe("standalone build:web config", () => {
     expect(html).toContain("<noscript>Enable JavaScript");
     for (const tag of [
       '<link rel="canonical" href="https://apps.dusk.network/wallet/" />',
-      '<meta property="og:site_name" content="Dusk" />',
+      '<meta property="og:site_name" content="Dusk Wallet" />',
       '<meta property="og:url" content="https://apps.dusk.network/wallet/" />',
-      '<link rel="icon" type="image/svg+xml" href="/wallet/icons/dusk-glyph.svg" />',
+      '<meta property="og:image" content="https://dusk.network/images/social/dusk-social-preview-og.png" />',
+      '<meta name="twitter:image" content="https://dusk.network/images/social/dusk-social-preview-twitter.png" />',
+      '<meta name="twitter:site" content="@DuskFoundation" />',
+      '<meta name="twitter:title" content="Dusk Wallet" />',
     ]) expect(html.includes(tag), tag).toBe(file === "index.html");
+    const schema = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    if (file === "index.html") {
+      expect(JSON.parse(schema[1])).toEqual({
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "@id": "https://apps.dusk.network/#website",
+        name: title,
+        alternateName: ["Dusk Web Wallet", "apps.dusk.network"],
+        url: "https://apps.dusk.network/",
+        inLanguage: "en",
+        publisher: { "@id": "https://dusk.network/#organization" },
+      });
+    } else {
+      expect(schema).toBeNull();
+    }
     // The extension suppresses its payment-link offer when this marker exists.
     expect(html).not.toContain("dusk-wallet-request-handoff");
   });
@@ -210,6 +228,15 @@ describe("standalone build:web config", () => {
       const plugin = cfg.plugins.find((p) => p?.name === "dusk-web-html-assets");
       expect(plugin).toBeTruthy();
 
+      const html = plugin.transformIndexHtml(await readFile("index.html", "utf8"), { path: "/index.html" });
+      for (const [file, size] of [
+        ["favicon.ico", "32x32"], ["favicon.png", "48x48"], ["favicon.svg", "any"], ["apple-touch-icon.png", "180x180"],
+      ]) {
+        const link = html.split("\n").find(line => line.includes(`href="${base}${file}"`));
+        expect(link).toContain(`sizes="${size}"`);
+        expect(link).toContain(file === "apple-touch-icon.png" ? 'rel="apple-touch-icon"' : 'rel="icon"');
+      }
+
       // Test dev middleware route rewrites.
       let devMw;
       plugin.configureServer({ middlewares: { use: (fn) => { devMw = fn; } } });
@@ -254,6 +281,10 @@ describe("standalone build:web config", () => {
         mkdirSync(outDir, { recursive: true });
         writeFileSync(path.join(outDir, "index.html"), "<!doctype html><html><body>ok</body></html>");
         await plugin.writeBundle({ dir: outDir });
+        for (const name of ["favicon.ico", "favicon.png", "favicon.svg", "apple-touch-icon.png", "robots.txt"]) {
+          expect(isAllowedBuiltWebAsset(name)).toBe(true);
+          expect(await readFile(path.join(outDir, name))).toEqual(await readFile(path.join("src/web/static", name)));
+        }
         for (const name of ["ui.css", "notification.css"]) {
           const source = await readFile(path.join("public", name), "utf8");
           const css = await readFile(path.join(outDir, name), "utf8");

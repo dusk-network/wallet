@@ -45,10 +45,32 @@ it("runs before every asset with exact HTML handling and registry-backed hosts",
 });
 
 it.each(["POST", "PUT", "DELETE", "OPTIONS", "PATCH"])("refuses %s before routing", async method => {
-  for (const path of ["/wallet/", "/wallet/index.js", "/wallet/connect.html", "/explorer", "/.well-known/assetlinks.json"]) {
+  for (const path of ["/", "/favicon.ico", "/robots.txt", "/wallet/", "/wallet/index.js", "/wallet/connect.html", "/explorer", "/.well-known/assetlinks.json"]) {
     const response = await ask(path, method);
     strict(response, 405);
     expect(response.headers.get("Allow")).toBe("GET, HEAD");
+  }
+});
+
+it.each(["GET", "HEAD"])("redirects the root and serves only the two host assets for %s", async method => {
+  for (const { vars: env } of Object.values(config.env)) {
+    const robots = env.NETWORK === "mainnet" ? null : "noindex";
+    for (const query of ["", "?x=a%2Bb&y=1"]) {
+      const response = await ask("/" + query, method, env);
+      strict(response, 301);
+      expect(response.headers.get("Location")).toBe("/wallet/" + query);
+      expect(response.headers.get("X-Robots-Tag")).toBe(robots);
+      expect(response.body).toBeNull();
+    }
+    for (const file of ["favicon.ico", "robots.txt"]) {
+      const response = await ask("/" + file, method, env);
+      strict(response, 200, "no-cache");
+      expect(response.headers.get("X-Robots-Tag")).toBe(robots);
+      const [req] = asset.mock.lastCall;
+      expect(req.url).toBe(origin + "/wallet/" + file);
+      expect(req.method).toBe(method);
+      expect(await response.text()).toBe(method === "HEAD" ? "" : "asset");
+    }
   }
 });
 
@@ -93,7 +115,7 @@ it.each(["mainnet", "testnet", "devnet"])("exempts only the exact connect window
 
 it("rejects unknown pages, extension files, aliases and query-bearing connect URLs before asset lookup", async () => {
   asset.mockClear();
-  for (const path of ["/", "/explorers", "/walletish", "/wallet/index.html", "/wallet/dashboard/send/index.html",
+  for (const path of ["/favicon.ico/", "/robots.txt/", "/favicon.png", "/index.js", "/explorers", "/walletish", "/wallet/index.html", "/wallet/dashboard/send/index.html",
     "/wallet/connect.html?state=1", "/wallet/connect", "/wallet/connect.html/",
     "/wallet/%63onnect.html", "/wallet//connect.html", "/wallet/dashboard/SEND", "/wallet/dashboard/send//",
     "/wallet/settings/unknown", "/wallet/dashboard/bridges", "/wallet/dashboard/migrate/child", "/wallet/manifest.json",
@@ -128,7 +150,10 @@ it("redirects legacy routes without forwarding wallet parameters, falling back t
 
 it("keeps explorer redirects and Android statements live during maintenance", async () => {
   const maintenance = { MAINTENANCE: "true" };
-  for (const path of ["/wallet", "/wallet/", "/wallet/dashboard/bridge", "/wallet/connect.html", "/wallet/index.js"]) {
+  const root = await ask("/", "GET", maintenance);
+  strict(root, 301);
+  expect(root.headers.get("Location")).toBe("/wallet/");
+  for (const path of ["/favicon.ico", "/robots.txt", "/wallet", "/wallet/", "/wallet/dashboard/bridge", "/wallet/connect.html", "/wallet/index.js"]) {
     const response = await ask(path, "GET", maintenance);
     strict(response, 503);
     expect(response.headers.get("Retry-After")).toBe("300");
